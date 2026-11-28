@@ -427,6 +427,11 @@ def test_checkpoint_drops_tails_from_pre_redaction_receipts(
 
 @pytest.mark.skipif(not _real_bwrap_works(), reason="real bwrap cannot create sandboxes here")
 class TestRealSandbox:
+    def test_duplicate_stage_retry_keeps_the_failure(self, git_repo, fetched_base, receipt_path):
+        cfg = make_config(checks=("echo ok > .venv/report", "test -s .venv/report", "truncate -s 0 .venv/report", "test -s .venv/report"), inputs={"*": (".",)})
+        _save_report(git_repo, sandbox.run_checks(cfg, git_repo))
+        assert [r.exit_code for r in sandbox.run_checks(cfg, git_repo).results] == [0, 0, 0, 1]
+
     @pytest.mark.parametrize("interrupt", [False, True])
     def test_changed_consumer_input_refreshes_scratch(self, git_repo, fetched_base, cache_check, interrupt):
         commit_file(git_repo, "consumer.txt", "old\n", "Add consumer input")

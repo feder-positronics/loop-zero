@@ -1496,7 +1496,7 @@ def merge(repo: str, number: int, strategy: str, head_sha: str, base: str) -> st
     timeout = read_timeout()
     write_error = None
     try:
-        _gh(*argv, timeout=timeout if strategy == "queue" and math.isfinite(timeout) else 300)
+        _gh(*argv, timeout=timeout if strategy == "queue" and math.isfinite(timeout) else min(timeout, 300))
     except (GhError, ProcTimeout, OSError) as exc:
         if isinstance(exc, ProcTimeout) and strategy == "queue" and math.isfinite(timeout):
             raise MergeFailed(
