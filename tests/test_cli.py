@@ -558,28 +558,29 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
 FENCED_EXAMPLE = "~~~~markdown\n## Context and goal\n<!-- loopzero:checks:start -->\nExample\n<!-- loopzero:checks:end -->\n~~~~"
 LIVE_PR_BODY = (
     "# Owner-edited title\n\nRollback: restore the previous release.\n\n## Acceptance\n- Updated acceptance on GitHub.\n\n"
-    f"## Validation\n{FENCED_EXAMPLE}\n\n"
+    "##{gap}Validation\n<!-- loopzero:checks:start -->\nStale checks.\n<!-- loopzero:checks:end -->\n\n"
+    f"{FENCED_EXAMPLE}\n\n"
     "Browser: original failure reproduced; corrected image returns 200.\n\n"
-    "## Review\n- primary, claude, aaaaaaaaaaaa, request_changes\n"
+    "##{gap}Review\n- primary, claude, aaaaaaaaaaaa, request_changes\n"
     "- delta, claude, bbbbbbbbbbbb, approve\n\n"
-    "## Evidence\nProduction probe returned 100 records.\n"
+    "##{gap}Evidence\nProduction probe returned 100 records.\n"
 )
 
 
-@pytest.mark.parametrize("command,live,advance", [
-    *((command, LIVE_PR_BODY.replace("\n", newline), False)
-      for command in ("check", "pr") for newline in ("\n", "\r\n")),
-    ("check", "# PR\n\n## Evidence\nRetained browser proof.\n", True),
-    ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True),
-    *((command, "# PR\n\n## Validation" + suffix, True) for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
-], ids=["check-lf", "check-crlf", "pr-lf", "pr-crlf", "new-head-evidence", "new-head-legacy-and-validation", "bare-validation", "check-closing-hashes", "pr-closing-hashes"])
-def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advance):
+@pytest.mark.parametrize("command,live,advance,gap", [
+    *(pytest.param(command, LIVE_PR_BODY.format(gap=gap).replace("\n", newline), False, gap, id=f"{command}-{style}")
+      for command in ("check", "pr") for style, newline, gap in (("lf", "\n", " "), ("crlf", "\r\n", " "), ("spaces", "\n", "  "), ("tab", "\n", "\t"))),
+    ("check", "# PR\n\n## Evidence\nRetained browser proof.\n", True, " "),
+    ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
+    *((command, "# PR\n\n## Validation" + suffix, True, " ") for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
+])
+def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advance, gap):
     git(wt, "push", "-q", "-u", "origin", "lz/t1")
     original_head = head_of(wt)
     arm_pr_body_patch(gh, original_head, body=live)
     expect_cli(capsys, 0, command)
     body = json.loads(gh.calls[-1]["--input"])["body"]
-    assert body.count("## Validation") == 1
+    assert body.count(f"##{gap}Validation") == 1 and "Stale checks." not in body
     if advance:
         commit_file(wt, "feature.py", "print('new')\n", "new behavior")
         head = head_of(wt)
@@ -601,8 +602,8 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
         assert "The feature prints its greeting." in body
     assert_contains(body, "Browser: original failure reproduced; corrected image returns 200.",
                     "- primary, claude, aaaaaaaaaaaa, request_changes", "- delta, claude, bbbbbbbbbbbb, approve",
-                    "## Evidence\nProduction probe returned 100 records.", FENCED_EXAMPLE, LIVE_PR_BODY.split("## Acceptance")[0])
-    assert "## Validation\n<!-- loopzero:checks:start -->\n" in body
+                    f"##{gap}Evidence\nProduction probe returned 100 records.", FENCED_EXAMPLE, LIVE_PR_BODY.split("## Acceptance")[0])
+    assert f"##{gap}Validation\n<!-- loopzero:checks:start -->\n" in body
     gh.respond_pr_list([pr_json(headRefOid=original_head, body=body)])
     before = len(gh.calls)
     expect_cli(capsys, 0, command)
