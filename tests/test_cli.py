@@ -4648,12 +4648,12 @@ def test_start_rejects_a_checkout_already_on_task_work(wt, repo, monkeypatch, ca
         assert "lz/nested" not in git(repo, "branch", "--list", "lz/nested")
 
 
-@pytest.mark.parametrize("checkout", ["primary", "detached-primary", "primary-clone", "detached-harness", "separate-git"])
+@pytest.mark.parametrize("checkout", ["primary", "detached-primary", "primary-clone", "detached-harness", "shared-harness", "separate-git"])
 def test_start_uses_the_primary_repo_for_task_worktrees(repo, tmp_path, monkeypatch, capsys, checkout):
     if checkout == "primary-clone":
         repo = caller = shutil.copytree(repo, tmp_path / ".worktrees" / "project")
-    elif checkout == "detached-harness":
-        caller = tmp_path / "harness"
+    elif checkout.endswith("-harness"):
+        caller = tmp_path / (".worktrees/harness" if checkout == "shared-harness" else "harness")
         git(repo, "worktree", "add", "-q", "--detach", str(caller))
     else:
         if checkout == "detached-primary":
@@ -4673,7 +4673,7 @@ def test_start_uses_the_primary_repo_for_task_worktrees(repo, tmp_path, monkeypa
         monkeypatch.chdir(tmp_path / "harness")
         expect_cli(capsys, 1, "start", "other", stderr_contains=("Rerun from the primary checkout",))
     assert out == f"{task}\n" and (task / ".loopzero/task.md").exists() and cli._repo_root(task) == repo
-    if checkout == "detached-harness":
+    if checkout.endswith("-harness"):
         assert "lz/nested" in git(repo, "branch", "--list", "lz/nested")
         (task / "uncommitted.txt").write_text("work\n")
         monkeypatch.chdir(repo)
@@ -5356,9 +5356,10 @@ def test_merge_queue_landing_within_budget(
 def test_direct_merge_verifies_after_queue_wait_deadline(wt, gh, capsys, monkeypatch, head, verified):
     arm_approved_pr(gh, head, wt, isDraft=False)
     clock = poll_clock(monkeypatch)
-    def slow_merge(argv, _timeout):
+    def slow_merge(argv, timeout):
         if argv[1:3] != ["pr", "merge"]:
             return None
+        assert timeout == 1
         clock.now += 2
         gh.respond(f"api repos/{REPO}/pulls/7", merge_json(state="MERGED", head=head if verified else "f" * 40, sha="e" * 40))
         return Completed(0, "", "", 2)
