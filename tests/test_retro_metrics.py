@@ -26,9 +26,13 @@ def sources(tmp_path, monkeypatch, request):
         "orders": [issue(8, "2026-05-27T00:00:00Z", SINCE, "completed")],
         "orders_open": [issue(9, "2026-01-01T00:00:00Z"), issue(5, "2026-05-02T12:00:00Z")],
         "issues/9/timeline": [dict(event=kind, created_at=when) for kind, when in [("closed", SINCE), ("reopened", END)]],
-        "p0": [issue(4, "2026-05-23T12:00:00Z"), issue(5, "2026-05-02T12:00:00Z")],
-        "issues/4/timeline": [{"event": event, "created_at": time} for event, time in [
-            ("labeled", "2026-05-28T23:45:00Z"), ("commented", "2026-05-28T06:00:00Z"), ("commented", END),
+        "p0": [issue(4, "2026-05-06T12:00:00Z"), issue(5, "2026-05-02T12:00:00Z")],
+        "issues/4/timeline": [dict(event=event, created_at=time, label={"name": label}) for event, time, label in [
+            ("unlabeled", "2026-05-08T00:00:00Z", "other"),
+            ("labeled", "2026-05-09T00:00:00Z", "P0"),
+            ("unlabeled", "2026-05-15T00:00:00Z", "P0"),
+            ("commented", "2026-05-28T06:00:00Z", None),
+            ("labeled", "2026-05-28T23:45:00Z", "P0"), ("commented", END, None),
         ]],
         "issues/5/timeline": [dict(event=kind, created_at=f"2026-05-{day}T00:00:00Z")
                               for kind, day in [("closed", 10), ("reopened", 20)]] + [{
@@ -106,7 +110,7 @@ def test_record_replay_and_weekly_window(sources, record):
                     order_to_acceptance_median_hours=24, checks_passed=1, checks_failed=1,
                     open_p0=2, oldest_open_p0_hours=636, owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
     assert {key: report["custom_window"][key] for key in expected} == expected
-    assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 0, 1, 2]
+    assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 1, 2]
     assert report["trend_4_weeks"][0]["since"] == "2026-05-01T00:00:00Z"
     assert report["previous_7_days"]["until"] == report["last_7_days"]["since"]
     sample = report["weekly_sample"]
