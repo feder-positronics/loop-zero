@@ -122,11 +122,13 @@ class Inputs:
         return True
 
 
-def pages(inputs, path, cutoff=None, **params):
+def pages(inputs, path, cutoff=None, *, allow_unrecorded=False, **params):
     """Use the host collector's update-ordered pull pagination and cutoff."""
     rows = []
     for page in range(1, sys.maxsize):
         endpoint = f"{path}?{urlencode(dict(params, per_page=100, page=page))}"
+        if page == 1 and allow_unrecorded and inputs.replay and endpoint not in inputs.data:
+            return rows
         batch = inputs.get(endpoint, lambda url=endpoint: run_json(
             ["gh", "api", "--method", "GET", url]), list)
         if batch is None:
@@ -137,6 +139,14 @@ def pages(inputs, path, cutoff=None, **params):
         ):
             return rows
     return rows
+
+
+def issue_timeline(inputs, repo, issue, *, allow_unrecorded=False):
+    timeline = pages(inputs, f"repos/{repo}/issues/{issue['number']}/timeline",
+                     allow_unrecorded=allow_unrecorded)
+    if timeline is None:
+        raise ValueError("issue timeline unavailable")
+    return timeline
 
 
 def receipts(path, lower, end):
@@ -213,7 +223,7 @@ def window_stats(start, end, pulls, outcomes, orders, p0, checks):
                       prs_closed_unmerged=sum(inside(p.get("closed_at")) and not p.get("merged_at")
                                                for p in pulls))
     if outcomes is not None:
-        result["outcomes_closed"] = len(completed(outcomes))
+        result["outcomes_closed"] = sum(any(start <= when < end for when in dates) for dates in outcomes)
     if orders is not None:
         accepted = completed(orders)
         median, p90 = distribution(
@@ -328,11 +338,8 @@ def _complete_pr_commits(inputs, path, commits):
 
 
 def issue_progress(inputs, repo, issue, end):
-    timeline = pages(inputs, f"repos/{repo}/issues/{issue['number']}/timeline")
-    if timeline is None:
-        raise ValueError("issue timeline unavailable")
     dates = [timestamp(issue["created_at"])]
-    for event in timeline:
+    for event in issue_timeline(inputs, repo, issue):
         kind = event.get("event")
         if kind in {"commented", "committed", "referenced"}:
             date = event.get("created_at") or (event.get("committer") or {}).get("date")
@@ -397,6 +404,21 @@ def find_alerts(inputs, args, metrics, p0, host, end):
     inputs.alerts.extend({"kind": "dead_owner", "owner": owner} for owner in sorted(dead))
 
 
+def outcome_closures(inputs, args, lower):
+    for issue in load_issues(inputs, args.repo, args.label_outcome, since=stamp(lower)):
+        if timestamp(issue["created_at"]) >= args.end:
+            continue
+        # Older snapshots may contain only the current closure fields.
+        timeline = issue_timeline(inputs, args.repo, issue, allow_unrecorded=True)
+        closed = issue.get("closed_at")
+        if closed and not any(event.get("event") == "reopened" for event in timeline):
+            yield [timestamp(closed)] if issue.get("state_reason") == "completed" else []
+            continue
+        # GitHub can omit the reason for completed close events.
+        yield [timestamp(event["created_at"]) for event in timeline
+               if event.get("event") == "closed" and event.get("state_reason") in (None, "completed")]
+
+
 def load_github(inputs, args, lower):
     root = f"repos/{args.repo}"
 
@@ -407,8 +429,7 @@ def load_github(inputs, args, lower):
 
     return (
         inputs.read("pulls", pulls, list),
-        inputs.read("outcome_issues", lambda: load_issues(
-            inputs, args.repo, args.label_outcome, since=stamp(lower)), list),
+        inputs.read("outcome_issues", lambda: list(outcome_closures(inputs, args, lower)), list),
         inputs.read("order_issues", lambda: load_issues(
             inputs, args.repo, args.label_order, since=stamp(lower)), list),
         inputs.read("p0_issues", lambda: list(load_p0(inputs, args)), list),
@@ -417,11 +438,8 @@ def load_github(inputs, args, lower):
 
 def with_histories(inputs, repo, issues, end, source, *, label=None):
     def state_changes(issue):
-        timeline = pages(inputs, f"repos/{repo}/issues/{issue['number']}/timeline")
-        if timeline is None:
-            raise ValueError("issue timeline unavailable")
         changes = []
-        for event in timeline:
+        for event in issue_timeline(inputs, repo, issue):
             kind = event.get("event")
             if label is not None and kind in {"labeled", "unlabeled"}:
                 name = (event.get("label") or {}).get("name")

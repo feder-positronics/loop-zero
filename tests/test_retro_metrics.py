@@ -18,15 +18,17 @@ def issue(number, created, closed=None, reason=None):
 @pytest.fixture
 def sources(tmp_path, monkeypatch, request):
     commit_rows, commit_total, commit_date, overrides = getattr(request, "param", (1, 1, RECENT, {}))
+    reopened = issue(5, "2026-05-02T12:00:00Z")
     rows = {
         "pulls": [dict(issue(n, created, closed), merged_at=closed)
                   for n, created, closed in [(1, "2026-05-26T06:00:00Z", SINCE), (2, SINCE, END)]],
         "outcomes": [issue(n, "2026-05-24T00:00:00Z", SINCE, reason)
-                     for n, reason in [(6, "completed"), (7, "not_planned")]],
+                     for n, reason in [(6, "completed"), (7, "not_planned")]] + [reopened],
+        **{f"issues/{n}/timeline": [dict(event="closed", created_at=SINCE)] for n in (6, 7)},
         "orders": [issue(8, "2026-05-27T00:00:00Z", SINCE, "completed")],
-        "orders_open": [issue(9, "2026-01-01T00:00:00Z"), issue(5, "2026-05-02T12:00:00Z")],
+        "orders_open": [issue(9, "2026-01-01T00:00:00Z"), reopened],
         "issues/9/timeline": [dict(event=kind, created_at=when) for kind, when in [("closed", SINCE), ("reopened", END)]],
-        "p0": [issue(4, "2026-05-06T12:00:00Z"), issue(5, "2026-05-02T12:00:00Z")],
+        "p0": [issue(4, "2026-05-06T12:00:00Z"), reopened],
         "issues/4/timeline": [dict(event=event, created_at=time, label={"name": label}) for event, time, label in [
             ("unlabeled", "2026-05-08T00:00:00Z", "other"),
             ("labeled", "2026-05-09T00:00:00Z", "P0"),
@@ -110,6 +112,7 @@ def test_record_replay_and_weekly_window(sources, record):
                     order_to_acceptance_median_hours=24, checks_passed=1, checks_failed=1,
                     open_p0=2, oldest_open_p0_hours=636, owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
     assert {key: report["custom_window"][key] for key in expected} == expected
+    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 1, 0, 1]
     assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 1, 2]
     assert report["trend_4_weeks"][0]["since"] == "2026-05-01T00:00:00Z"
     assert report["previous_7_days"]["until"] == report["last_7_days"]["since"]
@@ -117,7 +120,7 @@ def test_record_replay_and_weekly_window(sources, record):
     assert [(item["kind"], item["number"]) for item in sample["items"]] == [
         ("merged_control", 1), ("slowest_accepted", 8), ("oldest_open_order", 5)]
     assert sample["shortfall"] == 3
-    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 9
+    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 11
     assert "Previous 7d" in stderr
 
 
