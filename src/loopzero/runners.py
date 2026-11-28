@@ -1100,26 +1100,20 @@ def _validated_payloads(family, envelopes, provenance, sessions):
             or provenance.get(usage_key) != (usages[0] if len(usages) == 1 else usages)):
         return None
     try:
-        if family == "claude" and _valid_claude_envelopes(envelopes, provenance):
-            return [_claude_payload(item) for item in envelopes]
+        if family == "claude" and all(
+            item.get("type") == "result" and item.get("subtype", "success") == "success"
+            and not item.get("is_error") for item in envelopes
+        ):
+            native = [_claude_provenance(item, "") for item in envelopes]
+            if all(provenance.get(key) == sum(item[key] for item in native)
+                   for key in ("total_cost_usd", "duration_api_ms")):
+                return [_claude_payload(item) for item in envelopes]
         if family == "codex" and all(item.get("type") == "codex_exec_result"
                                      and not codex_fatal_startup(item) for item in envelopes):
             return [_extract_json_object(str(item["final_message"])) for item in envelopes]
-    except (KeyError, ValueError):
+    except (KeyError, ValueError, RunnerBadOutput):
         return None
     return None
-
-
-def _valid_claude_envelopes(envelopes, provenance):
-    if not all(item.get("type") == "result" and item.get("subtype", "success") == "success"
-               and not item.get("is_error") for item in envelopes):
-        return False
-    for key in ("total_cost_usd", "duration_api_ms"):
-        amounts = [item.get(key) for item in envelopes]
-        if (not all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in amounts)
-                or provenance.get(key) != sum(amounts)):
-            return False
-    return True
 
 
 def validate_runner_result(result: ReviewResult) -> bool:
@@ -1143,7 +1137,7 @@ def _validated_evidence(result: ReviewResult) -> tuple[bool, dict | None]:
         envelopes = _read_envelopes(result.raw)
     except (json.JSONDecodeError, TypeError):
         return False, None
-    if len(envelopes) != result.chunk_count or not all(isinstance(item, dict) for item in envelopes):
+    if not all(isinstance(item, dict) for item in envelopes):
         return False, None
     payloads = _validated_payloads(result.family, envelopes, provenance, sessions)
     if payloads is None:

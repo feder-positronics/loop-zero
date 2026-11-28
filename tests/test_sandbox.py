@@ -331,21 +331,19 @@ def test_scratch_rejects_protected_paths(git_repo, bwrap_log, tmp_path, monkeypa
     assert not (tmp_path / "cache").exists()
 
 
-@pytest.mark.parametrize("denied", [False, True], ids=["missing", "denied"])
-def test_bwrap_missing_or_probe_failure(git_repo, fake_bin, fake_tool, monkeypatch, denied):
+@pytest.mark.parametrize("denied,diagnostics", [
+    (False, ("bwrap binary missing", "sudo apt install bubblewrap")),
+    (True, ("namespace creation failed", "exit 1", "No permissions to create new namespace",
+            "ask the host operator to allow user namespaces for bwrap")),
+], ids=["missing", "denied"])
+def test_bwrap_missing_or_probe_failure(git_repo, fake_bin, fake_tool, monkeypatch, denied, diagnostics):
     if denied:
         fake_tool("bwrap", "echo 'bwrap: No permissions to create new namespace' >&2\nexit 1\n")
     else:
         monkeypatch.setenv("PATH", str(fake_bin))
     with pytest.raises(sandbox.SandboxUnavailable) as caught:
         sandbox.run_checks(make_config(), git_repo)
-    diagnosis = str(caught.value)
-    if denied:
-        assert "namespace creation failed" in diagnosis and "exit 1" in diagnosis
-        assert "No permissions to create new namespace" in diagnosis
-        assert "ask the host operator to allow user namespaces for bwrap" in diagnosis
-    else:
-        assert "bwrap binary missing" in diagnosis and "sudo apt install bubblewrap" in diagnosis
+    assert all(text in str(caught.value) for text in diagnostics)
 
 
 def test_probe_timeout_reports_recovery_without_private_diagnostic(git_repo, monkeypatch):

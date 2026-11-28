@@ -219,12 +219,11 @@ def test_start_refuses_exclude_symlinks(repo, monkeypatch, when):
         with pytest.raises(OSError) as error:
             worktree.start(repo, "t1", "main")
         assert error.value.errno == errno.ELOOP
-        assert outside.read_text() == "*.log"
     else:
         link = exclude if when == "file" else exclude.parent
         link.symlink_to(link.rename(outside))
         refused_start(repo, "t1", "outside its Git directory")
-        assert exclude.read_text() == "*.log"
+    assert (outside if when == "at-open" else exclude).read_text() == "*.log"
     assert not (repo / ".worktrees").exists()
 
 
