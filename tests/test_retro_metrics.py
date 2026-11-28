@@ -21,15 +21,20 @@ def sources(tmp_path, monkeypatch, request):
     reopened = issue(5, "2026-05-02T12:00:00Z")
     rows = {
         "pulls": [dict(issue(n, created, closed), merged_at=closed)
-                  for n, created, closed in [(1, "2026-05-26T06:00:00Z", SINCE), (2, SINCE, END)]],
-        "outcomes": [issue(n, "2026-05-24T00:00:00Z", SINCE, reason)
-                     for n, reason in [(6, "completed"), (7, "not_planned")]] + [reopened],
-        **{f"issues/{n}/timeline": [dict(event="closed", created_at=SINCE)] for n in (6, 7)},
+                  for n, created, closed in [(1, "2026-05-19T06:00:00Z", SINCE), (2, SINCE, END)]],
+        "issues/1/timeline": [dict(event=kind, created_at=when) for kind, when in [
+            ("closed", "2026-05-20T00:00:00Z"), ("reopened", "2026-05-27T12:00:00Z"), ("closed", SINCE)]],
+        **{f"issues/{n}/timeline": [dict(event="closed", created_at=when)] for n, when in [(2, END), (6, SINCE)]},
+        "outcomes": [issue(6, "2026-05-24T00:00:00Z", SINCE, "completed"),
+                     issue(7, "2026-05-10T00:00:00Z", SINCE, "not_planned"), reopened],
+        "issues/7/timeline": [dict(event=kind, created_at=f"2026-05-{day}T00:00:00Z")
+                              for kind, day in [("closed", 14), ("reopened", 20), ("closed", 28)]],
         "orders": [issue(8, "2026-05-27T00:00:00Z", END, "completed")],
         "issues/8/timeline": [dict(event=kind, created_at=when)
                               for kind, when in [("closed", SINCE), ("reopened", RECENT), ("closed", END)]],
-        "orders_open": [issue(9, "2026-01-01T00:00:00Z"), reopened],
+        "orders_open": [issue(9, "2026-01-01T00:00:00Z"), issue(10, "2026-05-01T00:00:00Z"), reopened],
         "issues/9/timeline": [dict(event=kind, created_at=when) for kind, when in [("closed", SINCE), ("reopened", END)]],
+        "issues/10/timeline": [dict(event="labeled", created_at="2026-05-30T00:00:00Z", label={"name": "orders"})],
         "p0": [issue(4, "2026-05-06T12:00:00Z"), reopened],
         "issues/4/timeline": [dict(event=event, created_at=time, label={"name": label}) for event, time, label in [
             ("unlabeled", "2026-05-08T00:00:00Z", "other"),
@@ -49,9 +54,6 @@ def sources(tmp_path, monkeypatch, request):
         **{path: [] for path in ("issues/3/comments", "pulls/3/reviews", "pulls/3/comments")},
         **overrides,
     }
-    if commit_rows == 0:
-        rows.update(p0=[issue(1, SINCE)], orders_open=[])
-        del rows["orders"]
     calls = []
 
     def collect(argv, *, input, **kwargs):
@@ -107,35 +109,30 @@ def record(sources, capsys):
     return run
 
 
-def test_record_replay_and_weekly_window(sources, record):
+def test_record_replay_and_weekly_window_preserves_unmerged_closures(sources, record):
     calls, _ = sources
     report, stderr = record(host=True)
-    expected = dict(merges=1, open_to_merge_median_hours=42, outcomes_closed=1, orders_accepted=1,
+    expected = dict(merges=1, prs_closed_unmerged=0, open_to_merge_median_hours=210, outcomes_closed=1, orders_accepted=1,
                     order_to_acceptance_median_hours=24, order_to_acceptance_p90_hours=24,
                     checks_passed=1, checks_failed=1, open_p0=2, oldest_open_p0_hours=636,
                     owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
     assert {key: report["custom_window"][key] for key in expected} == expected
-    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 1, 0, 1]
+    assert [week["prs_closed_unmerged"] for week in report["trend_4_weeks"]] == [0, 0, 1, 0]
+    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 2, 0, 1]
     assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 1, 2]
     assert report["trend_4_weeks"][0]["since"] == "2026-05-01T00:00:00Z"
     assert report["previous_7_days"]["until"] == report["last_7_days"]["since"]
+    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 15
+    assert "Previous 7d" in stderr
+
+
+def test_weekly_sample_excludes_orders_labeled_after_cutoff(record):
+    report, _ = record()
     sample = report["weekly_sample"]
     assert [(item["kind"], item["number"]) for item in sample["items"]] == [
         ("merged_control", 1), ("slowest_accepted", 8), ("oldest_open_order", 5)]
     assert sample["pool_sizes"]["slowest_accepted"] == 1
     assert sample["shortfall"] == 3
-    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 12
-    assert "Previous 7d" in stderr
-
-
-@pytest.mark.parametrize("sources", [(1, 1, RECENT, {
-    "outcomes": [issue(6, "2026-05-10T00:00:00Z", SINCE, "not_planned")],
-    "issues/6/timeline": [dict(event=kind, created_at=f"2026-05-{day}T00:00:00Z")
-                          for kind, day in [("closed", 14), ("reopened", 20), ("closed", 28)]],
-})], indirect=True)
-def test_reasonless_reclosure_uses_latest_issue_reason(record):
-    report, _ = record()
-    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 1, 0, 0]
 
 
 def test_weekly_sample_reserves_controls_and_deduplicates_stalled_order():
@@ -169,7 +166,9 @@ def test_stall_and_dead_owner_modes_record_and_replay(record, alerts):
         assert not findings and {"kind": "stalled_p0", "number": 4} in report["weekly_sample"]["items"]
 
 
-@pytest.mark.parametrize("sources", [(0, None, SINCE, {})], indirect=True)
+@pytest.mark.parametrize("sources", [(0, None, SINCE, {
+    "p0": [issue(1, SINCE)], "orders_open": [], "orders": None, "issues/1/timeline": None,
+})], indirect=True)
 def test_missing_and_failed_sources_do_not_report_zero(sources, record, capsys, tmp_path):
     calls, args = sources
     assert retro_metrics.main(args) == 1 and calls == []
@@ -178,7 +177,8 @@ def test_missing_and_failed_sources_do_not_report_zero(sources, record, capsys, 
     report, _ = record("--stall-hours", "1", replay=False)
     assert all(report["weekly_sample"]["pool_sizes"][kind] == "UNKNOWN" for kind in ("stalled_p0", "oldest_open_order"))
     assert any(a.get("source") == "p0/#1/state" for a in report["alerts"])
-    for key in ("orders_accepted", "checks_passed", "checks_failed", "open_p0", *retro_metrics.HOST_KEYS):
+    for key in ("orders_accepted", "checks_passed", "checks_failed", "open_p0", "prs_closed_unmerged",
+                *retro_metrics.HOST_KEYS):
         assert report["custom_window"][key] == "UNKNOWN"
         assert any(a["source"] == f"custom_window/{key}" for a in report["alerts"])
     assert [report[window]["outcomes_closed"] for window in ("custom_window", "previous_7_days")] == [1, 0]
