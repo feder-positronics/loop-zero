@@ -123,19 +123,19 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
         results = [missing] if missing else []
         commands = () if missing else (*preparations, *config.checks)
         last_run = _scratch_reuse_boundary(config, worktree, commands, base, previous, resuming)
-        scratch_writers: set[str] = set()
+        scratch_writers: set[int] = set()
         for ordinal, command in enumerate(_current_commands(config, worktree, commands, settings_sha256), 1):
-            is_check = ordinal > len(preparations)
+            check_ordinal = ordinal - len(preparations)
             if progress:
                 progress(command)
             key = _input_key(config, worktree, command, "" if dirty else base or None,
                              status=status, workflow=workflow)
-            old = previous.get(command)
+            old = previous.get((check_ordinal, command))
             if key and old and old.input_key == key and ordinal > last_run:
                 result = old
                 status and status(f"reused {(old.reused_from or head)[:8]}")
             else:
-                track_scratch = checkpoint is not None and bool(key) and bool(scratch) and is_check
+                track_scratch = checkpoint is not None and bool(key) and bool(scratch) and check_ordinal > 0
                 before = _scratch_snapshot(scratch.values()) if track_scratch else None
                 with _stage_status(status, ordinal, len(commands)):
                     result = _run_one(config, worktree, prefix, command, timeout)
@@ -143,17 +143,21 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                 if track_scratch and not result.exit_code and (
                     before is None or before != _scratch_snapshot(scratch.values())
                 ):
-                    scratch_writers.add(command)
-            if is_check or result.exit_code:
+                    scratch_writers.add(check_ordinal)
+            if check_ordinal > 0 or result.exit_code:
                 results.append(result)
                 if checkpoint is not None and (result.exit_code or result.input_key):
                     saved = tuple(results)
                     if not result.exit_code:
                         # Scratch writers must run again. The marker keeps this receipt nonpassing.
-                        remaining = commands[max(ordinal, last_run):]
-                        unvisited = (previous[c] for c in remaining if c in previous)
-                        saved = tuple(replace(r, input_key=None) if r.command in scratch_writers else r
-                                      for r in (*saved, *unvisited))
+                        # Keep unkeyed slots so a cached suffix retains its check positions.
+                        remaining = enumerate(config.checks[check_ordinal:], check_ordinal + 1)
+                        unvisited = (
+                            (previous.get((i, c)) if i + len(preparations) > last_run else None)
+                            or CheckResult(c, 0, 0.0, "") for i, c in remaining
+                        )
+                        saved = tuple(replace(r, input_key=None) if i in scratch_writers else r
+                                      for i, r in enumerate((*saved, *unvisited), 1))
                         saved += (INCOMPLETE_CHECK,)
                     checkpoint(CheckReport(head, dirty, saved, settings_sha256))
             if status:
@@ -173,15 +177,16 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
 
 
 def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str, ...],
-                            base: str, previous: dict[str, CheckResult], resuming: bool) -> int:
+                            base: str, previous: dict[tuple[int, str], CheckResult], resuming: bool) -> int:
     if config.scratch and previous:
+        preparation_count = len(commands) - len(config.checks)
         for ordinal, command in reversed(list(enumerate(commands, 1))):
             try:
                 key = _input_key(config, worktree, command, base)
             except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError):
                 # Retry the lookup in stage order so earlier failures win.
                 return ordinal
-            old = previous.get(command)
+            old = previous.get((ordinal - preparation_count, command))
             # A checkpoint can contain unvisited keyed stages with stale or missing results.
             if not key or (not resuming and (old is None or old.input_key != key)):
                 return ordinal
@@ -227,7 +232,7 @@ def _scratch_snapshot(paths: Iterable[Path]) -> dict[Path, tuple[int, ...]] | No
 
 
 def _previous(config: Config, worktree: Path, settings_sha256: str,
-              head: str) -> tuple[dict[str, CheckResult], bool]:
+              head: str) -> tuple[dict[tuple[int, str], CheckResult], bool]:
     try:
         data = json.loads(read_local_state(worktree, "checks.json"))
         if (data["dirty"] is not False or not isinstance(data["head"], str)
@@ -235,7 +240,7 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
             return {}, False
         previous = {}
         resuming = False
-        for result in data["results"]:
+        for ordinal, result in enumerate(data["results"], 1):
             command, key = result.get("command"), result.get("input_key")
             code, tail = result.get("exit_code"), result.get("tail", "")
             if command == INCOMPLETE_CHECK_COMMAND and code == 1:
@@ -245,7 +250,7 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
                 source = result.get("reused_from")
                 reused_from = source if isinstance(source, str) else data["head"]
                 tail = _proc.redact(tail, _check_secrets(config), *_proc.SECRET_PATTERNS)
-                previous[command] = CheckResult(command, 0, 0.0, _check_tail(tail), key, reused_from)
+                previous[ordinal, command] = CheckResult(command, 0, 0.0, _check_tail(tail), key, reused_from)
         return previous, resuming
     except (OSError, WorktreeError, ValueError, KeyError, TypeError, AttributeError):
         return {}, False
@@ -270,6 +275,8 @@ def _execution_settings(config: Config, base: str) -> dict:
 
 def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | None = None) -> str:
     settings = _execution_settings(config, config.base_branch)
+    if config.inputs and len(config.checks) != len(set(config.checks)):
+        settings["check_runner"].append("stage-occurrences-v1")
     # Inherited host settings can differ at readiness. Stage reuse still binds them.
     settings["env_allowlist"] = (legacy_allowlist if legacy_allowlist is not None else
                                  [name for name in settings["env_allowlist"] if name != CPU_GRANT_ENV])

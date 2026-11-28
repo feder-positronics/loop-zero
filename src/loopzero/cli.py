@@ -674,7 +674,7 @@ def cmd_start(args: argparse.Namespace) -> int:
     branch = current.stdout.strip().removeprefix("refs/heads/")
     if branch.startswith("lz/") and root == primary:
         raise CliError(f"primary checkout {root} is on task branch {branch}; switch it to another branch first")
-    if branch.startswith("lz/") or (root != primary and root.parent.name == ".worktrees"):
+    if branch.startswith("lz/") or (root != primary and root == worktree.worktree_dir(primary, root.name).resolve()):
         raise CliError(f"already inside task worktree {root}; run start from {primary}")
     config = config_mod.load(args.config or root / "workflow.toml")
     print(worktree.start(primary, args.slug, config.base_branch))
