@@ -62,31 +62,32 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
         assert "Architecture-Review reason must be at least 20 characters" in done.stderr
     elif done.returncode:
         assert "without guide update or reasoned Architecture-Review trailer" in done.stderr
-    if sync == "squash":
-        git_repo = git_repo.rename(git_repo.with_name(f"{git_repo.name} "))
-        badge = "[![Guide](https://img.shields.io/badge/docs-guide-blue)]"
-        for markdown, invalid in (("<!-- TODO\n[hidden](missing.md)\n-->\n", False),
-                                  ("[Guide][guide]\n\n[guide]: absent.md\n", True),
-                                  (f"{badge}(docs/guide.md)", True), (f"{badge}(docs/README.md)", False),
-                                  ("[![Guide](missing.svg)](docs/README.md)", True)):
-            (git_repo / "README.md").write_text(markdown)
-            assert run(git_repo, base, "--links-only").returncode == int(invalid), markdown
 
 
 @pytest.mark.parametrize("markdown", ["[ref](absent.md)", "[ref](../README.md#absent)", "[ref](<Design (legacy).md>)",
-                                     "[ref](#explicit)", "[ref](../README.md 'title')",
-                                     "~~~md\n[ref](missing.md)\n~~~", "[ref](#absent-heading)",
+                                     "[ref](#explicit)", "[ref](../README.md 'title')", "[ref](#absent-heading)",
+                                     "~~~md\n[ref](missing.md)\n~~~", "<!-- TODO\n[hidden](missing.md)\n-->",
                                      "`[ref](missing.md)`", "`` `[ref](missing.md)` ``", "[`ref`](code`name`.md)",
-                                     "API\n===\n\n[ref](#api)", "API\n---\n\n[ref](#api)",
-                                     "[guide](/docs/ARCHITECTURE.md)",
+                                     "API\n===\n\n[ref](#api)\n\nCLI\n---\n\n[ref](#cli)",
+                                     "[guide](/docs/ARCHITECTURE.md)", "[Guide][guide]\n\n[guide]: absent.md",
                                      "## Install [Git](https://git-scm.com)\n\n[ref](#install-git)",
-                                     "# Alpha\n# Alpha-1\n# Alpha\n\n[ref](#alpha-2)"])
+                                     "# Alpha\n# Alpha-1\n# Alpha\n\n[ref](#alpha-2)",
+                                     "[![G](https://example.org/badge)](absent.md)", "[![G](https://example.org/badge)](README.md)",
+                                     "[![Guide](absent.svg)](README.md)",
+                                     "[ref](#absent-installation)\n\n<!--\n## Absent installation\n```\n\n    -->",
+                                     "    [Guide](missing.md)\n\nExample\n\n    [Guide](missing.md)\n\n\t[Guide](missing.md)",
+                                     "Text\n    [ref](absent.md)", "100. Item\n\n     [ref](absent.md)",
+                                     "## _Quick_ install\n## __Quick__ start\n## *Quick* tour\n## **Quick** setup\n"
+                                     "## snake_case\n## `_literal_`\n[ref](#quick-install) [ref](#quick-start) [ref](#quick-tour) "
+                                     "[ref](#quick-setup) [ref](#snake_case) [ref](#_literal_)"])
 def test_local_links_even_with_guide_update(git_repo, base, markdown):
+    git_repo = git_repo.rename(git_repo.with_name(f"{git_repo.name} "))
     (git_repo / "docs/Design (legacy).md").touch()
     (git_repo / "docs/code`name`.md").touch()
-    (git_repo / "docs/ARCHITECTURE.md").write_text(f'<a id="explicit"></a>\n```md\n# Absent heading\n```\n{markdown}\n')
-    done = run(git_repo, base)
-    assert (done.returncode, "invalid local" in done.stderr) == (int("absent" in markdown), "absent" in markdown)
+    (git_repo / "docs/ARCHITECTURE.md").write_text(f'{markdown}\n\n<a id="explicit"></a>\n```md\n# Absent heading\n```\n')
+    for args in ((), ("--links-only",)):
+        done = run(git_repo, base, *args)
+        assert (done.returncode, "invalid local" in done.stderr) == (int("absent" in markdown), "absent" in markdown)
 
 
 def test_interface_comparison_requires_valid_base_and_only_watches_public_changes(git_repo, base):
