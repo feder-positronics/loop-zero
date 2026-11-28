@@ -45,12 +45,18 @@ def outside_code_blocks(text):
     fence = ""
     blank, indented_code, comment, list_indent = True, False, False, 0
     for line in text.splitlines():
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        # A nonblank outdent ends the list container and any fence it contains.
+        if not comment and indent < list_indent and line.strip():
+            fence = ""
+            list_indent = 0
         if not fence and (comment or re.match(r"^ {0,3}<!--", line)):
             comment = "-->" not in line
             blank = indented_code = False
             yield line
             continue
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", expanded[list_indent:])
         if marker:
             run, rest = marker.groups()
             if not fence and (run[0] == "~" or "`" not in rest):
@@ -64,9 +70,7 @@ def outside_code_blocks(text):
             blank = not fence
             yield ""
             continue
-        expanded = line.expandtabs(4)
-        indent = len(expanded) - len(expanded.lstrip(" "))
-        if not list_indent or indent < list_indent:
+        if not list_indent:
             item = re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)", expanded)
             list_indent = item.end() if item else 0
         indented_code = indent >= 4 and not list_indent and (blank or indented_code)
