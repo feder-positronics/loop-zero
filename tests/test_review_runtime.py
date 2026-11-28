@@ -108,17 +108,12 @@ def test_only_structured_fatal_host_event_is_rejected(fake_bin, tmp_path, mode):
     fatal = raw["events"][1]
     if mode == "quoted":
         fatal["item"]["type"] = "agent_message"
-    if mode == "unrelated_error":
-        fatal["item"]["message"] = "Another nonfatal warning"
-    if mode == "quoted_error":
-        fatal["item"]["message"] = "Quoted evidence: " + fatal["item"]["message"]
-    if mode == "path":
-        fatal["item"]["message"] = fatal["item"]["message"].replace(
-            "/opt/example/codex/0.164.0/bin/",
-            "/another release/bin/",
-        )
-    if mode == "version":
-        fatal["item"]["message"] = fatal["item"]["message"].replace("0.164.0", "9.999.1")
+    message = fatal["item"]["message"]
+    fatal["item"]["message"] = {
+        "unrelated_error": "Another nonfatal warning", "quoted_error": "Quoted evidence: " + message,
+        "path": message.replace("/opt/example/codex/0.164.0/bin/", "/another release/bin/"),
+        "version": message.replace("0.164.0", "9.999.1"),
+    }.get(mode, message)
     native = raw if mode != "clean" else {**raw, "events": []}
     body = cli.review_marker(row["commit_id"], "primary") + "\n<details><summary>Raw reviewer output</summary>\n```\n" + json.dumps(native) + "\n```\n</details>"
     if mode == "projected_quote":

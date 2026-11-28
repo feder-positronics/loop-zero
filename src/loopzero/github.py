@@ -346,14 +346,6 @@ def _rate_limit_delay(headers: dict[str, str], delay: float | None) -> float | N
     return None if wait is None else max(delay, wait)
 
 
-def _pr_list_error_guidance(args: tuple[str, ...], stderr: str, using_app: bool) -> str:
-    if (using_app and len(args) > 1 and args[0] == "api"
-            and re.fullmatch(r"repos/[^/]+/[^/]+/pulls\?.+", args[1])
-            and "(HTTP 404)" in stderr):
-        return f"\n{PR_APP_INSTALLATION_HINT}"
-    return ""
-
-
 _ETAG_CACHE_BYTES = 4_000_000
 _etag_cache: dict[tuple[tuple[str, ...], int], tuple[str, str, int]] = {}
 
@@ -365,7 +357,8 @@ def _cache_credential(selected: str) -> str:
 
 
 def _remember_response(dates, used, selected, key, headers, body):
-    dates[:] = [headers.get("date", "")]
+    if dates is not None:
+        dates[:] = [headers.get("date", "")]
     if used is not None:
         used[:] = [selected]
     if key and (etag := headers.get("etag")):
@@ -378,18 +371,16 @@ def _remember_response(dates, used, selected, key, headers, body):
             del _etag_cache[next(iter(_etag_cache))]
 
 
-def _gh(*args: str, cwd: Path | None = None, timeout: float = 120,
+def _gh(*args: str, timeout: float = 120,
         token: str | None = None, retry_idempotent: bool = False, dates: list[str] | None = None,
         conditional: bool = False, used: list[str] | None = None) -> str:
     """Run gh; `conditional` revalidates a repeated REST GET by ETag, since a 304 is free of the core quota."""
-    dates = [] if dates is None else dates
     api = args[:1] == ("api",)
     diagnostic_api = api and _api_error_diagnostics.get()
     rest_api = api and args[:2] != ("api", "graphql")
     patch_error = api and _api_method(args) == "PATCH"
     command = ("gh", *args)
     argv = (*command, "--include") if api and not {"--include", "-i"} & set(args) else command
-    cwd = cwd or Path("/")
     read_only = _read_only(args)
     retryable = read_only or retry_idempotent
     scope = _read_scope.get() if read_only else None
@@ -401,7 +392,7 @@ def _gh(*args: str, cwd: Path | None = None, timeout: float = 120,
         cached = _etag_cache.get(key)
         request = [*argv, "-H", f"If-None-Match: {cached[0]}"] if cached else list(argv)
         try:
-            done = run(request, cwd=cwd, env_allowlist=GH_ENV,
+            done = run(request, cwd=Path("/"), env_allowlist=GH_ENV,
                        extra_env={"GH_TOKEN": selected} if selected else None,
                        timeout=read_timeout(timeout, scoped=read_only), encoding="utf-8")
         except ToolMissing as exc:
@@ -434,11 +425,13 @@ def _gh(*args: str, cwd: Path | None = None, timeout: float = 120,
                                    done.stderr, selected, message_tail=None if diagnostic_api else tail)
     if rate_limited:
         guidance = (_redact_tokens(_rest_rate_limit(headers), selected) if rest_api or headers
-                    else _graphql_reset(args, tail, cwd, selected) + RATE_LIMIT_GUIDANCE)
+                    else _graphql_reset(args, tail, selected) + RATE_LIMIT_GUIDANCE)
     elif "gh auth login" in tail or "not logged in" in tail.lower():
         raise GhAuth(error_command, detail.rstrip(), token=selected, guidance=f"\n{GH_AUTH_REMEDY}")
     else:
-        guidance = _pr_list_error_guidance(args, done.stderr, bool(read_only and selected and token is None))
+        pr_list = api and len(args) > 1 and re.fullmatch(r"repos/[^/]+/[^/]+/pulls\?.+", args[1])
+        guidance = (f"\n{PR_APP_INSTALLATION_HINT}"
+                    if read_only and selected and token is None and pr_list and "(HTTP 404)" in done.stderr else "")
     error = GhUnavailable if transient else GhError
     confirmed_limit = rate_limited and status in {"200", "403", "429"}
     reset = headers.get("x-ratelimit-reset", "")
@@ -473,7 +466,7 @@ def _rest_rate_limit(headers: dict[str, str]) -> str:
     return "".join(f"\n{name}: {value}" for name, value in evidence.items() if value is not None) + guidance
 
 
-def _graphql_reset(args: tuple[str, ...], tail: str, cwd: Path, token: str = "") -> str:
+def _graphql_reset(args: tuple[str, ...], tail: str, token: str) -> str:
     """Best-effort reset evidence for a primary GraphQL limit, never a preflight."""
     if re.search(r"secondary|HTTP 429", tail, re.IGNORECASE):
         return ""
@@ -491,21 +484,18 @@ def _graphql_reset(args: tuple[str, ...], tail: str, cwd: Path, token: str = "")
                 return f"\nGraphQL quota resets at {stamp.isoformat()} (response header)."
     with suppress(ToolMissing, ProcTimeout, ReadDeadline, KeyError, TypeError, ValueError, OverflowError, OSError):
         query = "query { rateLimit { remaining resetAt } }"
-        result = run(["gh", "api", "graphql", "-f", f"query={query}"], cwd=cwd,
+        result = run(["gh", "api", "graphql", "-f", f"query={query}"], cwd=Path("/"),
                      env_allowlist=GH_ENV, extra_env={"GH_TOKEN": token} if token else None,
                      timeout=read_timeout(10))
         if result.exit_code:
             return ""
-        data = json.loads(result.stdout)
-        if not isinstance(data, dict) or data.get("errors"):
-            return ""
-        limit = data["data"]["rateLimit"]
-        if not isinstance(limit, dict) or not isinstance(limit.get("resetAt"), str):
-            return ""
-        stamp = datetime.fromisoformat(limit["resetAt"])
-        if (type(limit["remaining"]) is int and limit["remaining"] == 0
-                and stamp.tzinfo is not None and stamp.timestamp() > time.time()):
-            return f"\nGraphQL quota resets at {stamp.isoformat()} (diagnostic query)."
+        match json.loads(result.stdout):
+            case {"data": {"rateLimit": {"remaining": int(remaining), "resetAt": str(reset_at)}}} as data if (
+                not data.get("errors") and type(remaining) is int and remaining == 0
+            ):
+                stamp = datetime.fromisoformat(reset_at)
+                if stamp.tzinfo is not None and stamp.timestamp() > time.time():
+                    return f"\nGraphQL quota resets at {stamp.isoformat()} (diagnostic query)."
     return ""
 
 
@@ -726,8 +716,7 @@ def pr_for_branch(repo: str, branch: str, *, open_only: bool = False, head_sha: 
         return _confirm_branch_pr(repo, branch, endpoint, newest["number"], "OPEN")
 
     # A closed association cannot rule out an open PR or newer closed history.
-    owner = repo.split("/", 1)[0]
-    head = quote(f"{owner}:{branch}", safe="")
+    head = quote(f"{repo.split('/', 1)[0]}:{branch}", safe="")
     for state in (("open",) if open_only else ("open", "closed")):
         endpoint = (f"repos/{repo}/pulls?state={state}&head={head}"
                     "&sort=created&direction=desc&per_page=1")
@@ -820,9 +809,7 @@ def finding_marker(severity: str, head_sha: str, finding: Finding) -> str:
 
 def _comment_body(f: Finding, head_sha: str, prefix: str = "") -> str:
     text = runners._redact_keys(None, f"{prefix}**{f.severity}: {f.title}**\n\n{f.body}").rstrip()
-    if f.severity in BLOCKING:
-        return f"{finding_marker(f.severity, head_sha, f)}\n{text}"
-    return text
+    return f"{finding_marker(f.severity, head_sha, f)}\n{text}" if f.severity in BLOCKING else text
 
 
 ReviewSettingsLayout = Literal["current", "requested-reported"]
@@ -1175,11 +1162,11 @@ def refresh_eligibility(repo: str, pr: PR, branch: str, base: str, has_blockers:
     except (GhError, ProcTimeout, OSError) as exc:
         if (isinstance(exc, GhError) and exc.command[:len(args) + 1] == ("gh", *args)
                 and re.search(r"\bHTTP 404\b", exc.tail)):
-            if not required:
-                return False
-            raise GhError(("refresh Loop-zero Eligibility",),
-                          f"Finding on PR #{pr.number} is resolved. Check that eligibility.yml exists on "
-                          f"{base} and your GitHub login can dispatch it.") from exc
+            if required:
+                raise GhError(("refresh Loop-zero Eligibility",),
+                              f"Finding on PR #{pr.number} is resolved. Check that eligibility.yml exists on "
+                              f"{base} and your GitHub login can dispatch it.") from exc
+            return False
         raise GhError(("refresh Loop-zero Eligibility",),
                       f"Finding on PR #{pr.number} is resolved. {exc}\n"
                       f"Verify the PR head, remaining findings and recent runs before retrying: {shlex.join(('gh', *args))}") from exc
