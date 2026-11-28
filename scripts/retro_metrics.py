@@ -2,8 +2,9 @@
 """Measure delivery windows from GitHub REST and terminal loopzero check receipts.
 
 JSON goes to stdout and the weekly table to stderr. Windows are UTC [since, until).
-Issue metrics use current labels and GitHub's latest closure; a completed order's
-closure is its acceptance timestamp. Use --base to scope merges to one branch.
+Issue metrics start with currently labeled issues. P0 totals use their label and
+open state at the window cutoff. A completed order's closure is its acceptance
+timestamp. Use --base to scope merges to one branch.
 
 --check-receipts takes a repository-scoped JSONL ledger (use a host-wide ledger
 only for a host-wide comparison). Terminal job/exit records use command_class
@@ -221,9 +222,9 @@ def window_stats(start, end, pulls, outcomes, orders, p0, checks):
         result.update(orders_accepted=len(accepted), order_to_acceptance_median_hours=median,
                       order_to_acceptance_p90_hours=p90)
     if p0 is not None and histories_complete(p0, end):
-        open_orders = open_at(p0, end)
-        result.update(open_p0=len(open_orders), oldest_open_p0_hours=max(
-            ((end - timestamp(i["created_at"])) / HOUR for i in open_orders), default=UNKNOWN))
+        open_p0 = open_p0_at(p0, end)
+        result.update(open_p0=len(open_p0), oldest_open_p0_hours=max(
+            ((end - timestamp(i["created_at"])) / HOUR for i in open_p0), default=UNKNOWN))
     if checks is not None and checks[0] <= start and end <= checks[1]:
         codes = [code for finished, code in checks[2] if start <= finished < end]
         result.update(checks_passed=codes.count(0), checks_failed=len(codes) - codes.count(0))
@@ -234,10 +235,20 @@ def open_at(issues, end):
     def still_open(issue):
         if "state_changes" in issue:
             changes = issue["state_changes"]
-            return changes is not None and next((kind == "reopened" for when, kind in changes if when < end), True)
+            return changes is not None and next(
+                (kind == "reopened" for when, kind in changes
+                 if when < end and kind in {"closed", "reopened"}), True)
         return not issue.get("closed_at") or timestamp(issue["closed_at"]) >= end
 
     return [issue for issue in issues if timestamp(issue["created_at"]) < end and still_open(issue)]
+
+
+def open_p0_at(issues, end):
+    # The first label change at or after the cutoff tells us the state before it.
+    # With no later change, the issue still has the label that selected it.
+    return [issue for issue in open_at(issues, end) if next(
+        (kind == "unlabeled" for when, kind in reversed(issue["state_changes"])
+         if when >= end and kind in {"labeled", "unlabeled"}), True)]
 
 
 def histories_complete(issues, end):
@@ -353,7 +364,7 @@ def stalled_p0s(inputs, args, p0, end):
     if args.stall_hours is None or p0 is None:
         return [], False
     stalls, complete = [], histories_complete(p0, end)
-    for issue in sorted(open_at(p0, end), key=lambda row: row["number"]):
+    for issue in sorted(open_p0_at(p0, end), key=lambda row: row["number"]):
         name = f"p0/#{issue['number']}/activity"
         latest = inputs.read(name, lambda order=issue: issue_progress(
             inputs, args.repo, order, end), dt.datetime)
@@ -404,13 +415,21 @@ def load_github(inputs, args, lower):
     )
 
 
-def with_histories(inputs, repo, issues, end, source):
+def with_histories(inputs, repo, issues, end, source, *, label=None):
     def state_changes(issue):
         timeline = pages(inputs, f"repos/{repo}/issues/{issue['number']}/timeline")
         if timeline is None:
             raise ValueError("issue timeline unavailable")
-        changes = [(timestamp(event["created_at"]), event["event"]) for event in timeline
-                   if event.get("event") in {"closed", "reopened"}]
+        changes = []
+        for event in timeline:
+            kind = event.get("event")
+            if label is not None and kind in {"labeled", "unlabeled"}:
+                name = (event.get("label") or {}).get("name")
+                if not isinstance(name, str) or name.casefold() != label.casefold():
+                    continue
+            elif kind not in {"closed", "reopened"}:
+                continue
+            changes.append((timestamp(event["created_at"]), kind))
         # Reverse chronological order, with the last event first for tied timestamps.
         return sorted(reversed(changes), key=lambda change: change[0], reverse=True)
 
@@ -421,7 +440,8 @@ def with_histories(inputs, repo, issues, end, source):
 
 
 def load_p0(inputs, args):
-    return with_histories(inputs, args.repo, load_issues(inputs, args.repo, args.label_p0), args.end, "p0")
+    return with_histories(inputs, args.repo, load_issues(inputs, args.repo, args.label_p0),
+                          args.end, "p0", label=args.label_p0)
 
 
 def load_issues(inputs, repo, label, state="all", **params):
