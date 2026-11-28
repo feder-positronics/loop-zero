@@ -635,7 +635,7 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
     assert gh.calls[-1]["argv"][:2] == ["api", f"repos/{REPO}/pulls/7"] and "--input" not in gh.calls[-1]
 
 
-@pytest.mark.parametrize("change", ["task-preamble", "live-preamble", "shared-preamble", "notes-collision"])
+@pytest.mark.parametrize("change", ["task-preamble", "live-preamble", "shared-preamble", "notes-collision", "renamed-acceptance"])
 def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
     task = cli.worktree.task_file(wt)
     preamble = "" if change == "shared-preamble" else "Deploy Tuesday.\n\n"
@@ -650,6 +650,9 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
     if change == "notes-collision":
         live += "\n## Notes\nOwner evidence only on GitHub.\n"
         edited += "\n## Notes\nDeployment details from the task.\n"
+    elif change == "renamed-acceptance":
+        live = published.replace("## Acceptance", "## Billing acceptance criteria\nReceipts worldwide.")
+        edited = edited.replace("## Acceptance", "## Definition of done\nReceipts in Europe.")
     elif change == "live-preamble":
         live = published.replace("Deploy Tuesday.", "Deploy Thursday.")
     else:
@@ -659,8 +662,9 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
     task.write_text(edited)
     arm_pr_body_patch(gh, head, body=live)
     before = len(gh.calls)
-    if change == "notes-collision":
-        expect_cli(capsys, 1, "pr", stderr_contains=("Notes", "conflict"))
+    if change in {"notes-collision", "renamed-acceptance"}:
+        headings = ("Notes",) if change == "notes-collision" else ("Definition of done", "Billing acceptance criteria")
+        expect_cli(capsys, 1, "pr", stderr_contains=("conflict", *headings))
         assert not any("--input" in call for call in gh.calls[before:])
     else:
         expect_cli(capsys, 0, "pr")
@@ -5352,20 +5356,24 @@ def test_merge_queue_landing_within_budget(
     assert (not err, "timed out waiting for the merge queue" in out) == (expected != 1, expected == 3)
 
 
-@pytest.mark.parametrize("verified", [True, False])
-def test_direct_merge_verifies_after_queue_wait_deadline(wt, gh, capsys, monkeypatch, head, verified):
-    arm_approved_pr(gh, head, wt, isDraft=False)
-    clock = poll_clock(monkeypatch)
+@pytest.mark.parametrize("wait, verified, expected", [(5, True, 3), (600, True, 0), (5, False, 1)])
+def test_squash_merge_landing_uses_remaining_budget(wt, gh, capsys, monkeypatch, head, wait, verified, expected):
+    arm_squash_merge(gh, head, wt, landed_snapshot(head if verified else "f" * 40))
+    clock, writes = poll_clock(monkeypatch), []
     def slow_merge(argv, timeout):
-        if argv[1:3] != ["pr", "merge"]:
-            return None
-        assert timeout == 1
-        clock.now += 2
-        gh.respond(f"api repos/{REPO}/pulls/7", merge_json(state="MERGED", head=head if verified else "f" * 40, sha="e" * 40))
-        return Completed(0, "", "", 2)
-    code, out, err, cleaned = merge_wait(monkeypatch, capsys, 1, slow_merge)
-    assert ((code, err, cleaned, out.splitlines()[-1]) == (0, "", [True], "e" * 40)) if verified else (
-        (code, cleaned) == (1, []) and "merge could not be verified" in err and "timed out" not in out + err)
+        if argv[1:3] == ["pr", "merge"]:
+            writes.append(timeout)
+            clock.now += 4
+        elif writes and verified and argv[1:3] == ["api", f"repos/{REPO}/pulls/7"]:
+            clock.now += min(timeout, 20)
+            if timeout < 20:
+                raise github.ProcTimeout("slow landing verification", duration_s=timeout)
+    code, out, err, cleaned = merge_wait(monkeypatch, capsys, wait, slow_merge)
+    assert (code, bool(cleaned), writes) == (expected, expected == 0, [min(wait, 300)]), out + err
+    assert (not err, "timed out" in out + err, out.endswith("e" * 40 + "\n")) == (
+        verified, expected == 3, expected == 0)
+    if not verified:
+        assert "merge could not be verified" in err
 
 
 def test_queue_wait_budget_boundaries(monkeypatch):

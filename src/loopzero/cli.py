@@ -535,8 +535,18 @@ def _seed_task_evidence(task: str, body: str) -> str:
 
 def _section_order(local, live, baseline, digest, unordered):
     order = list(live)
-    by_key = {digest(repr(part)): part for part in local.keys() & live.keys()}
-    previous_order = [by_key[key] for key in baseline if key in by_key]
+    by_key = {digest(repr(part)): part for part in local.keys() | live.keys()}
+    if baseline.keys() - by_key.keys():
+        # A shared heading disappeared and each side may have replaced it.
+        added = {part for key, part in by_key.items()
+                 if key not in baseline and part[0] not in {None, "Validation", "Review"}}
+        task_added, live_added = added - live.keys(), added - local.keys()
+        if task_added and live_added:
+            headings = ", ".join(sorted({name for name, _ in task_added | live_added}))
+            raise CliError(f"PR description conflict in sections {headings}: "
+                           "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr")
+    common = local.keys() & live.keys()
+    previous_order = [by_key[key] for key in baseline if by_key.get(key) in common]
     shared = set(previous_order)
     task_order = [part for part in local if part in shared]
     live_order = [part for part in live if part in shared]
