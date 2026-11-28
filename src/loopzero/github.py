@@ -1504,12 +1504,10 @@ def merge(repo: str, number: int, strategy: str, head_sha: str, base: str) -> st
             ) from exc
         write_error = exc
     try:
-        with _read_scope.set(_read_scope.get() if strategy == "queue" else None):
-            sha, queued, queue_error = _merge_evidence(repo, number, head_sha, base)
-            if strategy == "queue":
-                read_timeout(0)  # Queue evidence read after the wait budget is a timeout.
+        sha, queued, queue_error = _merge_evidence(repo, number, head_sha, base)
+        read_timeout(0)  # Evidence read after the wait budget is a timeout.
     except (GhError, ProcTimeout) as exc:
-        if strategy == "queue" or isinstance(exc, (MergeFailed, ClosedUnmerged)):
+        if strategy == "queue" or isinstance(exc, (ReadDeadline, MergeFailed, ClosedUnmerged)):
             raise
         raise MergeFailed(("gh", *argv), f"PR #{number} merge could not be verified: {exc}") from exc
     if sha or queued:
