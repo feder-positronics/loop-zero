@@ -87,14 +87,14 @@ def sources(tmp_path, monkeypatch, request):
     outcomes += [("fail", 1, "2026-05-28T01:00:00Z"), ("cancelled", 143, "2026-05-28T02:00:00Z")]
     ledger.write_text("".join(json.dumps(dict(base, outcome=outcome, exit_code=code, end_utc=end)) + "\n"
                               for outcome, code, end in outcomes))
-    return calls, ["--repo", REPO, "--since", SINCE, "--until", END,
+    return rows, calls, ["--repo", REPO, "--since", SINCE, "--until", END,
                    "--label-outcome", "outcomes", "--label-order", "orders", "--label-p0", "p0",
                    "--frozen-inputs", str(tmp_path), "--check-receipts", str(ledger)]
 
 
 @pytest.fixture
 def record(sources, capsys):
-    calls, args = sources
+    _, calls, args = sources
 
     def run(*options, host=False, replay=True):
         command = [*args, *options]
@@ -109,11 +109,14 @@ def record(sources, capsys):
     return run
 
 
-def test_record_replay_and_weekly_window_preserves_unmerged_closures(sources, record):
-    calls, _ = sources
+@pytest.mark.parametrize(("reason_fields", "accepted", "latency"), [
+    ({"state_reason": "completed"}, 1, 24), ({"state_reason": "not_planned"}, 0, "UNKNOWN"), ({}, "UNKNOWN", "UNKNOWN")])
+def test_report_and_replay_historical_closures(sources, record, reason_fields, accepted, latency):
+    rows, calls, _ = sources
+    rows["issues/8/timeline"][0].update(reason_fields)
     report, stderr = record(host=True)
-    expected = dict(merges=1, prs_closed_unmerged=0, open_to_merge_median_hours=210, outcomes_closed=1, orders_accepted=1,
-                    order_to_acceptance_median_hours=24, order_to_acceptance_p90_hours=24,
+    expected = dict(merges=1, prs_closed_unmerged=0, open_to_merge_median_hours=210, outcomes_closed=1, orders_accepted=accepted,
+                    order_to_acceptance_median_hours=latency, order_to_acceptance_p90_hours=latency,
                     checks_passed=1, checks_failed=1, open_p0=2, oldest_open_p0_hours=636,
                     owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
     assert {key: report["custom_window"][key] for key in expected} == expected
@@ -124,15 +127,12 @@ def test_record_replay_and_weekly_window_preserves_unmerged_closures(sources, re
     assert report["previous_7_days"]["until"] == report["last_7_days"]["since"]
     assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 15
     assert "Previous 7d" in stderr
-
-
-def test_weekly_sample_excludes_orders_labeled_after_cutoff(record):
-    report, _ = record()
     sample = report["weekly_sample"]
-    assert [(item["kind"], item["number"]) for item in sample["items"]] == [
-        ("merged_control", 1), ("slowest_accepted", 8), ("oldest_open_order", 5)]
-    assert sample["pool_sizes"]["slowest_accepted"] == 1
-    assert sample["shortfall"] == 3
+    assert sample["pool_sizes"]["slowest_accepted"] == accepted
+    if accepted == 1:
+        assert [(item["kind"], item["number"]) for item in sample["items"]] == [
+            ("merged_control", 1), ("slowest_accepted", 8), ("oldest_open_order", 5)]
+        assert sample["shortfall"] == 3
 
 
 def test_weekly_sample_reserves_controls_and_deduplicates_stalled_order():
@@ -170,7 +170,7 @@ def test_stall_and_dead_owner_modes_record_and_replay(record, alerts):
     "p0": [issue(1, SINCE)], "orders_open": [], "orders": None, "issues/1/timeline": None,
 })], indirect=True)
 def test_missing_and_failed_sources_do_not_report_zero(sources, record, capsys, tmp_path):
-    calls, args = sources
+    _, calls, args = sources
     assert retro_metrics.main(args) == 1 and calls == []
     assert not (missing := capsys.readouterr()).out and "no readable snapshot" in missing.err and "--record" in missing.err
     args[args.index("--check-receipts") + 1] = "/no-such-receipt-test-file"
@@ -202,7 +202,7 @@ def test_invalid_band_is_usage_error(capsys):
     ((1, 1, SINCE, {"pulls/3/comments": None}), 0, "unknown"),
 ], indirect=["sources"])
 def test_stalled_issue_checks_linked_pr_activity(sources, detail_reads, verdict, record):
-    calls, _ = sources
+    _, calls, _ = sources
     report, _ = record("--alerts", "--stall-hours", "24")
     alerts = report["alerts"]
     assert any(a["kind"] == "stalled_p0" and a["issue"] == 5 for a in alerts) == (verdict == "stalled")
