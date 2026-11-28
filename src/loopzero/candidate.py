@@ -87,7 +87,7 @@ def _field(value: object, name: str) -> object:
 
 
 def _identity(actor: object) -> tuple[object, object, object, object]:
-    return tuple(_field(actor, field) for field in ("id", "login", "type", "html_url"))
+    return _field(actor, "id"), _field(actor, "login"), _field(actor, "type"), _field(actor, "html_url")
 
 
 def _object(value: object, message: str) -> JsonObject:
