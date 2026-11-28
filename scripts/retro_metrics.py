@@ -412,7 +412,7 @@ def find_alerts(inputs, args, metrics, p0, host, end):
     inputs.alerts.extend({"kind": "dead_owner", "owner": owner} for owner in sorted(dead))
 
 
-def completed_closures(inputs, repo, issue):
+def completed_closures(inputs, repo, issue, *, require_known_reasons=False):
     # Older snapshots may contain only the current closure fields.
     timeline = issue_timeline(inputs, repo, issue, allow_unrecorded=True)
     closed = timestamp(issue["closed_at"]) if issue.get("closed_at") else None
@@ -427,6 +427,8 @@ def completed_closures(inputs, repo, issue):
     # Only the matching latest closure can inherit the issue record's reason.
     if closures and closures[-1] == (closed, None):
         closures[-1] = (closed, issue.get("state_reason"))
+    if require_known_reasons and any(reason is None for _, reason in closures):
+        raise ValueError("historical closure reason unavailable")
     return [when for when, reason in closures if reason in (None, "completed")]
 
 
@@ -569,7 +571,7 @@ def main(argv=None):
     order_closures = None
     if orders is not None:
         order_closures = inputs.read("order_closures", lambda: [
-            (issue, completed_closures(inputs, args.repo, issue)) for issue in orders
+            (issue, completed_closures(inputs, args.repo, issue, require_known_reasons=True)) for issue in orders
             if timestamp(issue["created_at"]) < end
         ], list)
     source = inputs.get(f"checks/{args.repo}", lambda: receipts(args.check_receipts, lower, end), dict)
