@@ -77,17 +77,17 @@ def _require_push_target(wt: Path, repo: str) -> None:
     def targets_github(url: str) -> bool:
         if github_url.fullmatch(url):
             return True
-        alias = re.fullmatch(r"(?:ssh://git@(?P<uri>[a-z0-9_.-]+)(?::(?P<port>[1-9][0-9]*))?/|git@(?P<scp>[a-z0-9_.-]+):)"
-                             + f"(?P<path>{repo_path})", url, re.IGNORECASE | re.ASCII)
-        if not alias:
-            return False
-        port_args = ("-p", alias["port"]) if alias["port"] else ()
-        with suppress(_proc.ToolMissing, _proc.ProcTimeout, OSError):
-            result = _proc.run(["ssh", "-G", "-l", "git", *port_args, "--", alias["uri"] or alias["scp"]],
-                               cwd=wt, env_allowlist=worktree.GIT_ENV, timeout=GIT_TIMEOUT)
-            resolved = dict(line.split(" ", 1) for line in result.stdout.lower().splitlines() if " " in line)
-            endpoint = f"{resolved.get('hostname')}:{resolved.get('port')}"
-            return result.exit_code == 0 and github_url.fullmatch(f"ssh://git@{endpoint}/{alias['path']}") is not None
+        alias = re.fullmatch(r"(?:ssh://git@(?P<uri>[a-z0-9_.-]+)(?::(?P<port>[1-9][0-9]*))?/|(?P<user>git@)?(?P<scp>[a-z0-9_.-]+):)"
+                             + repo_path, url, re.IGNORECASE | re.ASCII)
+        if alias:
+            user_args = ("-l", "git") if alias["uri"] or alias["user"] else ()
+            port_args = ("-p", alias["port"]) if alias["port"] else ()
+            with suppress(_proc.ToolMissing, _proc.ProcTimeout, OSError):
+                result = _proc.run(["ssh", "-G", *user_args, *port_args, "--", alias["uri"] or alias["scp"]],
+                                   cwd=wt, env_allowlist=worktree.GIT_ENV, timeout=GIT_TIMEOUT)
+                resolved = dict(line.split(" ", 1) for line in result.stdout.splitlines() if " " in line)
+                target = f"ssh://git@{resolved.get('hostname')}:{resolved.get('port')}/{repo}"
+                return result.exit_code == 0 and resolved.get("user") == "git" and bool(github_url.fullmatch(target))
         return False
 
     if not urls or not all(map(targets_github, urls)):

@@ -1500,7 +1500,7 @@ def merge(repo: str, number: int, strategy: str, head_sha: str, base: str) -> st
     except (GhError, ProcTimeout, OSError) as exc:
         if isinstance(exc, ProcTimeout) and strategy == "queue" and math.isfinite(timeout):
             raise MergeFailed(
-                ("gh", *argv), f"PR #{number} queue submission timed out. Submission state is unknown. Run `loopzero status` before retrying.",
+                ("gh", *argv), f"PR #{number} queue submission timed out. Submission state is unknown. Rerun `loopzero merge --wait` to check the queue.",
             ) from exc
         write_error = exc
     try:
