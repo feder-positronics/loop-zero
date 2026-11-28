@@ -570,6 +570,7 @@ LIVE_PR_BODY = (
     ("check", "# PR\n\n## Evidence\nRetained browser proof.\n", True, " "),
     pytest.param("check", HIDDEN_EXAMPLE + LIVE_PR_BODY.format(gap=" "), False, " ", id="html-comment"),
     pytest.param("check", "Use `<!--` to start a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="inline-code"),
+    pytest.param("check", "Note: <!-- opens a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="midline-opener"),
     ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
     *((command, "# PR\n\n## Validation" + suffix, True, " ") for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
 ])

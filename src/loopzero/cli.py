@@ -489,14 +489,13 @@ _TASK_EVIDENCE = re.compile(rf"{_SECTION_START}(Validation|Review)(?:[ \t]+#+)?[
 def _visible_pr_markdown(body: str) -> str:
     # Preserve offsets and single-line metadata markers while masking hidden headings.
     fence = r"^ {0,3}((`|~)\2{2,}+)[^\n]*\n.*?(?:^ {0,3}\1\2*[ \t]*$|\Z)"
-    comment = r"(?<!\\)<!--.*?(?:-->|\Z)"
-    code_span = r"(?<![\\`])(?P<ticks>`++)[^\n]*?(?<!`)(?P=ticks)(?!`)"
+    comment = r"^ {0,3}(?=<!--).*?(?:-->[^\n]*|\Z)"
 
     def mask(match: re.Match[str]) -> str:
         text = match[0]
         return " " * len(text) if "\n" in text else text
 
-    return re.sub(f"{fence}|{comment}|{code_span}", mask, body, flags=re.MULTILINE | re.DOTALL)
+    return re.sub(f"{fence}|{comment}", mask, body, flags=re.MULTILINE | re.DOTALL)
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str) -> str:
@@ -540,10 +539,9 @@ def _seed_task_evidence(task: str, body: str) -> str:
     return "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
 
 
-def _section_order(local, live, baseline, digest, unordered):
+def _section_order(local, live, baseline, live_only, digest, unordered):
     order = list(live)
     by_key = {digest(repr(part)): part for part in local.keys() | live.keys()}
-    live_only = {key for key, value in baseline.items() if value == digest("")}
     if baseline.keys() - by_key.keys() - live_only:
         # A shared heading disappeared and each side may have replaced it.
         added = {part for key, part in by_key.items()
@@ -609,7 +607,8 @@ def _sync_task_narrative(task: str, existing: str) -> str:
     content = []
     fingerprints = {}
     empty = digest("")
-    for part in _section_order(local, live, baseline, digest, unordered=has_baseline and not prior[1]):
+    live_only = {key for key, value in baseline.items() if value == empty}
+    for part in _section_order(local, live, baseline, live_only, digest, unordered=has_baseline and not prior[1]):
         name, _ = part
         current, proposed = live.get(part, ""), local.get(part, "")
         if name in {"Validation", "Review"}:
@@ -625,7 +624,7 @@ def _sync_task_narrative(task: str, existing: str) -> str:
                            "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr")
         content.append(current if proposed_hash == previous else proposed)
         # An empty task hash records a live-only heading without making it shared.
-        if proposed or content[-1]:
+        if proposed or (name is not None and content[-1]):
             fingerprints[part] = f"{key}:{proposed_hash} "
 
     metadata = "".join(fingerprints.get(part, "") for part in local | live)
