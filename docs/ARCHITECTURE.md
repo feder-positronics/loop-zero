@@ -188,6 +188,8 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    receipts require a fresh check. Configured inputs bind file bytes and symlink
    text in real worktree directories. Symlink inputs also bind tracked file bytes
    reachable through resolved file and directory targets inside the worktree.
+   A link to the root binds the full tracked tree. An input into an initialized
+   submodule binds its gitlink and checks the checkout against the recorded commit.
    A missing base revision still permits a byte digest and disables stage reuse.
    Source-check waiters check for policy changes on every poll.
    Local readiness and hosted eligibility share the mergeability verdict.

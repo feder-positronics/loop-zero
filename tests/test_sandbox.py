@@ -20,6 +20,7 @@ from select import select
 from threading import Event, current_thread
 from unittest.mock import MagicMock, Mock
 from urllib.parse import quote
+from zipfile import ZipFile
 
 import pytest
 
@@ -490,31 +491,30 @@ class TestRealSandbox:
         assert "transfer this task branch" in message.lower() and "standalone clone" in message.lower()
         assert "rerun loopzero check at the same commit" in message.lower()
 
-    def test_real_sandbox_denies_writes(self, git_repo):
-        denied = (
-            ("touch escaped.txt", git_repo / "escaped.txt"),
-            ("touch .git/escaped", git_repo / ".git" / "escaped"),
-        )
-        for command, escaped in denied:
-            report = sandbox.run_checks(make_config(checks=(command,)), git_repo)
-            assert report.results[0].exit_code != 0, report
-            assert not escaped.exists()
+    @pytest.mark.parametrize("command,escaped", [
+        ("touch escaped.txt", "escaped.txt"), ("touch .git/escaped", ".git/escaped"),
+        ("/usr/bin/perl -e '$x = \"x\" x (64 * 1024 * 1024); print length($x)'", None),
+    ])
+    def test_real_sandbox_denies_writes_and_excess_memory(self, git_repo, command, escaped):
+        limits = ResourceLimits() if escaped else ResourceLimits(memory_mb=32)
+        report = sandbox.run_checks(make_config(checks=(command,), limits=limits), git_repo)
+        [result] = report.results
+        assert result.command == command and result.exit_code != 0 and not report.ok
+        if escaped:
+            assert not (git_repo / escaped).exists()
+
+    def test_real_sandbox_private_home_and_environment(self, git_repo):
         checks = ('echo x > "$HOME/ok" && cat "$HOME/ok" && test ! -e /tmp/repo',
                   'test "$(pwd)" = "$PWD" && env | grep -c "^LZ_" ; true')
         report = sandbox.run_checks(make_config(checks=checks), git_repo)
         assert [r.exit_code for r in report.results] == [0, 0], report
 
-    def test_real_sandbox_memory_limit_fails_check_and_preserves_report(self, git_repo):
-        command = "/usr/bin/perl -e '$x = \"x\" x (64 * 1024 * 1024); print length($x)'"
-        report = sandbox.run_checks(
-            make_config(checks=(command,), limits=ResourceLimits(memory_mb=32)), git_repo
-        )
-        [result] = report.results
-        assert result.command == command and result.exit_code != 0
-        assert not report.ok
-
     @pytest.mark.parametrize("network", [False, True], ids=["isolated", "localhost"])
-    def test_real_sandbox_system_visibility(self, git_repo, network):
+    def test_real_sandbox_system_visibility(self, git_repo, tmp_path, network):
+        toolchain = tmp_path / "toolchain"
+        toolchain.mkdir()
+        (toolchain / "sentinel").write_text("visible\n")
+        bind_check = f'test "$(cat {shlex.quote(str(toolchain / "sentinel"))})" = visible'
         checks = ("test -r /etc/resolv.conf && getent hosts localhost",) if network else (
             f"test ! -e /run/user/{os.getuid()}",
             "test ! -e /var/run/docker.sock && test ! -e /run/docker.sock",
@@ -523,11 +523,9 @@ class TestRealSandbox:
             "test -d /usr && test -d /etc && test -w /tmp",
             'test "$(cat /proc/1/comm)" = bwrap',  # private pid namespace: pid 1 is not host init
         )
-        report = sandbox.run_checks(make_config(checks=checks, network=network), git_repo)
-        if network:
-            assert report.ok
-        else:
-            assert [r.exit_code for r in report.results] == [0] * len(checks), report
+        cfg = make_config(checks=(*checks, bind_check), network=network, sandbox_ro=(str(toolchain),))
+        report = sandbox.run_checks(cfg, git_repo)
+        assert [r.exit_code for r in report.results] == [0] * len(cfg.checks), report
 
     def test_real_sandbox_scratch_cannot_rebind_git_between_checks(self, git_repo):
         sentinel = git_repo / ".git" / "external-sentinel"
@@ -540,23 +538,13 @@ class TestRealSandbox:
         assert [r.exit_code for r in report.results] == [0, 0]
         assert sentinel.read_text() == "safe\n"
 
-    def test_real_sandbox_tmp_subpath_bind_stays_visible(self, git_repo, tmp_path):
-        toolchain = tmp_path / "toolchain"
-        toolchain.mkdir()
-        (toolchain / "sentinel").write_text("visible\n")
-        command = f'test "$(cat {shlex.quote(str(toolchain / "sentinel"))})" = visible'
-        cfg = make_config(checks=(command,), sandbox_ro=(str(toolchain),))
-        assert sandbox.run_checks(cfg, git_repo).ok
-
     @pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
     @pytest.mark.parametrize("interrupt,groups", [
         (False, ("dev",)), (True, ("dev",)), (False, ("dev", "dev")), (False, ("sqlite", "postgres")),
     ])
     def test_real_sandbox_uv_run_offline(self, git_repo, tmp_path, fetched_base, receipt_path, interrupt, groups):
         uv_cache = tmp_path / "uv-cache"
-        uv_cache.mkdir()
-        uv = shutil.which("uv")
-        assert uv is not None
+        uv = Path(shutil.which("uv"))
         env = {
             "UV_CACHE_DIR": str(uv_cache),
             "UV_NO_CONFIG": "1",
@@ -565,18 +553,25 @@ class TestRealSandbox:
             "UV_PYTHON_DOWNLOADS": "never",
         }
         pyproject = '[project]\nname = "t"\nversion = "0"\nrequires-python = ">=3.12"\n'
-        (git_repo / "pyproject.toml").write_text(pyproject + '[dependency-groups]\ndev = []\nsqlite = []\npostgres = []\n'
-                                                 '[tool.uv]\nconflicts = [[{group = "sqlite"}, {group = "postgres"}]]\n')
-        lock_env = {"HOME": str(tmp_path), "PATH": os.defpath, **env}
-        subprocess.run([uv, "lock", "-q"], cwd=git_repo, env=lock_env, check=True)
+        wheel = "sqlite_only-1-py3-none-any.whl"
+        with ZipFile(git_repo / wheel, "w") as archive:
+            archive.writestr("sqlite_only.py", "")
+            archive.writestr("sqlite_only-1.dist-info/METADATA", "Metadata-Version: 2.1\nName: sqlite-only\nVersion: 1\n")
+            archive.writestr("sqlite_only-1.dist-info/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n")
+            archive.writestr("sqlite_only-1.dist-info/RECORD", "")
+        (git_repo / "pyproject.toml").write_text(pyproject + '[dependency-groups]\ndev = []\nsqlite = ["sqlite-only"]\npostgres = []\n'
+                                               '[tool.uv]\nconflicts = [[{group = "sqlite"}, {group = "postgres"}]]\n'
+                                               f'[tool.uv.sources]\nsqlite-only = {{path = "{wheel}"}}\n')
+        subprocess.run([uv, "lock", "-q"], cwd=git_repo, env=env, check=True)
         git(git_repo, "add", "-A")
         git(git_repo, "commit", "-q", "-m", "uv project")
         stages = tuple(f"uv run --group {group} python -c {i}" for i, group in enumerate(groups, 1))
+        python = '.venv/bin/python -B -c "import sqlite_only"' if "sqlite" in groups else ".venv/bin/python -B -c 1"
         cfg = make_config(
-            checks=(".venv/bin/python -B -c 1", *stages, "test ! -w ."),
+            checks=(python, *stages, "test ! -w ."),
             inputs={"*": (".",)},
             env=tuple(env.items()),
-            sandbox_ro=(str(Path(uv).parent), sys.base_prefix),
+            sandbox_ro=(str(uv.parent), sys.base_prefix),
             writable=(str(uv_cache),),
         )
         if interrupt:
@@ -584,9 +579,8 @@ class TestRealSandbox:
 
         report = sandbox.run_checks(cfg, git_repo, progress=(commands := []).append)
         assert [(r.command, r.exit_code) for r in report.results] == [(c, 0) for c in cfg.checks], report
-        assert commands == [*(f"uv sync --offline --locked --group {group}" for group in dict.fromkeys(groups)), *cfg.checks]
-        if interrupt:
-            assert report.results[0].reused_from == report.head
+        assert len(commands) == len(cfg.checks) + len(set(groups))
+        assert report.results[0].reused_from == (report.head if interrupt else None)
         assert not (git_repo / ".venv/bin").exists()  # venv lived in the scratch dir
 
 

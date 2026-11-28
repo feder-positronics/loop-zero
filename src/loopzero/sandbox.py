@@ -345,7 +345,9 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                 path = path.resolve()
                 if path.is_relative_to(root) and path not in expanded:
                     expanded.add(path)
-                    linked = _input_blobs(config, root, (f":(literal){path.relative_to(root)}",))
+                    checkout = next((p for p in reversed(path.parents)
+                                     if p.is_relative_to(root) and p != root and (p / ".git").exists()), path)
+                    linked = _input_blobs(config, root, (f":(literal){checkout.relative_to(root)}",))
                     if linked is None:
                         return None
                     contents.append(linked)
@@ -389,8 +391,7 @@ def _stage_status(status: Callable[[str], None] | None, ordinal: int, total: int
 
 
 def _preflight_alternates(config: Config, worktree: Path, prefix: list[str], common_dir: Path) -> None:
-    env = _proc.build_env(config.env_allowlist)
-    if not {"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} & env.keys():
+    if not {"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} & _proc.build_env(config.env_allowlist).keys():
         try:
             (common_dir / "objects/info/alternates").lstat()
         except FileNotFoundError:
@@ -441,9 +442,8 @@ def check_preflight(config: Config, worktree: Path) -> tuple[CheckResult | None,
         match = re.fullmatch(r"uv run((?: --group [A-Za-z0-9_-]+)*) [A-Za-z0-9_./][A-Za-z0-9_./-]*(?: [A-Za-z0-9_./=-]+)*", command)
         if match and not config.network and (worktree / "pyproject.toml").is_file():
             groups = sorted(set(match[1].split()[1::2]))
-            flags = "".join(f" --group {group}" for group in groups)
-            preparations[f"uv sync --offline --locked{flags}"] = None
-    return None, tuple(preparations)
+            preparations["".join(f" --group {group}" for group in groups)] = None
+    return None, tuple(f"uv sync --offline --locked{flags}{' --inexact' if i else ''}" for i, flags in enumerate(preparations))
 
 
 def _validate_scratch(
