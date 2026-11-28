@@ -25,7 +25,9 @@ def sources(tmp_path, monkeypatch, request):
         "outcomes": [issue(n, "2026-05-24T00:00:00Z", SINCE, reason)
                      for n, reason in [(6, "completed"), (7, "not_planned")]] + [reopened],
         **{f"issues/{n}/timeline": [dict(event="closed", created_at=SINCE)] for n in (6, 7)},
-        "orders": [issue(8, "2026-05-27T00:00:00Z", SINCE, "completed")],
+        "orders": [issue(8, "2026-05-27T00:00:00Z", END, "completed")],
+        "issues/8/timeline": [dict(event=kind, created_at=when)
+                              for kind, when in [("closed", SINCE), ("reopened", RECENT), ("closed", END)]],
         "orders_open": [issue(9, "2026-01-01T00:00:00Z"), reopened],
         "issues/9/timeline": [dict(event=kind, created_at=when) for kind, when in [("closed", SINCE), ("reopened", END)]],
         "p0": [issue(4, "2026-05-06T12:00:00Z"), reopened],
@@ -109,8 +111,9 @@ def test_record_replay_and_weekly_window(sources, record):
     calls, _ = sources
     report, stderr = record(host=True)
     expected = dict(merges=1, open_to_merge_median_hours=42, outcomes_closed=1, orders_accepted=1,
-                    order_to_acceptance_median_hours=24, checks_passed=1, checks_failed=1,
-                    open_p0=2, oldest_open_p0_hours=636, owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
+                    order_to_acceptance_median_hours=24, order_to_acceptance_p90_hours=24,
+                    checks_passed=1, checks_failed=1, open_p0=2, oldest_open_p0_hours=636,
+                    owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
     assert {key: report["custom_window"][key] for key in expected} == expected
     assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 1, 0, 1]
     assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 1, 2]
@@ -119,9 +122,20 @@ def test_record_replay_and_weekly_window(sources, record):
     sample = report["weekly_sample"]
     assert [(item["kind"], item["number"]) for item in sample["items"]] == [
         ("merged_control", 1), ("slowest_accepted", 8), ("oldest_open_order", 5)]
+    assert sample["pool_sizes"]["slowest_accepted"] == 1
     assert sample["shortfall"] == 3
-    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 11
+    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 12
     assert "Previous 7d" in stderr
+
+
+@pytest.mark.parametrize("sources", [(1, 1, RECENT, {
+    "outcomes": [issue(6, "2026-05-10T00:00:00Z", SINCE, "not_planned")],
+    "issues/6/timeline": [dict(event=kind, created_at=f"2026-05-{day}T00:00:00Z")
+                          for kind, day in [("closed", 14), ("reopened", 20), ("closed", 28)]],
+})], indirect=True)
+def test_reasonless_reclosure_uses_latest_issue_reason(record):
+    report, _ = record()
+    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 1, 0, 0]
 
 
 def test_weekly_sample_reserves_controls_and_deduplicates_stalled_order():
@@ -129,10 +143,11 @@ def test_weekly_sample_reserves_controls_and_deduplicates_stalled_order():
     pulls = [{"number": number, "merged_at": SINCE} for number in range(10, 15)]
     orders = [issue(number, f"2026-05-{20 + number}T00:00:00Z") for number in range(1, 6)]
     orders += [issue(number, f"2026-05-{32 - number}T00:00:00Z", SINCE, "completed") for number in range(6, 9)]
+    closures = [(row, [start] if row["closed_at"] else []) for row in orders]
     alerts = [{"kind": "stalled_p0", "issue": 1, "hours": 48}]
-    sample = retro_metrics.weekly_sample(REPO, start, end, pulls, orders, orders, alerts)
+    sample = retro_metrics.weekly_sample(REPO, start, end, pulls, closures, orders, alerts)
     assert sample == retro_metrics.weekly_sample(
-        REPO, start, end, pulls[::-1], orders[::-1], orders[::-1], alerts)
+        REPO, start, end, pulls[::-1], closures[::-1], orders[::-1], alerts)
     assert sample["shortfall"] == 0
     assert all(item["kind"] == "merged_control" for item in sample["items"][:2])
     assert [item["number"] for item in sample["items"][2:]] == [8, 7, 1, 2, 3, 4]
