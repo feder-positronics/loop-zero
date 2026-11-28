@@ -1476,7 +1476,8 @@ def rewritten_branch(wt):
 
 
 @pytest.mark.parametrize("case", ["rewrite", "hook-fails", "wrong-destination", "lease-moved", "shared-object",
-                                  "github.com 22", "ssh.github.com 443", "example.com 22", "ssh.github.com 22"])
+                                  "explicit github.com 22", "explicit ssh.github.com 443", "explicit example.com 22",
+                                  "explicit ssh.github.com 22", "git github.com 22", "alice github.com 22"])
 def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, capsys, case, rewritten_branch):
     old, head = rewritten_branch, head_of(wt)
     origin, other = repo.parent / "origin.git", tmp_path / "other.git"
@@ -1493,9 +1494,11 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
         shutil.copytree(origin, other)
         git(wt, "remote", "set-url", "--push", "origin", str(other))
     if " " in case:
+        user, host, port = case.split()
         fake_tool("ssh", f'test "$1" = -G || exec git-receive-pack "{origin}"\n'
-                         f'printf "hostname %s\\nport %s\\n" {case}\n')
-        git(wt, "remote", "set-url", "--push", "origin", f"git@github-work:{REPO}.git")
+                         f'if test "$2" = -l; then user=$3; else user={user}; fi\n'
+                         f'printf "user %s\\nhostname {host}\\nport {port}\\n" "$user"\n')
+        git(wt, "remote", "set-url", "--push", "origin", f"{'git@' if user == 'explicit' else ''}github-work:{REPO}.git")
     if case == "hook-fails":
         hook = fake_tool("pre-push", "echo 'lint failed in widget.py' >&2\nexit 1\n")
         git(wt, "config", "core.hooksPath", str(hook.parent))
@@ -1504,16 +1507,13 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
         pushes = trace_pushes(fake_tool, tmp_path)
         gh.respond_pr_view(pr_json(headRefOid=head))
     code, out, err = run(capsys, "pr")
-    if moved:
-        diagnostic = "absent from this task branch's history" if case == "shared-object" else "remote moved"
+    if moved or case in {"wrong-destination", "explicit example.com 22", "explicit ssh.github.com 22", "alice github.com 22"}:
+        diagnostic = {"shared-object": "absent from this task branch's history", "lease-moved": "remote moved"}.get(case, "origin push URL does not target")
         assert (code, out) == (1, "") and diagnostic in err
-        assert git(origin, "rev-parse", "refs/heads/lz/t1").strip() == moved
-        return
-    if case in {"wrong-destination", "example.com 22", "ssh.github.com 22"}:
-        assert (code, out) == (1, "") and "origin push URL does not target" in err
-        assert not pushes.exists()
         remotes = (origin, other) if case == "wrong-destination" else (origin,)
-        assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == old for remote in remotes)
+        assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == (moved or old) for remote in remotes)
+        if moved is None:
+            assert not pushes.exists()
         return
     if case == "hook-fails":
         assert (code, out) == (1, "") and "lint failed in widget.py" in err
@@ -5376,7 +5376,7 @@ def test_merge_queue_landing_within_budget(
     code, out, err, cleaned = merge_wait(monkeypatch, capsys, wait, landing)
     assert (code, bool(cleaned), write_timeouts) == (expected, expected == 0, [wait or 300]), out + err
     assert budgets == ([1.0, 1.0, 0.5] if state == "CLOSED" else [min(wait or 120, 120)] * (0 if state == "SUBMIT" else 2))
-    assert_contains(err, *{"CLOSED": ("closed without a verified merge",), "SUBMIT": ("state is unknown. Run `loopzero status`",)}.get(state, ()))
+    assert_contains(err, *{"CLOSED": ("closed without a verified merge",), "SUBMIT": ("state is unknown. Rerun `loopzero merge --wait`",)}.get(state, ()))
     assert (not err, "timed out waiting for the merge queue" in out) == (expected != 1, expected == 3)
 
 
