@@ -552,6 +552,7 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
 
 
 FENCED_EXAMPLE = "~~~~markdown\n## Context and goal\n<!-- loopzero:checks:start -->\nExample\n<!-- loopzero:checks:end -->\n~~~~"
+HIDDEN_EXAMPLE = "<!--\n## Validation\nHidden example.\n-->\n\n"
 LIVE_PR_BODY = (
     "# Owner-edited title\n\nRollback: restore the previous release.\n\n## Acceptance\n- Updated acceptance on GitHub.\n\n"
     "##{gap}Validation\n<!-- loopzero:checks:start -->\nStale checks.\n<!-- loopzero:checks:end -->\n\n"
@@ -567,6 +568,9 @@ LIVE_PR_BODY = (
     *(pytest.param(command, LIVE_PR_BODY.format(gap=gap).replace("\n", newline), False, gap, id=f"{command}-{style}")
       for command in ("check", "pr") for style, newline, gap in (("lf", "\n", " "), ("crlf", "\r\n", " "), ("spaces", "\n", "  "), ("tab", "\n", "\t"))),
     ("check", "# PR\n\n## Evidence\nRetained browser proof.\n", True, " "),
+    pytest.param("check", HIDDEN_EXAMPLE + LIVE_PR_BODY.format(gap=" "), False, " ", id="html-comment"),
+    pytest.param("check", "Use `<!--` to start a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="inline-code"),
+    pytest.param("check", "Note: <!-- opens a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="midline-opener"),
     ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
     *((command, "# PR\n\n## Validation" + suffix, True, " ") for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
 ])
@@ -576,7 +580,9 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     arm_pr_body_patch(gh, original_head, body=live)
     expect_cli(capsys, 0, command)
     body = json.loads(gh.calls[-1]["--input"])["body"]
-    assert body.count(f"##{gap}Validation") == 1 and "Stale checks." not in body
+    if HIDDEN_EXAMPLE in live:
+        assert HIDDEN_EXAMPLE in body
+    assert body.replace(HIDDEN_EXAMPLE, "").count(f"##{gap}Validation") == 1 and "Stale checks." not in body
     if advance:
         commit_file(wt, "feature.py", "print('new')\n", "new behavior")
         head = head_of(wt)
@@ -635,11 +641,14 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
     assert gh.calls[-1]["argv"][:2] == ["api", f"repos/{REPO}/pulls/7"] and "--input" not in gh.calls[-1]
 
 
-@pytest.mark.parametrize("change", ["task-preamble", "live-preamble", "shared-preamble", "notes-collision", "renamed-acceptance"])
+@pytest.mark.parametrize("change", ["task-preamble", "live-preamble", "shared-preamble", "notes-collision", "renamed-acceptance", "preserved-live-heading"])
 def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
     task = cli.worktree.task_file(wt)
     preamble = "" if change == "shared-preamble" else "Deploy Tuesday.\n\n"
     original = task.read_text().replace("## Notes\n", "").replace("## Context and goal", preamble + "## Context and goal")
+    legacy = "## Legacy rollout\nRelease checklist.\n\n"
+    if change == "preserved-live-heading":
+        original = original.replace("## Acceptance", legacy + "## Acceptance")
     task.write_text(original)
     arm_new_draft(gh, head)
     arm_draft_validation(gh, wt, head, body=cli._sync_task_narrative(original, ""))
@@ -653,6 +662,13 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
     elif change == "renamed-acceptance":
         live = published.replace("## Acceptance", "## Billing acceptance criteria\nReceipts worldwide.")
         edited = edited.replace("## Acceptance", "## Definition of done\nReceipts in Europe.")
+    elif change == "preserved-live-heading":
+        browser = "## Browser evidence\nVerified on GitHub."
+        arm_pr_body_patch(gh, head, body=published.replace("Deploy Tuesday.", "Deploy Thursday.") + "\n" + browser + "\n")
+        task.write_text(edited)
+        expect_cli(capsys, 0, "pr")
+        live = json.loads(gh.calls[-1]["--input"])["body"].replace(legacy, "")
+        edited = edited.replace(legacy, "## Monitoring\nWatch release alerts.\n\n")
     elif change == "live-preamble":
         live = published.replace("Deploy Tuesday.", "Deploy Thursday.")
     else:
@@ -671,6 +687,9 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
         synced = json.loads(gh.calls[-1]["--input"])["body"]
         assert_contains(synced, "Deploy Thursday.", "The feature prints a new greeting.")
         assert "Deploy Tuesday." not in synced
+        if change == "preserved-live-heading":
+            assert_contains(synced, browser, "## Monitoring\nWatch release alerts.")
+            assert "## Legacy rollout" not in synced
         if change == "live-preamble":
             task.write_text(edited.replace("Deploy Tuesday.", "Deploy Friday."))
             arm_pr_body_patch(gh, head, body=synced)
