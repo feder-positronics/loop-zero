@@ -3592,14 +3592,20 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
     assert run(capsys, "ready", "--wait=60")[0] == exit_code and clock.fetch_timeout == 60 - clock.sleeps[0]
 
 
-def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys):
-    publish_workflow(wt, WORKFLOW.replace("[delivery]", '[checks.inputs]\n"*" = ["."]\n\n[delivery]'))
+@pytest.mark.parametrize("paths", ['"*" = ["."]', '"grep -qx clean alias/value" = ["alias"]'])
+def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, paths):
+    policy = WORKFLOW.replace("test -f README.md", "grep -qx clean alias/value")
+    publish_workflow(wt, policy.replace("[delivery]", f'[checks.inputs]\n{paths}\n\n[delivery]'))
+    (repo / "nested").mkdir()
+    commit_file(repo, "nested/value", "clean", "add nested input")
     git(wt, "-c", "protocol.file.allow=always", "submodule", "add", str(repo), "dep")
+    (wt / "alias").symlink_to("dep/nested")
+    git(wt, "add", "alias")
     git(wt, "commit", "-qm", "add submodule")
     arm_approved_pr(gh, head_of(wt), wt, isDraft=False, readiness={"local_exit": None})
     expect_cli(capsys, 0, "check")
     expect_cli(capsys, 0, "ready")
-    (wt / "dep" / "workflow.toml").write_text("dirty")
+    (wt / "dep/nested/value").write_text("dirty")
     expect_cli(capsys, 1, "ready")
 
 
