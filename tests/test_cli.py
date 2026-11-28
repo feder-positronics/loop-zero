@@ -1475,15 +1475,15 @@ def rewritten_branch(wt):
     return old
 
 
-@pytest.mark.parametrize("case", ["rewrite", "hook-fails", "wrong-destination", "lease-moved", "shared-object", "github.com", "example.com"])
+@pytest.mark.parametrize("case", ["rewrite", "hook-fails", "wrong-destination", "lease-moved", "shared-object",
+                                  "github.com 22", "ssh.github.com 443", "example.com 22", "ssh.github.com 22"])
 def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, capsys, case, rewritten_branch):
     old, head = rewritten_branch, head_of(wt)
     origin, other = repo.parent / "origin.git", tmp_path / "other.git"
     moved = None
     if case in {"lease-moved", "shared-object"}:
         mover = tmp_path / "mover"
-        git(tmp_path, "clone", "-q", str(origin), str(mover))
-        git(mover, "checkout", "-q", "-b", "lz/t1", "origin/lz/t1")
+        git(tmp_path, "clone", "-q", "-b", "lz/t1", str(origin), str(mover))
         commit_file(mover, "remote.txt", "moved\n", "remote move")
         git(mover, "push", "-q", "origin", "lz/t1")
         moved = head_of(mover)
@@ -1492,9 +1492,9 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
     if case == "wrong-destination":
         shutil.copytree(origin, other)
         git(wt, "remote", "set-url", "--push", "origin", str(other))
-    if case in {"github.com", "example.com"}:
+    if " " in case:
         fake_tool("ssh", f'test "$1" = -G || exec git-receive-pack "{origin}"\n'
-                         f'echo "hostname {case}"\n')
+                         f'printf "hostname %s\\nport %s\\n" {case}\n')
         git(wt, "remote", "set-url", "--push", "origin", f"git@github-work:{REPO}.git")
     if case == "hook-fails":
         hook = fake_tool("pre-push", "echo 'lint failed in widget.py' >&2\nexit 1\n")
@@ -1509,7 +1509,7 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
         assert (code, out) == (1, "") and diagnostic in err
         assert git(origin, "rev-parse", "refs/heads/lz/t1").strip() == moved
         return
-    if case in {"wrong-destination", "example.com"}:
+    if case in {"wrong-destination", "example.com 22", "ssh.github.com 22"}:
         assert (code, out) == (1, "") and "origin push URL does not target" in err
         assert not pushes.exists()
         remotes = (origin, other) if case == "wrong-destination" else (origin,)
