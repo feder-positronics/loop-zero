@@ -1475,7 +1475,7 @@ def rewritten_branch(wt):
     return old
 
 
-@pytest.mark.parametrize("case", ["rewrite", "hook-fails", "wrong-destination", "lease-moved", "shared-object"])
+@pytest.mark.parametrize("case", ["rewrite", "hook-fails", "wrong-destination", "lease-moved", "shared-object", "github.com", "example.com"])
 def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, capsys, case, rewritten_branch):
     old, head = rewritten_branch, head_of(wt)
     origin, other = repo.parent / "origin.git", tmp_path / "other.git"
@@ -1492,6 +1492,10 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
     if case == "wrong-destination":
         shutil.copytree(origin, other)
         git(wt, "remote", "set-url", "--push", "origin", str(other))
+    if case in {"github.com", "example.com"}:
+        fake_tool("ssh", f'test "$1" = -G || exec git-receive-pack "{origin}"\n'
+                         f'echo "hostname {case}"\n')
+        git(wt, "remote", "set-url", "--push", "origin", f"git@github-work:{REPO}.git")
     if case == "hook-fails":
         hook = fake_tool("pre-push", "echo 'lint failed in widget.py' >&2\nexit 1\n")
         git(wt, "config", "core.hooksPath", str(hook.parent))
@@ -1505,10 +1509,11 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
         assert (code, out) == (1, "") and diagnostic in err
         assert git(origin, "rev-parse", "refs/heads/lz/t1").strip() == moved
         return
-    if case == "wrong-destination":
+    if case in {"wrong-destination", "example.com"}:
         assert (code, out) == (1, "") and "origin push URL does not target" in err
         assert not pushes.exists()
-        assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == old for remote in (origin, other))
+        remotes = (origin, other) if case == "wrong-destination" else (origin,)
+        assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == old for remote in remotes)
         return
     if case == "hook-fails":
         assert (code, out) == (1, "") and "lint failed in widget.py" in err
