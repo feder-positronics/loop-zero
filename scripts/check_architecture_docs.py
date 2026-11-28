@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 GUIDE = "docs/ARCHITECTURE.md"
 DOCS = (GUIDE, "docs/README.md", "README.md", "AGENTS.md")
+HTML_COMMENT = r"<!--.*?-->"
 WATCHED = {
     "core/CONTRACT.md", "core/HANDOFF.md", "core/skills/README.md",
     "workflow.example.toml", "workflow.toml", "scripts/check_architecture_docs.py",
@@ -40,28 +41,50 @@ def interface(text, names):
     return nodes
 
 
-def outside_fences(text):
+def outside_code_blocks(text):
     fence = ""
+    blank, indented_code, comment, list_indent = True, False, False, 0
     for line in text.splitlines():
+        if not fence and (comment or re.match(r"^ {0,3}<!--", line)):
+            comment = "-->" not in line
+            blank = indented_code = False
+            yield line
+            continue
         marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
         if marker:
             run, rest = marker.groups()
             if not fence and (run[0] == "~" or "`" not in rest):
                 fence = run
+                blank = indented_code = False
                 continue
             if fence and run.startswith(fence) and not rest.strip():
                 fence = ""
                 continue
-        yield line if not fence else ""
+        if fence or not line.strip():
+            blank = not fence
+            yield ""
+            continue
+        expanded = line.expandtabs(4)
+        indent = len(expanded) - len(expanded.lstrip(" "))
+        if not list_indent or indent < list_indent:
+            item = re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)", expanded)
+            list_indent = item.end() if item else 0
+        indented_code = indent >= 4 and not list_indent and (blank or indented_code)
+        blank = False
+        yield "" if indented_code else line
 
 
 def anchors(text):
-    text = "\n".join(outside_fences(text))
+    text = "\n".join(outside_code_blocks(text))
+    text = re.sub(HTML_COMMENT, lambda span: "\n" * span[0].count("\n"), text, flags=re.DOTALL)
     seen, result = {}, set()
     headings = re.findall(r"^ {0,3}(?:#{1,6}[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*|"
                           r"(\S[^\n]*?)[ \t]*\n {0,3}(?:=+|-+)[ \t]*)$", text, re.MULTILINE)
     for atx, setext in headings:
         heading = re.sub(r"(?<!\\)\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)", r"\1", atx or setext)
+        # Asterisks fall out of the slug below. Preserve underscores in code and identifiers.
+        heading = re.sub(r"(`+)([^`]+)\1|(?<![\w\\])(_{1,3})(?![_\s])(.+?)(?<![_\s\\])\3(?!\w)",
+                         lambda span: span[0] if span[1] else span[4], heading)
         slug = re.sub(r"[^\w\- ]", "", heading.lower()).replace(" ", "-")
         count = seen.get(slug, 0)
         anchor = f"{slug}-{count}" if count else slug
@@ -79,9 +102,9 @@ def link_errors(root):
     errors = []
     for name in DOCS:
         path = root / name
-        source = "\n".join(outside_fences(path.read_text()))
+        source = "\n".join(outside_code_blocks(path.read_text()))
         # Mask comments and inline code while keeping offsets into the source.
-        text = re.sub(r"(<!--.*?-->)|\\[\\`]|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\2(?!`)",
+        text = re.sub(rf"({HTML_COMMENT})|\\[\\`]|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\2(?!`)",
                       lambda span: re.sub(r"[^\n]", "x", span[0]) if span.lastindex else span[0],
                       source, flags=re.DOTALL)
         inline_target = r'''\(\s*(?:<([^<>\n]+)>(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*|([^)]+))\)'''
