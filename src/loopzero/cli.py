@@ -66,24 +66,28 @@ _git = partial(worktree.git, timeout=GIT_TIMEOUT)
 
 def _require_push_target(wt: Path, repo: str) -> None:
     urls = _git(wt, "remote", "get-url", "--push", "--all", "origin").splitlines()
+    repo_path = re.escape(repo) + r"(?:\.git)?/?"
     github_url = re.compile(
         r"(?:https://(?:[a-z0-9._~%:+-]+@)?github\.com(?::443)?/"
         r"|git@github\.com:|ssh://git@github\.com(?::22)?/|ssh://git@ssh\.github\.com:443/)"
-        + re.escape(repo) + r"(?:\.git)?/?",
+        + repo_path,
         re.IGNORECASE | re.ASCII,
     )
 
     def targets_github(url: str) -> bool:
         if github_url.fullmatch(url):
             return True
-        alias = re.fullmatch(r"((?:ssh://)?git@)([a-z0-9_.-]+)([:/].+)", url, re.IGNORECASE | re.ASCII)
-        if not alias or not github_url.fullmatch(alias[1] + "github.com" + alias[3]):
+        alias = re.fullmatch(r"(?:ssh://git@(?P<uri>[a-z0-9_.-]+)(?::(?P<port>[1-9][0-9]*))?/|git@(?P<scp>[a-z0-9_.-]+):)"
+                             + f"(?P<path>{repo_path})", url, re.IGNORECASE | re.ASCII)
+        if not alias:
             return False
-        port_args = ("-p", "22") if alias[1].lower().startswith("ssh://") and alias[3].startswith(":22/") else ()
+        port_args = ("-p", alias["port"]) if alias["port"] else ()
         with suppress(_proc.ToolMissing, _proc.ProcTimeout, OSError):
-            result = _proc.run(["ssh", "-G", "-l", "git", *port_args, "--", alias[2]],
+            result = _proc.run(["ssh", "-G", "-l", "git", *port_args, "--", alias["uri"] or alias["scp"]],
                                cwd=wt, env_allowlist=worktree.GIT_ENV, timeout=GIT_TIMEOUT)
-            return result.exit_code == 0 and any(line.lower() == "hostname github.com" for line in result.stdout.splitlines())
+            resolved = dict(line.split(" ", 1) for line in result.stdout.lower().splitlines() if " " in line)
+            endpoint = f"{resolved.get('hostname')}:{resolved.get('port')}"
+            return result.exit_code == 0 and github_url.fullmatch(f"ssh://git@{endpoint}/{alias['path']}") is not None
         return False
 
     if not urls or not all(map(targets_github, urls)):
