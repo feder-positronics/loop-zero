@@ -204,10 +204,15 @@ def distribution(values):
 
 
 def accepted_orders(orders, start, end):
+    if orders is None:
+        return None
     accepted = []
-    for issue, dates in orders:
+    for issue, closures in orders:
+        in_window = [(when, reason) for when, reason in closures if start <= when < end]
+        if any(reason is None for _, reason in in_window):
+            return None
         # Count each order once, using its first completed closure in this window.
-        closed = next((when for when in dates if start <= when < end), None)
+        closed = next((when for when, reason in in_window if reason == "completed"), None)
         if closed is not None:
             accepted.append(((closed - timestamp(issue["created_at"])) / HOUR, issue["number"]))
     return accepted
@@ -219,7 +224,7 @@ def closed_unmerged_in(pull, start, end):
     return any(kind == "closed" and start <= when < end for when, kind in pull["state_changes"] or ())
 
 
-def window_stats(start, end, pulls, outcomes, orders, p0, checks):
+def window_stats(start, end, pulls, outcomes, accepted, p0, checks):
     def inside(value):
         return value is not None and start <= timestamp(value) < end
 
@@ -237,8 +242,7 @@ def window_stats(start, end, pulls, outcomes, orders, p0, checks):
             result["prs_closed_unmerged"] = sum(closed_unmerged_in(pull, start, end) for pull in pulls)
     if outcomes is not None:
         result["outcomes_closed"] = sum(any(start <= when < end for when in dates) for dates in outcomes)
-    if orders is not None:
-        accepted = accepted_orders(orders, start, end)
+    if accepted is not None:
         median, p90 = distribution(hours for hours, _ in accepted)
         result.update(orders_accepted=len(accepted), order_to_acceptance_median_hours=median,
                       order_to_acceptance_p90_hours=p90)
@@ -276,12 +280,10 @@ def histories_complete(issues, end):
     return all(issue["state_changes"] is not None or timestamp(issue["created_at"]) >= end for issue in issues)
 
 
-def weekly_sample(repo, start, end, pulls, orders, open_orders, stalls, *, stalls_complete=True):
+def weekly_sample(repo, start, end, pulls, accepted, open_orders, stalls, *, stalls_complete=True):
     oldest = sorted(open_labeled_at(open_orders or [], end), key=lambda row: (
         timestamp(row["created_at"]), row["number"]))
-    accepted = sorted(
-        accepted_orders(orders or [], start, end), key=lambda row: (-row[0], row[1]),
-    )
+    slowest = sorted(accepted or [], key=lambda row: (-row[0], row[1]))
     stalled = sorted(stalls or [],
                      key=lambda alert: (-alert["hours"], alert["issue"]))
     merged = sorted({row["number"] for row in pulls or []
@@ -292,7 +294,7 @@ def weekly_sample(repo, start, end, pulls, orders, open_orders, stalls, *, stall
     seen = {item["number"] for item in sample}
 
     for kind, numbers, limit in (
-        ("slowest_accepted", (number for _, number in accepted), 2),
+        ("slowest_accepted", (number for _, number in slowest), 2),
         ("stalled_p0", (alert["issue"] for alert in stalled), 1),
         ("oldest_open_order", (row["number"] for row in oldest), 4),
     ):
@@ -308,7 +310,7 @@ def weekly_sample(repo, start, end, pulls, orders, open_orders, stalls, *, stall
         "seed": seed, "items": sample, "shortfall": max(0, 6 - len(sample)),
         "pool_sizes": {
             "merged_control": len(merged) if pulls is not None else UNKNOWN,
-            "slowest_accepted": len(accepted) if orders is not None else UNKNOWN,
+            "slowest_accepted": len(slowest) if accepted is not None else UNKNOWN,
             "stalled_p0": len(stalled) if stalls_complete and stalls is not None else UNKNOWN,
             "oldest_open_order": len(oldest) if open_orders is not None else UNKNOWN,
         },
@@ -412,12 +414,12 @@ def find_alerts(inputs, args, metrics, p0, host, end):
     inputs.alerts.extend({"kind": "dead_owner", "owner": owner} for owner in sorted(dead))
 
 
-def completed_closures(inputs, repo, issue, *, require_known_reasons=False):
+def closure_reasons(inputs, repo, issue):
     # Older snapshots may contain only the current closure fields.
     timeline = issue_timeline(inputs, repo, issue, allow_unrecorded=True)
     closed = timestamp(issue["closed_at"]) if issue.get("closed_at") else None
     if closed is not None and not any(event.get("event") == "reopened" for event in timeline):
-        return [closed] if issue.get("state_reason") == "completed" else []
+        return [(closed, "completed")] if issue.get("state_reason") == "completed" else []
 
     closures = sorted(
         ((timestamp(event["created_at"]), event.get("state_reason")) for event in timeline
@@ -427,15 +429,14 @@ def completed_closures(inputs, repo, issue, *, require_known_reasons=False):
     # Only the matching latest closure can inherit the issue record's reason.
     if closures and closures[-1] == (closed, None):
         closures[-1] = (closed, issue.get("state_reason"))
-    if require_known_reasons and any(reason is None for _, reason in closures):
-        raise ValueError("historical closure reason unavailable")
-    return [when for when, reason in closures if reason in (None, "completed")]
+    return closures
 
 
 def outcome_closures(inputs, args, lower):
     for issue in load_issues(inputs, args.repo, args.label_outcome, since=stamp(lower)):
         if timestamp(issue["created_at"]) < args.end:
-            yield completed_closures(inputs, args.repo, issue)
+            yield [when for when, reason in closure_reasons(inputs, args.repo, issue)
+                   if reason in (None, "completed")]
 
 
 def load_github(inputs, args, lower):
@@ -571,9 +572,11 @@ def main(argv=None):
     order_closures = None
     if orders is not None:
         order_closures = inputs.read("order_closures", lambda: [
-            (issue, completed_closures(inputs, args.repo, issue, require_known_reasons=True)) for issue in orders
+            (issue, closure_reasons(inputs, args.repo, issue)) for issue in orders
             if timestamp(issue["created_at"]) < end
         ], list)
+    acceptances = {name: accepted_orders(order_closures, start, stop)
+                   for name, (start, stop) in windows.items()}
     source = inputs.get(f"checks/{args.repo}", lambda: receipts(args.check_receipts, lower, end), dict)
     checks = inputs.read("check_receipts", lambda: check_attempts(source), tuple) if source else None
     host_request = {"repo": args.repo, "windows": {
@@ -584,7 +587,7 @@ def main(argv=None):
                       if args.host_command else {}, dict) or {}
     metrics = {}
     for name, (start, stop) in windows.items():
-        row = window_stats(start, stop, pulls, outcomes, order_closures, p0, checks)
+        row = window_stats(start, stop, pulls, outcomes, acceptances[name], p0, checks)
         row.update(host_fields(host, name))
         for key in sorted(row):
             if row[key] == UNKNOWN:
@@ -616,7 +619,7 @@ def main(argv=None):
         "repo": args.repo, "last_7_days": trend[-1], "previous_7_days": trend[-2],
         "trend_4_weeks": trend, "custom_window": metrics.get("custom_window"),
         "alerts": inputs.alerts,
-        "weekly_sample": weekly_sample(args.repo, weekly[-1][0], end, pulls, order_closures,
+        "weekly_sample": weekly_sample(args.repo, weekly[-1][0], end, pulls, acceptances["last_7_days"],
                                        open_orders, stalls, stalls_complete=stalls_complete),
     }
     print(json.dumps(report, indent=2, sort_keys=True))
