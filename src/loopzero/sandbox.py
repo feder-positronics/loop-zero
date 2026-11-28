@@ -191,21 +191,18 @@ def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str,
 
 def _current_commands(config: Config, worktree: Path, commands: tuple[str, ...],
                       settings: str | None) -> Iterator[str]:
-    if not config.trusted_base_revision:
-        yield from commands
-        return
     previous = config
     for command in commands:
-        try:
-            latest = config_mod.load_trusted(worktree, previous=previous)
-        except (config_mod.ConfigError, _proc.ProcTimeout):
+        if config.trusted_base_revision:
             # A failed local read does not establish that the pinned plan changed.
             latest = previous
-        if (latest.trusted_base_revision != previous.trusted_base_revision
-                and (latest.checks != config.checks or settings_fingerprint(latest) != settings)):
-            raise config_mod.ConfigError("trusted check plan changed during the run. "
-                                         "Run loopzero check again with the current workflow.")
-        previous = latest
+            with suppress(config_mod.ConfigError, _proc.ProcTimeout):
+                latest = config_mod.load_trusted(worktree, previous=previous)
+            if (latest.trusted_base_revision != previous.trusted_base_revision
+                    and (latest.checks != config.checks or settings_fingerprint(latest) != settings)):
+                raise config_mod.ConfigError("trusted check plan changed during the run. "
+                                             "Run loopzero check again with the current workflow.")
+            previous = latest
         yield command
 
 
@@ -378,26 +375,26 @@ def _stage_status(status: Callable[[str], None] | None, ordinal: int, total: int
     reporter = threading.Thread(target=heartbeat, daemon=True) if status else None
     if reporter:
         reporter.start()
-    join_reporter = True
     try:
         yield
     except _proc.Terminated:
-        join_reporter = False
+        reporter = None
         raise
     finally:
         stopped.set()
-        if reporter and join_reporter:
+        if reporter:
             reporter.join()
 
 
 def _preflight_alternates(config: Config, worktree: Path, prefix: list[str], common_dir: Path) -> None:
     env = _proc.build_env(config.env_allowlist)
     if not {"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"} & env.keys():
-        with suppress(OSError):
-            try:
-                (common_dir / "objects/info/alternates").lstat()
-            except FileNotFoundError:
-                return
+        try:
+            (common_dir / "objects/info/alternates").lstat()
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
     # Git resolves relative and transitive paths; probe actual mounts without broadening visibility.
     output = _git(config, worktree, "-c", "core.quotepath=true", "count-objects", "-v")
     for alternate in re.findall(r"^alternate: (.*)$", output, re.MULTILINE):
@@ -457,9 +454,7 @@ def _validate_scratch(
         if not parts or entry in ("", ".") or Path(entry).is_absolute() or ".." in parts:
             raise SandboxUnavailable(f"unsafe scratch destination {entry!r}. Use a relative path inside the worktree in `checks.scratch`.")
         destination = worktree.joinpath(*parts)
-        if parts[0] == ".git" or any(
-            destination == path or destination.is_relative_to(path) for path in (common_dir, git_dir)
-        ):
+        if parts[0] == ".git" or any(destination.is_relative_to(path) for path in (common_dir, git_dir)):
             raise SandboxUnavailable(f"scratch destination touches Git metadata: {entry!r}. Choose a scratch path outside Git metadata in `checks.scratch`.")
         current = worktree
         for part in parts:
@@ -603,7 +598,7 @@ def bwrap_argv(  # noqa: C901 - one bind rule per sandbox mount class
     # Read-only tree/Git binds follow tmpfs so paths under /tmp stay visible.
     binds = [worktree]
     for path in (common_dir, git_dir):
-        if not any(path == seen or path.is_relative_to(seen) for seen in binds):
+        if not any(path.is_relative_to(seen) for seen in binds):
             binds.append(path)
     for path in binds:
         argv += ["--ro-bind", str(path), str(path)]

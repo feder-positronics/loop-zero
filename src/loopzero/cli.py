@@ -357,12 +357,11 @@ def _waitable_eligibility_refresh(
     except github.GhError:
         return readiness  # Unavailable workflow metadata cannot soften a failed verdict.
     rows = runs.get("workflow_runs") if isinstance(runs, dict) else None
-    if isinstance(rows, list) and any(
+    # The next poll still reads required checks on the pinned PR head.
+    return waiting if isinstance(rows, list) and any(
         isinstance(run, dict) and run.get("display_title") == f"Refresh eligibility for PR #{pr.number}"
-        and run.get("status") in ("requested", "queued", "waiting", "pending", "in_progress") for run in rows
-    ):
-        return waiting  # The next poll still reads required checks on the pinned PR head.
-    return readiness
+        and isinstance(status := run.get("status"), str) and status in github._ACTIVE_WORKFLOWS for run in rows
+    ) else readiness
 
 
 def _check_report_problem(
@@ -921,7 +920,7 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
             raise CliError(f"saved {kind} review for {head[:12]}; run `loopzero review --repost`")
         if problem := _check_report_problem(wt, report := _load_report(wt), config, head, require_pass=False):
             raise CliError(problem)
-        if report is not None and not report.ok:
+        if not report.ok:
             required = tuple(name for name in config.required_ci if name != eligibility.CONTEXT)
             checks = github._check_signals(config.repo, head, required_ci=required)[0] if required else {}
             blocked = [f"{name} ({checks.get(name, 'missing')})" for name in sorted(required) if checks.get(name) != "success"]
@@ -1068,12 +1067,11 @@ def _recover_review(wt: Path, config: Config, pr: github.PR, result: ReviewResul
 
 
 def _review_formats(result: ReviewResult) -> list[tuple[str, github.ReviewSettingsLayout, bool]]:
-    old_settings = "requested_settings" not in result.provenance
     formats: list[tuple[github.ReviewSettingsLayout, bool]] = [("current", False)]
     codex = runners.codex_evidence(result)
     if codex is None:
         formats.append(("current", True))
-    if result.family == "claude" and not old_settings and "configured_settings" not in result.provenance:
+    if result.family == "claude" and "requested_settings" in result.provenance and "configured_settings" not in result.provenance:
         formats.append(("requested-reported", True))
     if codex is not None and all("configured" not in call for call in codex["calls"]):
         formats.append(("requested-reported", False))
@@ -1188,31 +1186,29 @@ def _run_review(  # noqa: C901 - reviewer fallback across families
     task = worktree.task_text(wt)
     authors = runners.author_families(wt, head, lineage_base)
     candidates = [family for family in config.reviewers if family not in authors]
-    errors: dict[str, tuple[str, str]] = {}
     excluded = [family for family in config.reviewers if family in authors]
+    errors: dict[str, tuple[str, str]] = {}
     review = partial(runners.review_with, cwd=wt, head=head, kind=kind, task_text=task,
                      reviewer_ro_paths=config.reviewer_ro_paths)
-    attempts = candidates + excluded
-    selected: dict[str, Callable[..., ReviewResult] | CliError] = {}
-    for family in attempts:
+    selected: list[tuple[str, Callable[..., ReviewResult] | CliError]] = []
+    for family in candidates + excluded:
         settings = config.review.get(family, ReviewConfig())
         chosen = effort or settings.effort
         if chosen and settings.allowed_efforts and chosen not in settings.allowed_efforts:
             problem = CliError(f"effort {chosen!r} is not allowed for {family}; expected one of {settings.allowed_efforts}")
             if candidates and family == candidates[0]:
                 raise problem
-            selected[family] = problem
+            selected.append((family, problem))
             continue
         context = ({"repo": config.repo, "pr": number, "publisher": publisher, "head": head, "kind": kind,
                     "base": since, "diff_sha256": hashlib.sha256(patch).hexdigest(), "diff_bytes": len(patch)}
                    if family == "codex" else None)
-        selected[family] = partial(review, family, model=model or settings.model, effort=chosen, review_context=context)
+        selected.append((family, partial(review, family, model=model or settings.model, effort=chosen, review_context=context)))
     if runtime_source:
         print(runtime_source)
     fallback = ""
     reasons: list[str] = []  # published; runner detail stays in local stderr and failures
-    for index, family in enumerate(attempts):
-        launch = selected[family]
+    for index, (family, launch) in enumerate(selected):
         if isinstance(launch, CliError):
             errors[family] = str(launch), ""
             reasons.append(f"{family}: unavailable")
@@ -1230,19 +1226,17 @@ def _run_review(  # noqa: C901 - reviewer fallback across families
                 chunk_results = [launch(diff=chunk, chunk=(index, len(chunks)))
                                  for index, chunk in enumerate(chunks, 1)]
                 result = runners.merge_reviews(chunk_results)
-            break
+            return dataclasses.replace(result, fallback=fallback)
         except RUNNER_FAILURES as exc:
             reason, detail, fallback_reason = _review_failure(family, exc)
             errors[family] = detail, exc.tail if isinstance(exc, runners.RunnerMalformedOutput) else ""
             reasons.append(f"{family}: {fallback_reason}")
-            if any(not isinstance(selected[name], CliError) for name in attempts[index + 1:]):
+            if any(not isinstance(later, CliError) for _, later in selected[index + 1:]):
                 print(f"reviewer {family} unavailable: {reason}", file=sys.stderr)
-    else:
-        raise IndependentReviewerUnavailable(
-            _independence_message(authors, excluded, [detail for detail, _ in errors.values()])
-            + _save_review_failure_output(wt, head, kind, errors)
-        )
-    return dataclasses.replace(result, fallback=fallback)
+    raise IndependentReviewerUnavailable(
+        _independence_message(authors, excluded, [detail for detail, _ in errors.values()])
+        + _save_review_failure_output(wt, head, kind, errors)
+    )
 
 
 def _save_review_failure_output(wt: Path, head: str, kind: str, errors: dict[str, tuple[str, str]]) -> str:
@@ -1438,8 +1432,8 @@ def _ready(  # noqa: C901 - wait and draft activation paths share one readiness 
 ) -> int:
     pr, readiness = _pr_readiness(wt, config, workflow_wait=args.wait is not None, mergify_deadline=deadline)
     assert readiness is not None
-    wait = partial(_wait_with_deadline, wt, config, timeout=args.wait, started=started, args=args,
-                   allow_merged=True, allow_skipped=True, initial_read_time=time.monotonic() - started)
+    wait = partial(_wait_with_deadline, wt, config, started=started, args=args,
+                   initial_read_time=time.monotonic() - started)
     waiting = _draft_checks_waiting(config, pr, readiness)
     if kicked := bool(waiting):
         _mark_ready(wt, config, pr.number, pr.head_sha, args, deadline)
@@ -1540,17 +1534,18 @@ def _poll_until(
 
 
 def _wait_with_deadline(
-    wt: Path, config: Config, pr: github.PR, timeout: float, *, kicked: bool,
-    started: float, shown: tuple = (), args: argparse.Namespace,
-    allow_merged: bool = False, allow_skipped: bool = False, initial: github.Readiness | None = None,
+    wt: Path, config: Config, pr: github.PR, *, kicked: bool,
+    started: float, shown: tuple = (), args: argparse.Namespace, initial: github.Readiness | None = None,
     initial_read_time: float = 0.0,
 ) -> tuple[github.PR, github.Readiness | None, bool] | None:
-    wait = partial(_wait_for_checks, wt, config, pr, timeout, kicked=kicked, started=started, shown=shown,
-                   args=args, allow_merged=allow_merged, allow_skipped=allow_skipped, initial=initial)
+    timeout = args.wait
     deadline = started + timeout
     try:
         with github.bounded_reads(deadline, token=None, retry=True, check_on_exit=False) if timeout else nullcontext():
-            waited = wait(bounded=bool(timeout), initial_read_time=initial_read_time if timeout else 0)
+            waited = _wait_for_checks(
+                wt, config, pr, timeout, kicked=kicked, started=started, args=args,
+                initial=initial, shown=shown, bounded=bool(timeout), initial_read_time=initial_read_time if timeout else 0,
+            )
             if timeout and waited is not None:
                 github.read_timeout(0)
             return waited
@@ -1617,8 +1612,7 @@ def _read_wait_poll[T](read: Callable[[], T], deadline: float) -> T:
 def _wait_for_checks(
     wt: Path, config: Config, pr: github.PR, timeout: float, *, kicked: bool,
     started: float, args: argparse.Namespace, shown: tuple = (),
-    bounded: bool = False, allow_merged: bool = False,
-    allow_skipped: bool = False, initial: github.Readiness | None = None,
+    bounded: bool = False, initial: github.Readiness | None = None,
     initial_read_time: float = 0.0,
 ) -> tuple[github.PR, github.Readiness | None, bool] | None:
     grace_started = time.monotonic()
@@ -1630,7 +1624,7 @@ def _wait_for_checks(
     def poll() -> tuple[github.PR, Config, github.Readiness | None]:
         observed = github.pr_view(config.repo, pr.number)
         latest = _verify_wait_snapshot(args, wt, config, pr.head_sha, observed.head_sha, previous)
-        readiness = None if allow_merged and observed.state == "MERGED" else _readiness(
+        readiness = None if observed.state == "MERGED" else _readiness(
             wt, config, observed, pr.head_sha, workflow_wait=True, mergify_deadline=deadline if bounded else None,
         )
         return observed, latest, readiness
@@ -1646,9 +1640,8 @@ def _wait_for_checks(
             _mark_ready(wt, config, pr.number, current.head_sha, args, deadline if bounded else None)
             print("marked ready; " + "; ".join(readiness.reasons))
             return _wait_for_checks(wt, config, pr, timeout, kicked=True, started=started,
-                                    shown=_by_check(readiness, readiness.reasons), args=args, bounded=bounded,
-                                    allow_merged=allow_merged)
-        pending = _pending_checks(readiness, allow_skipped=kicked or (allow_skipped and not current.is_draft))
+                                    shown=_by_check(readiness, readiness.reasons), args=args, bounded=bounded)
+        pending = _pending_checks(readiness, allow_skipped=kicked or (args.command == "ready" and not current.is_draft))
         if pending or readiness.ready:
             _print_wait_changes(shown, shown := _by_check(readiness, pending))
         if not pending:
@@ -1894,16 +1887,15 @@ def _merge_with_mergify(
         ):
             return sha
         confirmed = state is not None
-        if confirmed and not attempt.confirmed:
-            _require_receipt(wt, config, pr.head_sha)
-            mergify.mark_confirmed(config.repo, pr.number, pr.head_sha, queue)
         if not confirmed and attempt.was_admitted:
             if sha := _mergify_departure(config, pr, queue, closed := [], attempt.confirmed, attempt.departure):
                 return sha
             raise closed[0]
-        if not confirmed and not attempt.requested:
+        recorded = attempt.confirmed if confirmed else attempt.requested
+        if not recorded:
             _require_receipt(wt, config, pr.head_sha)
-            mergify.request(config.repo, pr.number, pr.head_sha, queue)
+            record = mergify.mark_confirmed if confirmed else mergify.request
+            record(config.repo, pr.number, pr.head_sha, queue)
     if deadline is not None:
         return _queue_wait(deadline, lambda remaining: _wait_for_mergify(config, pr, remaining, confirmed),
                            bounded=admit_by is not None)
@@ -1944,8 +1936,8 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         print("timed out while checking merge readiness")
         return 3
     if readiness is not None and args.wait is not None and _pending_checks(readiness):
-        waited = _wait_with_deadline(wt, config, pr, args.wait, kicked=False, started=started,
-                                     args=args, allow_merged=True, initial=readiness,
+        waited = _wait_with_deadline(wt, config, pr, kicked=False, started=started,
+                                     args=args, initial=readiness,
                                      initial_read_time=time.monotonic() - started)
         if waited is None:
             return 3
@@ -2076,8 +2068,7 @@ def _show_mergify_status(config: Config, pr: github.PR, ready: bool) -> None:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    wt = _toplevel()
-    config = _load_config(args, wt)
+    wt, config = _context(args)
     branch, head = worktree.branch(wt), worktree.head(wt)
     _print_display(f"worktree: {wt}\nbranch:   {branch}\nhead:     {head}\nbase:     {config.base_branch}")
     _print_display(f"dirty:    {'yes' if worktree.is_dirty(wt) else 'no'}")
@@ -2100,9 +2091,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     _print_display(f"ready:    {'yes' if readiness.ready else 'no'}")
     for reason in readiness.reasons:
         _print_display(f"  - {reason}")
-    if config.merge_strategy != "mergify" or pr.state != "OPEN" or pr.head_sha != head:
-        return 0
-    _show_mergify_status(config, pr, readiness.ready)
+    if config.merge_strategy == "mergify" and pr.state == "OPEN" and pr.head_sha == head:
+        _show_mergify_status(config, pr, readiness.ready)
     return 0
 
 

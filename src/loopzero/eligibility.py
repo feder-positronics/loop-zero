@@ -101,16 +101,6 @@ def eligible_review(reviews: list[dict], head: str, publishers: tuple[str, ...],
     return latest if verdict else None
 
 
-def _verified_merge(git: Callable[..., str], merge: str, first: str, second: str,
-                    base: str, *, clean: bool) -> bool:
-    git("merge-base", "--is-ancestor", second, base)
-    merge_bases = git("merge-base", "--all", first, second).splitlines()
-    # A shallow root outside the known merge bases could hide another base.
-    if git("rev-list", "--max-parents=0", first, second, "--not", *merge_bases):
-        return False
-    return not clean or git("merge-tree", "--write-tree", first, second) == git("rev-parse", f"{merge}^{{tree}}")
-
-
 def _verified_base_chain(git: Callable[..., str], reviewed: str, head: str, base: str, *,
                          clean: bool, conflict_only: bool) -> bool:
     cursor, conflict = head, False
@@ -122,10 +112,16 @@ def _verified_base_chain(git: Callable[..., str], reviewed: str, head: str, base
         cursor = commits[1]
         if len(commits) == 2:
             continue
-        if not _verified_merge(git, *commits, base, clean=clean):
+        merge, first, second = commits
+        git("merge-base", "--is-ancestor", second, base)
+        merge_bases = git("merge-base", "--all", first, second).splitlines()
+        # A shallow root outside the known merge bases could hide another base.
+        if git("rev-list", "--max-parents=0", first, second, "--not", *merge_bases):
+            return False
+        if clean and git("merge-tree", "--write-tree", first, second) != git("rev-parse", f"{merge}^{{tree}}"):
             return False
         if conflict_only and not conflict:
-            conflict = git("merge-tree", "--write-tree", *commits[1:], merge_conflict_status=True) == "1"
+            conflict = git("merge-tree", "--write-tree", first, second, merge_conflict_status=True) == "1"
     return cursor == reviewed and (conflict or not conflict_only)
 
 

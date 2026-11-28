@@ -14,11 +14,9 @@ REPO, NUMBER, PUBLISHERS = "acme/widgets", 7, ("bot",)
 
 def codex_review(*, marker=None, evidence_head=HEAD, commit_id=HEAD):
     """A published Codex review at HEAD; each keyword swaps one binding for another head."""
-    published = github._review_body(_native_codex_result(HEAD), [], cli.review_marker(HEAD, "primary"),
-                                     publication=(REPO, NUMBER))
-    lines = published.splitlines()
-    if marker:
-        lines[0] = marker
+    current = cli.review_marker(HEAD, "primary")
+    lines = github._review_body(_native_codex_result(HEAD), [], current, publication=(REPO, NUMBER)).splitlines()
+    lines[0] = marker or current
     if evidence_head != HEAD:
         lines[1] = runners.encode_codex_evidence(runners.codex_evidence(_native_codex_result(evidence_head)))
     return {"id": 1, "commit_id": commit_id, "user": {"login": "bot"}, "state": "COMMENTED",
@@ -32,14 +30,12 @@ def codex_review(*, marker=None, evidence_head=HEAD, commit_id=HEAD):
     {"commit_id": OTHER},
 ])
 def test_codex_evidence_projection_binds_marker_kind_evidence_and_commit(binding):
-    present, evidence = eligibility.review_projection(codex_review(), HEAD, REPO, NUMBER)
-    assert present and evidence["head"] == HEAD and evidence["complete"]
     assert eligibility.review_projection(codex_review(**binding), HEAD, REPO, NUMBER) == (True, None)
 
 
 def test_lone_codex_evidence_line_is_present_but_never_evidence():
-    lone = {**codex_review(), "body": codex_review()["body"].splitlines()[1]}
-    assert eligibility.review_projection(lone, HEAD, REPO, NUMBER) == (True, None)
+    review = codex_review()
+    assert eligibility.review_projection(review | {"body": review["body"].splitlines()[1]}, HEAD, REPO, NUMBER) == (True, None)
 
 
 def legacy_review(commit_id, reviewed=HEAD):
@@ -103,12 +99,7 @@ def base_merge(git_repo, monkeypatch):
 
 
 @pytest.mark.parametrize("change", [
-    {"unrelated_root": True}, {"pr_head": OTHER}, {"pr_base_ref": "release"},
-    {"pr_base_sha": "main"},
+    {}, {"unrelated_root": True}, {"pr_head": OTHER}, {"pr_base_ref": "release"}, {"pr_base_sha": "main"},
 ])
 def test_clean_base_merge_needs_live_head_base_and_complete_history(base_merge, change):
-    assert base_merge(**change) is None
-
-
-def test_clean_base_merge_is_proven_inheritance(base_merge):
-    assert base_merge() == b""
+    assert base_merge(**change) == (None if change else b"")

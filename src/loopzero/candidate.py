@@ -87,9 +87,7 @@ def _field(value: object, name: str) -> object:
 
 
 def _identity(actor: object) -> tuple[object, object, object, object]:
-    if not isinstance(actor, dict):
-        return (None, None, None, None)
-    return actor.get("id"), actor.get("login"), actor.get("type"), actor.get("html_url")
+    return tuple(_field(actor, field) for field in ("id", "login", "type", "html_url"))
 
 
 def _object(value: object, message: str) -> JsonObject:
@@ -237,11 +235,12 @@ _FETCH_DENIED = re.compile(r"returned error: 4(?!29)\d\d|rpc failed; http 4(?!29
 
 
 def _require_time(args: tuple[str, ...], deadline: float) -> None:
-    if time.monotonic() >= deadline:
-        if args[0] == "fetch" and f"--depth={_TREE_DEPTH}" in args:
-            # Deepening can exhaust the shared history budget.
-            raise github.GhUnavailable(("git", "fetch"), "GitHub objects temporarily unavailable")
-        raise CandidateError("Git time bound exceeded")
+    if time.monotonic() < deadline:
+        return
+    if args[0] == "fetch" and f"--depth={_TREE_DEPTH}" in args:
+        # Deepening can exhaust the shared history budget.
+        raise github.GhUnavailable(("git", "fetch"), "GitHub objects temporarily unavailable")
+    raise CandidateError("Git time bound exceeded")
 
 
 def _require_git_exit(operation: str, returncode: int, output: BinaryIO) -> None:
@@ -262,14 +261,12 @@ def _require_git_exit(operation: str, returncode: int, output: BinaryIO) -> None
 
 
 def _fetch_token() -> str:
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
-    if not token:
-        try:
-            token = github.auth_token()
-        except github.GhUnavailable:
-            raise
-        except github.GhError:
-            raise CandidateError("GitHub fetch authentication unavailable") from None
+    try:
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or github.auth_token()
+    except github.GhUnavailable:
+        raise
+    except github.GhError:
+        raise CandidateError("GitHub fetch authentication unavailable") from None
     _require(bool(token), "GitHub fetch authentication unavailable")
     return token
 
