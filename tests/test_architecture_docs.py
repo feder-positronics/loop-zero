@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check_architecture_docs.
 @pytest.fixture
 def base(git_repo):
     for name in ("docs/ARCHITECTURE.md", "docs/README.md", "README.md", "AGENTS.md",
-                 "core/CONTRACT.md", "workflow.toml"):
+                 "core/CONTRACT.md", "workflow.toml", "docs/Design (legacy).md", "docs/code`name`.md"):
         path = git_repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# Current\n")
@@ -77,13 +77,13 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "[ref](#absent-installation)\n\n<!--\n## Absent installation\n```\n\n    -->",
                                      "    [Guide](missing.md)\n\nExample\n\n    [Guide](missing.md)\n\n\t[Guide](missing.md)",
                                      "Text\n    [ref](absent.md)", "100. Item\n\n     [ref](absent.md)",
+                                     "1.  Example:\n\n    ```md\n    # Example\n\n    [Guide](guide.md)\n    ```",
+                                     "1.  Example:\n\n    ```md\n\n[ref](absent.md)",
                                      "## _Quick_ install\n## __Quick__ start\n## *Quick* tour\n## **Quick** setup\n"
                                      "## snake_case\n## `_literal_`\n[ref](#quick-install) [ref](#quick-start) [ref](#quick-tour) "
                                      "[ref](#quick-setup) [ref](#snake_case) [ref](#_literal_)"])
 def test_local_links_even_with_guide_update(git_repo, base, markdown):
     git_repo = git_repo.rename(git_repo.with_name(f"{git_repo.name} "))
-    (git_repo / "docs/Design (legacy).md").touch()
-    (git_repo / "docs/code`name`.md").touch()
     (git_repo / "docs/ARCHITECTURE.md").write_text(f'{markdown}\n\n<a id="explicit"></a>\n```md\n# Absent heading\n```\n')
     for args in ((), ("--links-only",)):
         done = run(git_repo, base, *args)
