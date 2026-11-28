@@ -482,7 +482,7 @@ def _validation_section(wt: Path, head: str, config: Config) -> str:
 
 _CHECKS_START = "<!-- loopzero:checks:start -->"
 _CHECKS_END = "<!-- loopzero:checks:end -->"
-_SECTION_START = r"^ {0,3}## "
+_SECTION_START = r"^ {0,3}##[ \t]+"
 _SECTION_END = rf"(?={_SECTION_START}|\Z)"
 _TASK_EVIDENCE = re.compile(rf"{_SECTION_START}(Validation|Review)(?:[ \t]+#+)?[ \t]*(?:\n|\Z)(.*?){_SECTION_END}", re.MULTILINE | re.DOTALL)
 
