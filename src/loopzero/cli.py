@@ -72,7 +72,21 @@ def _require_push_target(wt: Path, repo: str) -> None:
         + re.escape(repo) + r"(?:\.git)?/?",
         re.IGNORECASE | re.ASCII,
     )
-    if not urls or any(not github_url.fullmatch(url) for url in urls):
+
+    def targets_github(url: str) -> bool:
+        if github_url.fullmatch(url):
+            return True
+        alias = re.fullmatch(r"((?:ssh://)?git@)([a-z0-9_.-]+)([:/].+)", url, re.IGNORECASE | re.ASCII)
+        if not alias or not github_url.fullmatch(alias[1] + "github.com" + alias[3]):
+            return False
+        port_args = ("-p", "22") if alias[1].lower().startswith("ssh://") and alias[3].startswith(":22/") else ()
+        with suppress(_proc.ToolMissing, _proc.ProcTimeout, OSError):
+            result = _proc.run(["ssh", "-G", "-l", "git", *port_args, "--", alias[2]],
+                               cwd=wt, env_allowlist=worktree.GIT_ENV, timeout=GIT_TIMEOUT)
+            return result.exit_code == 0 and any(line.lower() == "hostname github.com" for line in result.stdout.splitlines())
+        return False
+
+    if not urls or not all(map(targets_github, urls)):
         raise CliError(f"origin push URL does not target {repo}; correct the Git remote before running pr")
 
 
