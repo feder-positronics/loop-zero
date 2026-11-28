@@ -2,9 +2,10 @@
 """Measure delivery windows from GitHub REST and terminal loopzero check receipts.
 
 JSON goes to stdout and the weekly table to stderr. Windows are UTC [since, until).
-Issue metrics start with currently labeled issues. P0 totals use their label and
-open state at the window cutoff. A completed order's closure is its acceptance
-timestamp. Use --base to scope merges to one branch.
+Issue metrics start with currently labeled issues. P0 totals and the open-order
+sample use label and open state at the window cutoff. PR closure counts use PR
+timelines. A completed order's closure is its acceptance timestamp. Use --base
+to scope merges to one branch.
 
 --check-receipts takes a repository-scoped JSONL ledger (use a host-wide ledger
 only for a host-wide comparison). Terminal job/exit records use command_class
@@ -212,6 +213,12 @@ def accepted_orders(orders, start, end):
     return accepted
 
 
+def closed_unmerged_in(pull, start, end):
+    if pull["merged_at"] is not None:
+        end = min(end, timestamp(pull["merged_at"]))
+    return any(kind == "closed" and start <= when < end for when, kind in pull["state_changes"] or ())
+
+
 def window_stats(start, end, pulls, outcomes, orders, p0, checks):
     def inside(value):
         return value is not None and start <= timestamp(value) < end
@@ -225,9 +232,9 @@ def window_stats(start, end, pulls, outcomes, orders, p0, checks):
         )
         result.update(merges=len(merged), open_to_merge_median_hours=median,
                       open_to_merge_p90_hours=p90,
-                      prs_opened=sum(inside(p["created_at"]) for p in pulls),
-                      prs_closed_unmerged=sum(inside(p.get("closed_at")) and not p.get("merged_at")
-                                               for p in pulls))
+                      prs_opened=sum(inside(p["created_at"]) for p in pulls))
+        if histories_complete(pulls, end):
+            result["prs_closed_unmerged"] = sum(closed_unmerged_in(pull, start, end) for pull in pulls)
     if outcomes is not None:
         result["outcomes_closed"] = sum(any(start <= when < end for when in dates) for dates in outcomes)
     if orders is not None:
@@ -236,7 +243,7 @@ def window_stats(start, end, pulls, outcomes, orders, p0, checks):
         result.update(orders_accepted=len(accepted), order_to_acceptance_median_hours=median,
                       order_to_acceptance_p90_hours=p90)
     if p0 is not None and histories_complete(p0, end):
-        open_p0 = open_p0_at(p0, end)
+        open_p0 = open_labeled_at(p0, end)
         result.update(open_p0=len(open_p0), oldest_open_p0_hours=max(
             ((end - timestamp(i["created_at"])) / HOUR for i in open_p0), default=UNKNOWN))
     if checks is not None and checks[0] <= start and end <= checks[1]:
@@ -257,11 +264,11 @@ def open_at(issues, end):
     return [issue for issue in issues if timestamp(issue["created_at"]) < end and still_open(issue)]
 
 
-def open_p0_at(issues, end):
+def open_labeled_at(issues, end):
     # The first label change at or after the cutoff tells us the state before it.
     # With no later change, the issue still has the label that selected it.
     return [issue for issue in open_at(issues, end) if next(
-        (kind == "unlabeled" for when, kind in reversed(issue["state_changes"])
+        (kind == "unlabeled" for when, kind in reversed(issue.get("state_changes", []))
          if when >= end and kind in {"labeled", "unlabeled"}), True)]
 
 
@@ -270,7 +277,7 @@ def histories_complete(issues, end):
 
 
 def weekly_sample(repo, start, end, pulls, orders, open_orders, stalls, *, stalls_complete=True):
-    oldest = sorted(open_at(open_orders or [], end), key=lambda row: (
+    oldest = sorted(open_labeled_at(open_orders or [], end), key=lambda row: (
         timestamp(row["created_at"]), row["number"]))
     accepted = sorted(
         accepted_orders(orders or [], start, end), key=lambda row: (-row[0], row[1]),
@@ -372,7 +379,7 @@ def stalled_p0s(inputs, args, p0, end):
     if args.stall_hours is None or p0 is None:
         return [], False
     stalls, complete = [], histories_complete(p0, end)
-    for issue in sorted(open_p0_at(p0, end), key=lambda row: row["number"]):
+    for issue in sorted(open_labeled_at(p0, end), key=lambda row: row["number"]):
         name = f"p0/#{issue['number']}/activity"
         latest = inputs.read(name, lambda order=issue: issue_progress(
             inputs, args.repo, order, end), dt.datetime)
@@ -435,7 +442,8 @@ def load_github(inputs, args, lower):
     def pulls():
         rows = pages(inputs, f"{root}/pulls", cutoff=lower, state="all", sort="updated",
                      direction="desc", **({"base": args.base} if args.base else {}))
-        return validate_rows(rows, ("closed_at", "merged_at"))
+        return list(with_histories(inputs, args.repo, validate_rows(rows, ("closed_at", "merged_at")),
+                                   args.end, "pull"))
 
     return (
         inputs.read("pulls", pulls, list),
@@ -594,7 +602,8 @@ def main(argv=None):
     elif open_orders is not None:
         # Include recent orders that closed after a historical report's end.
         open_orders = list({row["number"]: row for row in [*orders, *open_orders]}.values())
-        open_orders = list(with_histories(inputs, args.repo, open_at(open_orders, end), end, "order"))
+        open_orders = list(with_histories(inputs, args.repo, open_at(open_orders, end), end, "order",
+                                         label=args.label_order))
         if not histories_complete(open_orders, end):
             open_orders = None
     stalls, stalls_complete = stalled_p0s(inputs, args, p0, end)
