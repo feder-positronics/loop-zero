@@ -389,8 +389,6 @@ def test_git_reason_prefers_the_fatal_line():
 
 def _real_bwrap_works() -> bool:
     # Hosts with AppArmor or no unprivileged user namespaces cannot run bwrap; skip there.
-    if shutil.which("bwrap") is None:
-        return False
     probe = ["bwrap", "--unshare-all", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
     probe += [a for p in ("/usr", "/bin", "/lib", "/lib64") for a in ("--ro-bind", p, p)] + ["true"]
     try:
@@ -399,10 +397,9 @@ def _real_bwrap_works() -> bool:
         return False
 
 
-def interrupt_after_checkpoint(repo, config, *, verify_first_exit=False):
+def interrupt_after_checkpoint(repo, config):
     def checkpoint(report):
-        if verify_first_exit:
-            assert report.results[0].exit_code == 0
+        assert report.results[0].exit_code == 0
         _save_report(repo, report)
         raise KeyboardInterrupt
 
@@ -423,7 +420,7 @@ def test_checkpoint_drops_tails_from_pre_redaction_receipts(
         stage = replace(report.results[1], tail="unsafe-fragment-from-old-tail")
         _save_report(git_repo, replace(report, results=(report.results[0], stage)))
 
-    interrupt_after_checkpoint(git_repo, config, verify_first_exit=True)
+    interrupt_after_checkpoint(git_repo, config)
     assert "unsafe-fragment-from-old-tail" not in receipt_path.read_text()
 
 
@@ -552,8 +549,10 @@ class TestRealSandbox:
         assert sandbox.run_checks(cfg, git_repo).ok
 
     @pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
-    @pytest.mark.parametrize("interrupt", [False, True])
-    def test_real_sandbox_uv_run_offline(self, git_repo, tmp_path, fetched_base, receipt_path, interrupt):
+    @pytest.mark.parametrize("interrupt,groups", [
+        (False, ("dev",)), (True, ("dev",)), (False, ("dev", "dev")), (False, ("sqlite", "postgres")),
+    ])
+    def test_real_sandbox_uv_run_offline(self, git_repo, tmp_path, fetched_base, receipt_path, interrupt, groups):
         uv_cache = tmp_path / "uv-cache"
         uv_cache.mkdir()
         uv = shutil.which("uv")
@@ -566,24 +565,26 @@ class TestRealSandbox:
             "UV_PYTHON_DOWNLOADS": "never",
         }
         pyproject = '[project]\nname = "t"\nversion = "0"\nrequires-python = ">=3.12"\n'
-        (git_repo / "pyproject.toml").write_text(pyproject + "[dependency-groups]\ndev = []\n")
+        (git_repo / "pyproject.toml").write_text(pyproject + '[dependency-groups]\ndev = []\nsqlite = []\npostgres = []\n'
+                                                 '[tool.uv]\nconflicts = [[{group = "sqlite"}, {group = "postgres"}]]\n')
         lock_env = {"HOME": str(tmp_path), "PATH": os.defpath, **env}
         subprocess.run([uv, "lock", "-q"], cwd=git_repo, env=lock_env, check=True)
         git(git_repo, "add", "-A")
         git(git_repo, "commit", "-q", "-m", "uv project")
+        stages = tuple(f"uv run --group {group} python -c {i}" for i, group in enumerate(groups, 1))
         cfg = make_config(
-            checks=(".venv/bin/python -B -c 1", "uv run --group dev python -c 1", "test ! -w ."),
+            checks=(".venv/bin/python -B -c 1", *stages, "test ! -w ."),
             inputs={"*": (".",)},
             env=tuple(env.items()),
             sandbox_ro=(str(Path(uv).parent), sys.base_prefix),
             writable=(str(uv_cache),),
         )
         if interrupt:
-            interrupt_after_checkpoint(git_repo, cfg, verify_first_exit=True)
+            interrupt_after_checkpoint(git_repo, cfg)
 
-        report = sandbox.run_checks(cfg, git_repo)
-        assert report.ok, report
-        assert [r.command for r in report.results] == list(cfg.checks)
+        report = sandbox.run_checks(cfg, git_repo, progress=(commands := []).append)
+        assert [(r.command, r.exit_code) for r in report.results] == [(c, 0) for c in cfg.checks], report
+        assert commands == [*(f"uv sync --offline --locked --group {group}" for group in dict.fromkeys(groups)), *cfg.checks]
         if interrupt:
             assert report.results[0].reused_from == report.head
         assert not (git_repo / ".venv/bin").exists()  # venv lived in the scratch dir
@@ -807,18 +808,24 @@ def cache_check(git_repo, receipt_path):
 
 @pytest.mark.parametrize("middle", [(), ("*.nomatch",)])
 @pytest.mark.parametrize("scratch", [True, False])
-def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, cache_check, scratch, middle):
-    (git_repo / "readme-link").symlink_to("README.md")
-    git(git_repo, "add", "readme-link")
-    git(git_repo, "commit", "-qm", "Add readme link")
-    last = "grep -qx hello readme-link"
-    inputs = {"echo one": (".",), last: ("readme-link",), **({"echo two": middle} if middle else {})}
+@pytest.mark.parametrize("target,suffix", [("README.md", ""), ("packages/app", "/expected.txt")])
+def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, cache_check, scratch, middle, target, suffix):
+    file = git_repo / f"{target}{suffix}"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("hello\n")
+    (git_repo / "alias").symlink_to(target)
+    git(git_repo, "add", "-A")
+    git(git_repo, "commit", "-qm", "Add linked input")
+    last = f"grep -qx hello alias{suffix}"
+    inputs = {"echo one": (".",), last: ("alias",), **({"echo two": middle} if middle else {})}
     cfg = make_config(checks=("echo one", "echo two", last), scratch=(".venv",) if scratch else (), inputs=inputs)
-    cli._require_receipt(git_repo, cfg, cache_check(cfg).head)
+    passing = cache_check(cfg)
+    cli._require_receipt(git_repo, cfg, passing.head)
     reused = [bool(r.reused_from) for r in sandbox.run_checks(cfg, git_repo).results]
     assert reused == ([False, False, True] if scratch else [True, False, True])
-    commit_file(git_repo, "README.md", "invalid\n", "Change linked input")
+    commit_file(git_repo, str(file.relative_to(git_repo)), "invalid\n", "Change linked input")
     assert sandbox.run_checks(cfg, git_repo).results[-1].exit_code == 1
+    assert not sandbox.check_inputs_match(cfg, git_repo, replace(passing, results=passing.results[-1:]), bytes_only=True)
 
 
 def test_earlier_stage_failure_precedes_later_input_error(
@@ -920,9 +927,7 @@ def test_input_key_reads_only_committed_regular_files_in_place(git_repo, fetched
     config = make_config(checks=(command,), inputs={command: ("inputs",)})
     value = git_repo / "inputs/value"
     value.parent.mkdir()
-    value.write_text("v\n")
-    git(git_repo, "add", "inputs")
-    git(git_repo, "commit", "-qm", "inputs")
+    commit_file(git_repo, "inputs/value", "v\n", "inputs")
     assert sandbox._input_key(config, git_repo, command, fetched_base)
     if swap == "committed_symlink":
         value.unlink()
@@ -947,34 +952,29 @@ def test_input_key_reads_only_committed_regular_files_in_place(git_repo, fetched
     assert sandbox._input_key(config, git_repo, command, fetched_base) is None
 
 
-@pytest.mark.parametrize("case", ["typo", "empty", "dirty", "no_base"])
-def test_unmatched_inputs_run_fresh(git_repo, bwrap_log, fetched_base, case, cache_check):
-    command = 'test "$(cat README.md)" = hello'
-    paths = () if case == "empty" else ("ipnut.txt",)
+@pytest.mark.parametrize("paths,change", [
+    (("ipnut.txt",), "committed"), ((), "committed"), (("ipnut.txt",), "dirty"), (("ipnut.txt",), "no_base"),
+    ((":(bogus)README.md",), "lookup_error"), (("README\0.md",), "lookup_error"), (("README.md",), "lookup_error"),
+])
+def test_unverifiable_inputs_run_fresh(git_repo, bwrap_log, fetched_base, monkeypatch, paths, change, cache_check):
+    lookup_error = change == "lookup_error"
+    command = f'test "$(cat README.md)" = {"dirty" if lookup_error else "hello"}'
     config = make_config(checks=(command,), inputs={command: paths})
-    cli._require_receipt(git_repo, config, cache_check(config).head)
-    (git_repo / "README.md").write_text("fail\n")
-    if case != "dirty":
-        git(git_repo, "commit", "-qam", "change actual input")
-    if case == "no_base":
-        git(git_repo, "update-ref", "-d", "refs/remotes/origin/main")
-    result = sandbox.run_checks(config, git_repo, status=(messages := []).append)
-    assert result.results[0].exit_code == 1
-    assert any("workflow.toml: checks.inputs" in message and repr(paths) in message
-               for message in messages)
-
-
-@pytest.mark.parametrize("path", [":(bogus)README.md", "README\0.md", "README.md"])
-def test_input_diagnostic_failure_does_not_block_dirty_check(
-    git_repo, bwrap_log, fetched_base, monkeypatch, path,
-):
-    if path == "README.md":
+    if not lookup_error:
+        cli._require_receipt(git_repo, config, cache_check(config).head)
+    if paths == ("README.md",):
         monkeypatch.setattr(sandbox, "_input_blobs", Mock(side_effect=sandbox._proc.ProcTimeout("input lookup timed out")))
     (git_repo / "README.md").write_text("dirty\n")
-    command = 'test "$(cat README.md)" = dirty'
-    config = make_config(checks=(command,), inputs={command: (path,)})
-    report = sandbox.run_checks(config, git_repo, status=lambda _: None)
-    assert report.ok and report.dirty and report.results[0].command == command
+    if change in {"committed", "no_base"}:
+        git(git_repo, "commit", "-qam", "change actual input")
+    if change == "no_base":
+        git(git_repo, "update-ref", "-d", "refs/remotes/origin/main")
+    report = sandbox.run_checks(config, git_repo, status=(messages := []).append)
+    if lookup_error:
+        assert report.ok and report.dirty and report.results[0].command == command
+    else:
+        assert report.results[0].exit_code == 1
+        assert any("workflow.toml: checks.inputs" in m and repr(paths) in m for m in messages)
 
 
 def test_local_check_reuse_tracks_checkout_bytes(git_repo, bwrap_log, fetched_base, cache_check):

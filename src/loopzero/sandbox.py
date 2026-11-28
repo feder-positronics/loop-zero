@@ -175,8 +175,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
 def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str, ...],
                             base: str, previous: dict[str, CheckResult], resuming: bool) -> int:
     if config.scratch and previous:
-        for ordinal in range(len(commands), 0, -1):
-            command = commands[ordinal - 1]
+        for ordinal, command in reversed(list(enumerate(commands, 1))):
             try:
                 key = _input_key(config, worktree, command, base)
             except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError):
@@ -327,13 +326,13 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
 
 def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None, blobs: str) -> str | None:
     contents = []
+    pending = list(reversed(blobs.splitlines()))
+    expanded = set()
     try:
         root = worktree.resolve()
-        for entry in filter(None, blobs.split("\n")):
-            metadata, name = entry.split("\t", 1)
-            if name.startswith('"'):
-                name = os.fsdecode(ast.literal_eval("b" + name))
-            path = root / name
+        while pending:
+            metadata, name = pending.pop().split("\t", 1)
+            path = root / (os.fsdecode(ast.literal_eval("b" + name)) if name.startswith('"') else name)
             if path.parent.resolve(strict=True) != path.parent:
                 return None
             mode, file_type = metadata.split()[1], path.lstat().st_mode
@@ -341,18 +340,21 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                 if (not (path / ".git").exists() or _git(config, path, "rev-parse", "HEAD").strip() != metadata.split()[3]
                         or _git(config, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
                     return None
-                continue
-            if mode == "120000" and stat.S_ISLNK(file_type):
+            elif mode == "120000" and stat.S_ISLNK(file_type):
                 contents.append(hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
                 path = path.resolve()
-                if (not path.is_relative_to(root) or not path.is_file()
-                        or not _git(config, root, "ls-tree", "HEAD", "--", f":(literal){path.relative_to(root)}")
-                        .startswith(("100644 ", "100755 "))):
-                    continue
-            elif mode not in {"100644", "100755"} or not stat.S_ISREG(file_type):
+                if path.is_relative_to(root) and path not in expanded:
+                    expanded.add(path)
+                    linked = _input_blobs(config, root, (f":(literal){path.relative_to(root)}",))
+                    if linked is None:
+                        return None
+                    contents.append(linked)
+                    pending.extend(reversed(linked.splitlines()))
+            elif mode in {"100644", "100755"} and stat.S_ISREG(file_type):
+                with path.open("rb") as stream:
+                    contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
+            else:
                 return None
-            with path.open("rb") as stream:
-                contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
     except (OSError, ValueError, SyntaxError, RuntimeError, SandboxUnavailable, _proc.ProcTimeout):
         return None
     prefix = hashlib.sha256(json.dumps([blobs, contents]).encode()).hexdigest() + ":"
@@ -416,7 +418,7 @@ def _preflight_alternates(config: Config, worktree: Path, prefix: list[str], com
 
 def check_preflight(config: Config, worktree: Path) -> tuple[CheckResult | None, tuple[str, ...]]:
     # Recognize a deliberately small argv grammar, never interpret shell syntax.
-    groups = None
+    preparations: dict[str, None] = {}
     for command in config.checks:
         if not re.fullmatch(r"[A-Za-z0-9_./=-]+(?: +[A-Za-z0-9_./=-]+)*", command):
             continue
@@ -437,12 +439,11 @@ def check_preflight(config: Config, worktree: Path) -> tuple[CheckResult | None,
                 "otherwise restore the required file.")
             return CheckResult(command, 1, 0.0, tail), ()
         match = re.fullmatch(r"uv run((?: --group [A-Za-z0-9_-]+)*) [A-Za-z0-9_./][A-Za-z0-9_./-]*(?: [A-Za-z0-9_./=-]+)*", command)
-        if match:
-            groups = [*(groups or []), *match[1].split()[1::2]]
-    flags = "".join(f" --group {group}" for group in dict.fromkeys(groups or []))
-    return None, ((f"uv sync --offline --locked{flags}",)
-                  if groups is not None and not config.network and (worktree / "pyproject.toml").is_file()
-                  else ())
+        if match and not config.network and (worktree / "pyproject.toml").is_file():
+            groups = sorted(set(match[1].split()[1::2]))
+            flags = "".join(f" --group {group}" for group in groups)
+            preparations[f"uv sync --offline --locked{flags}"] = None
+    return None, tuple(preparations)
 
 
 def _validate_scratch(

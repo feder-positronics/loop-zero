@@ -382,7 +382,7 @@ def _check_report_problem(
             return ("check receipt records a failed stage. Fix the failure, then run `loopzero check`. "
                     "Retry unchanged only if the failure was transient.")
         missing, preparations = sandbox.check_preflight(config, wt)
-        expected = ((missing.command,),) if missing else (config.checks[:len(commands)], preparations)
+        expected = ((missing.command,),) if missing else (config.checks[:len(commands)], *((cmd,) for cmd in preparations))
     if commands not in expected:
         return "check receipt's plan differs from the trusted workflow. Run `loopzero check` with the current workflow."
     if report.settings_sha256 is None or all(
