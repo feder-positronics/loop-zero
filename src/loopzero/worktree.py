@@ -381,13 +381,10 @@ def _lock_verified_ref(wt: Path, ref: str, expected_head: str) -> Iterator[None]
 
 def _require_no_nested_worktree(wt: Path, git_dir: Path) -> bool:
     root = wt.resolve()
-    records = git(git_dir, f"--git-dir={git_dir}", "worktree", "list", "--porcelain", "-z",
-                   paths=True)
-    for field in records.split("\0"):
-        if field.startswith("worktree "):
-            path = Path(field.removeprefix("worktree "))
-            if path != root and path.is_relative_to(root):
-                raise WorktreeError(f"nested worktree {path}, refusing to remove: {wt}")
+    records = git(git_dir, f"--git-dir={git_dir}", "worktree", "list", "--porcelain", "-z", paths=True)
+    paths = (Path(field.removeprefix("worktree ")) for field in records.split("\0") if field.startswith("worktree "))
+    if nested := next((path for path in paths if path != root and path.is_relative_to(root)), None):
+        raise WorktreeError(f"nested worktree {nested}, refusing to remove: {wt}")
 
     def fail_scan(exc: OSError) -> None:
         raise WorktreeError(f"could not inspect nested worktrees in {wt}: {exc}") from exc
@@ -408,7 +405,7 @@ def _require_no_nested_worktree(wt: Path, git_dir: Path) -> bool:
     return bool(gitfiles)
 
 
-def cleanup(wt: Path, expected_head: str, *, keep_branch: bool = False) -> None:
+def cleanup(wt: Path, expected_head: str, *, keep_branch: bool = False, repo: str = "") -> None:
     """Remove a clean verified worktree and its branch, preserving nested worktrees."""
     wt = Path(wt).absolute()
     if not wt.exists():
@@ -424,12 +421,15 @@ def cleanup(wt: Path, expected_head: str, *, keep_branch: bool = False) -> None:
         if is_dirty(wt):
             raise WorktreeError(f"worktree is dirty, refusing to remove: {wt}")
         force = ("--force",) if _require_no_nested_worktree(wt, gd) else ()
-        generated = () if keep_branch else (
-            ":(exclude,top).venv/", ":(exclude,top).pytest_cache/", ":(exclude,top).mypy_cache/",
-            ":(exclude,top).ruff_cache/", ":(exclude,glob,top)**/__pycache__/**",
-        )
+        caches = (".venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__", "node_modules")
+        # Single-character globs keep Git from treating the file paths as directory prefixes.
+        intelflo = ("nextjs-frontend/public/pdfjs/**", "nextjs-frontend/public/pdf.worker.min.mj[s]",
+                    ".local/check-timings/**", ".local/check-tools.loc[k]")
+        generated = intelflo if repo.casefold() == "feder-positronics/intelflo" else ()
+        paths = (*(f"**/{name}/**" for name in caches), *generated)
+        excludes = () if keep_branch else (f":(exclude,glob,top){path}" for path in paths)
         if ignored := git(wt, "ls-files", "--others", "--ignored", "--exclude-standard",
-                          "--", ".", ":(exclude,top).loopzero/", *generated):
+                          "--", ".", ":(exclude,top).loopzero/", *excludes):
             raise WorktreeError(f"worktree contains ignored paths, refusing to remove: {ignored}")
         git(gd, f"--git-dir={gd}", "worktree", "remove", *force, str(wt))  # never the primary checkout
     if keep_branch:
