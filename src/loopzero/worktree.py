@@ -15,10 +15,11 @@ from pathlib import Path
 from select import select
 from uuid import uuid4
 
-from loopzero._proc import build_env, defer_sigterm, run, run_git_paths
+from loopzero._proc import PROXY_ENV, build_env, defer_sigterm, run, run_git_paths
 from loopzero.types import LoopZeroError
 
-GIT_ENV = ("PATH", "HOME", "XDG_CONFIG_HOME", "LANG", "LC_ALL", "TERM", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK")
+GIT_LOCAL_ENV = ("PATH", "HOME", "XDG_CONFIG_HOME", "LANG", "LC_ALL", "TERM", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK")
+GIT_ENV = (*GIT_LOCAL_ENV, *PROXY_ENV)
 _ABSOLUTE_COMMON_DIR = ("rev-parse", "--path-format=absolute", "--git-common-dir")
 EXCLUDES = (b".worktrees/", b".loopzero/")
 _BASE_SECTION = re.compile(r"^## Base\n[^\n]+ @ ([0-9a-fA-F]{7,40})[ \t]*$", re.MULTILINE)
@@ -358,7 +359,7 @@ def diff_since(wt: Path, sha: str) -> bytes:
 def _lock_verified_ref(wt: Path, ref: str, expected_head: str) -> Iterator[None]:
     argv = ("git", "update-ref", "--stdin")
     with subprocess.Popen(
-        argv, cwd=wt, env=build_env(GIT_ENV), stdin=subprocess.PIPE,
+        argv, cwd=wt, env=build_env(GIT_LOCAL_ENV), stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="surrogateescape",
     ) as transaction:
         assert transaction.stdin is not None and transaction.stdout is not None

@@ -15,7 +15,7 @@ from shutil import copytree
 
 import pytest
 
-from loopzero import sandbox, worktree
+from loopzero import github, sandbox, worktree
 from tests.conftest import commit_file, git, git_environment, init_git_repo
 from tests.test_sandbox import bwrap_log, make_config  # noqa: F401 - pytest fixture
 from tests.test_setup import SETUP, setup_commands
@@ -62,32 +62,47 @@ def test_branch_reads_valid_names_and_rejects_detached_head(repo: Path, slug: st
         worktree.branch(repo)
 
 
-@pytest.mark.parametrize("branch", [None, "feature/ci+release", "symbolic", "legacy"])
-def test_start_creates_branch_worktree_and_task_file(repo: Path, branch: str | None, monkeypatch) -> None:
-    side = branch or "side"
+@pytest.mark.parametrize("case", [
+    "ordinary", "single-branch", "symbolic", "legacy", "missing-branch", "wrong-ref", "legacy-wrong-ref",
+])
+def test_start_fetches_the_configured_base_and_records_it(repo, case, monkeypatch):
+    side = "feature/ci+release" if case == "single-branch" else "side"
     git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{side}")
     upstream = commit_on_origin(repo, "feature.txt")
-    if branch == "symbolic":
+    if case == "symbolic":
         git(repo, "symbolic-ref", "refs/remotes/origin/main", "refs/heads/main")
-    elif branch not in {None, "legacy"}:
+    elif case == "single-branch":
         checkout = repo.parent / "single-branch"
         origin = (repo.parent / "origin.git").as_uri()
-        git(repo, "clone", "-q", "--single-branch", "--branch", branch, origin, str(checkout))
+        git(repo, "clone", "-q", "--single-branch", "--branch", side, origin, str(checkout))
         assert not git(checkout, "for-each-ref", "refs/heads/main", "refs/remotes/origin/main").strip()
         repo = checkout
     (repo.parent / "xdg/git").mkdir(parents=True)
     git(repo, "config", "--file", str(repo.parent / "xdg/git/config"), f"url.{repo.parent / 'origin.git'}.insteadOf", "lz-origin")
     git(repo, "remote", "set-url", "origin", "lz-origin")
     invoke, local_head = worktree.run, worktree.head(repo)
+
     def interleave(argv, **kwargs):
-        if branch == "legacy" and argv[:3] == ("git", "fetch", "--porcelain"):
+        fetching = argv[:3] == ("git", "fetch", "--porcelain")
+        if fetching and case.startswith("legacy"):
             return invoke(("git", "fetch", "--loopzero-unsupported"), **kwargs)
         result = invoke(argv, **kwargs)
+        if case.endswith("wrong-ref") and (fetching or argv[1] == "ls-remote"):
+            prefix = "/origin/" if fetching else "/heads/"
+            return replace(result, stdout=result.stdout.replace(prefix + "main", prefix + "unrelated"))
         if argv[1] == "fetch" and result.exit_code == 0:
             git(kwargs["cwd"], "fetch", "-q", str(repo.parent / "origin.git"), f"refs/heads/{side}")
         return result
 
     monkeypatch.setattr(worktree, "run", interleave)
+    if case in {"missing-branch", "wrong-ref", "legacy-wrong-ref"}:
+        base = "does-not-exist" if case == "missing-branch" else "main"
+        diagnostic = "failed:" if base != "main" else r"origin did not report|refs/remotes/origin/unrelated"
+        with pytest.raises(worktree.GitError, match=diagnostic) as info:
+            worktree.start(repo, "my-task", base)
+        assert info.value.command[0] == "git" and info.value.command[1] in {"fetch", "ls-remote"}
+        assert info.value.tail and not worktree.worktree_dir(repo, "my-task").exists()
+        return
     wt = worktree.start(repo, "my-task", "main")
     assert wt == repo / ".worktrees" / "my-task"
     assert (wt / "feature.txt").exists(), "fetched origin/main before branching"
@@ -105,25 +120,6 @@ def test_start_creates_branch_worktree_and_task_file(repo: Path, branch: str | N
         "- **Goal", "- **Problem", "- **Context",
     ]
     assert text.split("## Base\n", 1)[1].split("\n## ", 1)[0].strip() == f"main @ {upstream}"
-
-
-@pytest.mark.parametrize("legacy", [False, True])
-def test_start_rejects_origin_response_for_another_ref(repo, monkeypatch, legacy):
-    commit_on_origin(repo, "feature.txt")
-    run = worktree.run
-
-    def wrong_ref(argv, **kwargs):
-        fetching = argv[:3] == ("git", "fetch", "--porcelain")
-        if fetching and legacy:
-            return run(("git", "fetch", "--loopzero-unsupported"), **kwargs)
-        output = run(argv, **kwargs)
-        prefix = "/origin/" if fetching else "/heads/" if argv[:2] == ("git", "ls-remote") else None
-        return replace(output, stdout=output.stdout.replace(prefix + "main", prefix + "unrelated")) if prefix else output
-
-    monkeypatch.setattr(worktree, "run", wrong_ref)
-    with pytest.raises(worktree.GitError, match=r"origin did not report|refs/remotes/origin/unrelated"):
-        worktree.start(repo, "wrong-ref", "main")
-    assert not worktree.worktree_dir(repo, "wrong-ref").exists()
 
 
 @pytest.mark.parametrize("state", [
@@ -265,12 +261,21 @@ def test_start_rejects_invalid_slug_or_missing_origin(repo: Path, slug, remote_c
         assert not (repo / ".worktrees").exists()
 
 
-def test_start_reports_git_failure_with_command(repo: Path) -> None:
-    with pytest.raises(worktree.GitError) as info:
-        worktree.start(repo, "nobase", "does-not-exist")
-    assert info.value.command[0] == "git"
-    assert info.value.command[1] in {"fetch", "ls-remote"}
-    assert info.value.tail
+def test_proxy_values_reach_git_and_gh_and_are_redacted(repo, fake_tool, monkeypatch):
+    names = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
+    for name in names:
+        monkeypatch.setenv(name, f"http://fixture:synthetic-password@{name}.example")
+    variables = " ".join(f'"${name}"' for name in names)
+    script = f"printf '%s\\n' {variables} >&2\nexit 1\n"
+    fake_tool("git-remote-proxy", script)
+    fake_tool("gh", script)
+    git(repo, "remote", "set-url", "origin", "proxy::repo")
+    git_error = refused_start(repo, "via-proxy", "failed:")
+    with pytest.raises(github.GhError) as gh_error:
+        github._gh("api", "user", token="")
+    for diagnostic in (git_error, gh_error.value.tail):
+        assert diagnostic.count("[REDACTED]") == len(names)
+        assert "synthetic-password" not in diagnostic
 
 
 def _commit_files(repo: Path, files: dict[str, bytes | None]) -> str:

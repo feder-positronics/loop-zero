@@ -22,6 +22,7 @@ from urllib.parse import quote
 from .types import LoopZeroError
 
 TAIL_LINES = 40
+PROXY_ENV = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")
 
 
 class ToolMissing(LoopZeroError):
@@ -217,9 +218,12 @@ def run(
     started = time.monotonic()
     raw_encoding = encoding or "utf-8"
     stdin = input.encode(raw_encoding) if preserve_newlines and input is not None else input
+    env = build_env(env_allowlist, extra_env)
+    proxy_forms = secret_forms(env.get(name, "") for name in PROXY_ENV)
+    tail_secrets = [*(tail_secrets or ()), *proxy_forms] if proxy_forms else tail_secrets
     try:
         with subprocess.Popen(
-            argv, cwd=str(cwd), env=build_env(env_allowlist, extra_env),
+            argv, cwd=str(cwd), env=env,
             stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT if merge_output else subprocess.PIPE,
             encoding=None if preserve_newlines else encoding, errors=None if preserve_newlines else "replace",
@@ -248,13 +252,11 @@ def run(
             raise FileNotFoundError(f"working directory {cwd} does not exist") from exc
         raise ToolMissing(f"{argv[0]}: executable not found on PATH") from exc
     except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode(errors="replace") if isinstance(exc.stderr, bytes) else exc.stderr
-        elapsed = time.monotonic() - started
+        out, err = (redact(text.decode(errors="replace") if isinstance(text, bytes) else text or "", proxy_forms)
+                    for text in (exc.stdout, exc.stderr))
         message = f"{' '.join(argv)}: timed out after {timeout:g}s\n{tail(out)}"
-        raise ProcTimeout(message, out, stderr=err or "", duration_s=elapsed) from exc
-    if isinstance(stdout, bytes):
-        stdout = stdout.decode(raw_encoding, errors="surrogateescape")
-    if isinstance(stderr, bytes):
-        stderr = stderr.decode(raw_encoding, errors="replace")
-    return Completed(proc.returncode, stdout or "", stderr or "", time.monotonic() - started)
+        raise ProcTimeout(message, out, stderr=err, duration_s=time.monotonic() - started) from exc
+    stdout = stdout.decode(raw_encoding, errors="surrogateescape") if isinstance(stdout, bytes) else stdout or ""
+    stderr = stderr.decode(raw_encoding, errors="replace") if isinstance(stderr, bytes) else stderr or ""
+    return Completed(proc.returncode, redact(stdout, proxy_forms) if proc.returncode else stdout,
+                     redact(stderr, proxy_forms), time.monotonic() - started)
