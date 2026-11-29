@@ -1473,13 +1473,11 @@ def test_pr_updates_existing_open_pr(wt, gh, capsys, corrupt_report, git_calls):
     ("kill -TERM $$", "exit -15"),
     ("echo 'fatal: unable to read commit' >&2; exit 128", "unable to read commit"),
 ], ids=["missing-remote-head", "interrupted-probe", "failed-probe"])
-def test_pr_aborts_when_ancestry_cannot_be_verified(wt, repo, gh, fake_tool, tmp_path, capsys, head, probe, diagnostic):
-    git(wt, "push", "-q", "-u", "origin", "lz/t1")
+def test_pr_aborts_when_ancestry_cannot_be_verified(wt, repo, gh, fake_tool, tmp_path, capsys, rewritten_branch, probe, diagnostic):
     if probe is None:
         gh.respond_pr_list([pr_json(headRefOid="a" * 40)])
     else:
-        arm_pr_body_patch(gh, head)
-        git(wt, "commit", "--allow-empty", "-m", "Advance local head")
+        arm_pr_body_patch(gh, rewritten_branch)
     pushes = trace_pushes(fake_tool, tmp_path, ancestry_probe=probe)
 
     _, err = expect_cli(capsys, 1, "pr", stdout="")
@@ -1488,7 +1486,7 @@ def test_pr_aborts_when_ancestry_cannot_be_verified(wt, repo, gh, fake_tool, tmp
         assert "git merge-base --is-ancestor" in err
     assert not pushes.exists()
     assert not any(map(wrote, gh.calls))
-    assert git(repo.parent / "origin.git", "rev-parse", "refs/heads/lz/t1").strip() == head
+    assert git(repo.parent / "origin.git", "rev-parse", "refs/heads/lz/t1").strip() == rewritten_branch
 
 
 @pytest.fixture
@@ -1502,7 +1500,8 @@ def rewritten_branch(wt):
 
 @pytest.mark.parametrize("case", ["rewrite", "hook-fails", "wrong-destination", "lease-moved", "shared-object",
                                   "explicit github.com 22", "explicit ssh.github.com 443", "explicit example.com 22",
-                                  "explicit ssh.github.com 22", "git github.com 22", "alice github.com 22"])
+                                  "explicit ssh.github.com 22", "git github.com 22", "alice github.com 22",
+                                  "uri git github.com 22", "uri git example.com 22", "uri alice github.com 22"])
 def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, capsys, case, rewritten_branch):
     old, head = rewritten_branch, head_of(wt)
     origin, other = repo.parent / "origin.git", tmp_path / "other.git"
@@ -1519,26 +1518,27 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
         shutil.copytree(origin, other)
         git(wt, "remote", "set-url", "--push", "origin", str(other))
     if " " in case:
-        user, host, port = case.split()
+        user, host, port = case.removeprefix("uri ").split()
         fake_tool("ssh", f'test "$1" = -G || exec git-receive-pack "{origin}"\n'
                          f'if test "$2" = -l; then user=$3; else user={user}; fi\n'
                          f'printf "user %s\\nhostname {host}\\nport {port}\\n" "$user"\n')
-        git(wt, "remote", "set-url", "--push", "origin", f"{'git@' if user == 'explicit' else ''}github-work:{REPO}.git")
+        prefix = "ssh://github-work/" if case.startswith("uri ") else "github-work:"
+        git(wt, "remote", "set-url", "--push", "origin", f"{'git@' if user == 'explicit' else ''}{prefix}{REPO}.git")
     if case == "hook-fails":
         hook = fake_tool("pre-push", "echo 'lint failed in widget.py' >&2\nexit 1\n")
         git(wt, "config", "core.hooksPath", str(hook.parent))
     arm_pr_body_patch(gh, moved if case == "shared-object" else old)
-    if moved is None:
-        pushes = trace_pushes(fake_tool, tmp_path)
-        gh.respond_pr_view(pr_json(headRefOid=head))
+    pushes = trace_pushes(fake_tool, tmp_path)
+    gh.respond_pr_view(pr_json(headRefOid=head))
     code, out, err = run(capsys, "pr")
-    if moved or case in {"wrong-destination", "explicit example.com 22", "explicit ssh.github.com 22", "alice github.com 22"}:
+    refused = {"wrong-destination", "explicit example.com 22", "explicit ssh.github.com 22",
+               "alice github.com 22", "uri git example.com 22", "uri alice github.com 22"}
+    if moved or case in refused:
         diagnostic = {"shared-object": "absent from this task branch's history", "lease-moved": "remote moved"}.get(case, "origin push URL does not target")
         assert (code, out) == (1, "") and diagnostic in err
         remotes = (origin, other) if case == "wrong-destination" else (origin,)
         assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == (moved or old) for remote in remotes)
-        if moved is None:
-            assert not pushes.exists()
+        assert pushes.exists() == (case == "lease-moved")
         return
     if case == "hook-fails":
         assert (code, out) == (1, "") and "lint failed in widget.py" in err
