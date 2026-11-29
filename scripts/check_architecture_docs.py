@@ -43,20 +43,24 @@ def interface(text, names):
 
 def outside_code_blocks(text):
     fence = ""
-    blank, indented_code, comment, list_indent = True, False, False, 0
+    blank, indented_code, comment = True, False, False
+    list_indents = [0]
     for line in text.splitlines():
         expanded = line.expandtabs(4)
         indent = len(expanded) - len(expanded.lstrip(" "))
-        # A nonblank outdent ends the list container and any fence it contains.
-        if not comment and indent < list_indent and line.strip():
-            fence = ""
-            list_indent = 0
+        if not comment and line.strip():
+            while indent < list_indents[-1]:
+                if len(list_indents) == 2:
+                    fence = ""
+                list_indents.pop()
         if not fence and (comment or re.match(r"^ {0,3}<!--", line)):
             comment = "-->" not in line
             blank = indented_code = False
             yield line
             continue
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", expanded[list_indent:])
+        # Fences keep the existing outermost list container.
+        fence_indent = list_indents[1] if len(list_indents) > 1 else 0
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", expanded[fence_indent:])
         if marker:
             run, rest = marker.groups()
             if not fence and (run[0] == "~" or "`" not in rest):
@@ -66,14 +70,16 @@ def outside_code_blocks(text):
                 continue
             if fence and run.startswith(fence) and not rest.strip():
                 fence = ""
+                yield ""
                 continue
         if fence or not line.strip():
             blank = not fence
             yield ""
             continue
-        if not list_indent:
-            item = re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)", expanded)
-            list_indent = item.end() if item else 0
+        list_indent = list_indents[-1]
+        item = re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)", expanded[list_indent:])
+        if item:
+            list_indents.append(list_indent + item.end())
         indented_code = indent >= list_indent + 4 and (blank or indented_code)
         blank = False
         yield "" if indented_code else line

@@ -82,7 +82,7 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "    [Guide](missing.md)\n\nExample\n\n    [Guide](missing.md)\n\n\t[Guide](missing.md)",
                                      "Text\n    [ref](absent.md)", "100. Item\n\n     [ref](absent.md)",
                                      "1. Example\n\n       [ref](missing.md)",
-                                     "1. Example\n\n   [ref](absent.md)",
+                                     "- Outer\n  - Inner\n\n      [ref](absent.md)",
                                      "1.  Example:\n\n    ```md\n    # Example\n\n    [Guide](guide.md)\n    ```",
                                      "1.  Example:\n\n    ```md\n\n[ref](absent.md)",
                                      "## _Quick_ install\n## __Quick__ start\n## *Quick* tour\n## **Quick** setup\n"
