@@ -1017,9 +1017,8 @@ def _parse_thread(node: dict, current_head: str | None,
     if not login or login.casefold() not in {p.casefold() for p in publishers}:
         return None
     first_line, _, rest = (comments[0].get("body") or "").partition("\n")
-    if not (match := MARKER_RE.fullmatch(first_line)) or (severity := match["severity"]) not in BLOCKING:
-        return None
-    if current_head is not None and match["head"] != current_head and node.get("isOutdated"):
+    if (not (match := MARKER_RE.fullmatch(first_line)) or (severity := match["severity"]) not in BLOCKING
+            or (current_head is not None and match["head"] != current_head and node.get("isOutdated"))):
         return None
     rest = rest.strip()
     lines = rest.splitlines()

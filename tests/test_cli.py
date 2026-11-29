@@ -5454,7 +5454,8 @@ def mergify_opener(monkeypatch):
     return install
 
 
-def test_mergify_resume_bounds_first_membership_read(monkeypatch, capsys, mergify_opener):
+def test_mergify_resume_bounds_first_membership_read(wt, gh, monkeypatch, capsys, mergify_opener):
+    arm_mergify_pr(wt, gh)
     clock, budgets = poll_clock(monkeypatch), []
     def open_request(request, *, timeout):
         budgets.append(timeout)
@@ -5463,9 +5464,10 @@ def test_mergify_resume_bounds_first_membership_read(monkeypatch, capsys, mergif
     mergify_opener(open_request)
     monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
     monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
-    pr = SimpleNamespace(number=7, base_ref="main")
-    assert cli._follow_blocked_mergify(SimpleNamespace(repo=REPO, base_branch="main"), pr, None, "main", 1, bounded=True) is None
-    assert budgets == [1] and "timed out" in capsys.readouterr().out
+    pr = SimpleNamespace(number=7, base_ref="main", state="OPEN")
+    monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
+    out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
+    assert budgets == [1] and "timed out waiting for Mergify to land PR #7" in out
 
 
 def test_mergify_queue_retries_stop_at_merge_deadline(wt, gh, capsys, monkeypatch, mergify_opener):

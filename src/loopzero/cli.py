@@ -1889,9 +1889,6 @@ def _follow_blocked_mergify(
     if deadline is not None and pr.base_ref == config.base_branch:
         try:
             state = mergify.membership(config.repo, pr.number, queue, deadline if bounded else None)
-        except github.ReadDeadline:
-            print(f"timed out waiting for Mergify to land PR #{pr.number}")
-            return None
         except mergify.MergifyError as exc:
             hint += f"; Mergify membership unverified: {exc}"
         else:
@@ -2115,11 +2112,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     _print_display(f"pr:       #{pr.number} {pr.url} ({'draft' if pr.is_draft else 'ready'}, {pr.state})")
     reviews = [] if problem else _pr_reviews(config.repo, pr.number, dates=(dates := []))
     markers = [] if problem else _pr_markers(reviews, head, config.review_publishers, repo=config.repo, number=pr.number)
-    if markers:
-        latest = markers[-1]
-        _print_display(f"review:   {latest.kind} on {latest.head[:12]} ({latest.state.lower() or 'posted'})")
-    else:
-        _print_display(f"review:   {'not evaluated' if problem else 'none on this PR'}")
+    summary = "not evaluated" if problem else "none on this PR"
+    if latest := next(reversed(markers), None):
+        summary = f"{latest.kind} on {latest.head[:12]} ({latest.state.lower() or 'posted'})"
+    _print_display(f"review:   {summary}")
     readiness = (github.Readiness(False, ()) if problem else
                  _readiness(wt, config, pr, head, reviews, diagnostics=True, dates=tuple(dates)))
     _print_display(f"ready:    {'yes' if readiness.ready else 'no'}")
