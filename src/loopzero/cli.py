@@ -511,7 +511,7 @@ _LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])"
 _BLOCK_START = rf"#{{1,6}}(?:[ \t]|$)|[<>]|{_LIST_MARKER}(?:[ \t]|$)|(?:(?:-[ \t]*){{3,}}|(?:\*[ \t]*){{3,}}|(?:_[ \t]*){{3,}})$"
 _PARAGRAPH_LINE = rf"^ {{0,3}}(?!(?:{_BLOCK_START})|{_UNDERLINE})\S[^\n]*\n"
 _PR_HEADINGS = re.compile(
-    rf"(?m)^ {{0,3}}(?:##[ \t]+(?P<atx>[^\n]*)|(?P<boundary>#{{1,2}}(?:[ \t][^\n]*)?))(?:\n|\Z)"
+    rf"(?m)^ {{0,3}}(?P<hashes>#{{1,6}})(?:[ \t]+(?P<atx>[^\n]*))?(?:\n|\Z)"
     rf"|(?P<paragraph>(?:{_PARAGRAPH_LINE})+)(?P<underline>{_UNDERLINE})?")
 
 
@@ -532,29 +532,33 @@ def _visible_pr_markdown(body: str) -> str:
     return "".join(visible)
 
 
-def _pr_sections(prose: str, *, evidence: bool = False) -> Iterator[tuple[str | None, int, int, int]]:
-    section = None, 0, 0
+def _pr_sections(prose: str, *, evidence: str | None = None) -> Iterator[tuple[str | None, int, int, int, int]]:
+    section = None, 0, 0, 0
     for match in _PR_HEADINGS.finditer(prose):
-        boundary = match["boundary"] if evidence or section[0] is not None else None
-        if match["atx"] is None and match["underline"] is None and boundary is None:
+        level = len(match["hashes"] or "")
+        atx = re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or "").rstrip(" \t"))
+        named = match["underline"] or (level == 2 and match["atx"] is not None) or evidence == atx == "Validation"
+        if not named and not (0 < level <= max(2, section[1]) and (evidence or section[0] is not None)):
             continue
         yield *section, match.start()
         name = (" ".join(match["paragraph"].split()) if match["underline"]
-                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or boundary or "").rstrip(" \t")))
-        section = name, match.start(), match.end()
+                else atx if named else match[0].strip(" \t\n"))
+        section = name, level if named else 0, match.start(), match.end()
     yield *section, len(prose)
 
 
 def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
-    return next(((start, end) for title, _, start, end in _pr_sections(prose, evidence=True) if title == name), None)
+    candidates = ((name == "Validation" and _CHECKS_START not in prose[start:end], level not in (0, 2), (start, end))
+                  for title, level, _, start, end in _pr_sections(prose, evidence=name) if title == name)
+    return min(candidates, default=(False, False, None))[2]
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = "") -> str:
     """Refresh only generated checks; the live body owns existing PR prose."""
     body = existing.replace("\r\n", "\n")
     if task:
-        present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body))}
-        missing = [task[heading:end].rstrip() for name, heading, _, end in _pr_sections(_visible_pr_markdown(task))
+        present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body), evidence="Validation")}
+        missing = [task[heading:end].rstrip() for name, _, heading, _, end in _pr_sections(_visible_pr_markdown(task))
                    if name in _EVIDENCE_NAMES - present]
         body = "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
     block = f"{_CHECKS_START}\n{_validation_section(wt, head, config)}\n{_CHECKS_END}"
@@ -622,7 +626,7 @@ def _sync_task_narrative(task: str, existing: str) -> str:
     """Merge each narrative part against its last shared text."""
     def parts(body: str) -> dict[tuple[str | None, int], tuple[str, str]]:
         result, counts = {}, {}
-        for name, heading, text, end in _pr_sections(_visible_pr_markdown(body)):
+        for name, _, heading, text, end in _pr_sections(_visible_pr_markdown(body)):
             index = counts.get(name, 0)
             result[name, index] = body[heading:end].rstrip(), body[text:end].strip()
             counts[name] = index + 1
@@ -1889,9 +1893,6 @@ def _follow_blocked_mergify(
     if deadline is not None and pr.base_ref == config.base_branch:
         try:
             state = mergify.membership(config.repo, pr.number, queue, deadline if bounded else None)
-        except github.ReadDeadline:
-            print(f"timed out waiting for Mergify to land PR #{pr.number}")
-            return None
         except mergify.MergifyError as exc:
             hint += f"; Mergify membership unverified: {exc}"
         else:
@@ -2115,11 +2116,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     _print_display(f"pr:       #{pr.number} {pr.url} ({'draft' if pr.is_draft else 'ready'}, {pr.state})")
     reviews = [] if problem else _pr_reviews(config.repo, pr.number, dates=(dates := []))
     markers = [] if problem else _pr_markers(reviews, head, config.review_publishers, repo=config.repo, number=pr.number)
-    if markers:
-        latest = markers[-1]
-        _print_display(f"review:   {latest.kind} on {latest.head[:12]} ({latest.state.lower() or 'posted'})")
-    else:
-        _print_display(f"review:   {'not evaluated' if problem else 'none on this PR'}")
+    summary = "not evaluated" if problem else "none on this PR"
+    if latest := next(reversed(markers), None):
+        summary = f"{latest.kind} on {latest.head[:12]} ({latest.state.lower() or 'posted'})"
+    _print_display(f"review:   {summary}")
     readiness = (github.Readiness(False, ()) if problem else
                  _readiness(wt, config, pr, head, reviews, diagnostics=True, dates=tuple(dates)))
     _print_display(f"ready:    {'yes' if readiness.ready else 'no'}")

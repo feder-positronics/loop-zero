@@ -540,11 +540,11 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
 
 
 FENCED_EXAMPLE = "~~~~markdown\n## Context and goal\n<!-- loopzero:checks:start -->\nExample\n<!-- loopzero:checks:end -->\n~~~~"
-HIDDEN_EXAMPLE = "<!--\n## Validation\nHidden example.\n-->\n\n"
+VALIDATION_EXAMPLES = "<!--\n## Validation\nHidden example.\n-->\n\n## Acceptance evidence\n\n### Validation\nBrowser notes.\n\n"
 MANUAL_VALIDATION = "# PR\n\n## Validation\nManual validation evidence.\n"
 LIVE_PR_BODY = (
     "# Owner-edited title\n\nRollback: restore the previous release.\n\n## Acceptance\n- Updated acceptance on GitHub.\n\n"
-    "##{gap}Validation\n<!-- loopzero:checks:start -->\nStale checks.\n<!-- loopzero:checks:end -->\n\n"
+    "##{gap}Validation\n<!-- loopzero:checks:start -->\n- `echo ok`: exit 1\n<!-- loopzero:checks:end -->\n\n"
     f"{FENCED_EXAMPLE}\n\n"
     "Browser: original failure reproduced; corrected image returns 200.\n\n"
     "##{gap}Review\n- primary, claude, aaaaaaaaaaaa, request_changes\n"
@@ -557,12 +557,14 @@ LIVE_PR_BODY = (
     *(pytest.param(command, LIVE_PR_BODY.format(gap=gap).replace("\n", newline), False, gap, id=f"{command}-{style}")
       for command in ("check", "pr") for style, newline, gap in (("lf", "\n", " "), ("crlf", "\r\n", " "), ("spaces", "\n", "  "), ("tab", "\n", "\t"))),
     ("check", "# PR\n\n## Evidence\nRetained browser proof.\n", True, " "),
-    pytest.param("check", HIDDEN_EXAMPLE + LIVE_PR_BODY.format(gap=" "), False, " ", id="html-comment"),
+    pytest.param("check", VALIDATION_EXAMPLES + LIVE_PR_BODY.format(gap=" "), False, " ", id="earlier-validation-headings"),
     pytest.param("check", "Use `<!--` to start a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="inline-code"),
     pytest.param("check", "Note: <!-- opens a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="midline-opener"),
     ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
     *((command, "# PR\n\n## Validation" + suffix, True, " ") for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
     *((command, MANUAL_VALIDATION, True, " ") for command in ("pr", "refresh")),
+    *(pytest.param("check", VALIDATION_EXAMPLES + LIVE_PR_BODY.format(gap=" ").replace("## Validation", "#" * level + " Validation"),
+                   False, " ", id=f"validation-h{level}") for level in (1, 3, 4, 5, 6)),
 ])
 def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advance, gap):
     git(wt, "push", "-q", "-u", "origin", "lz/t1")
@@ -579,8 +581,10 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     else:
         expect_cli(capsys, 0, command)
     body = json.loads(gh.calls[-1]["--input"])["body"]
-    assert HIDDEN_EXAMPLE not in live or HIDDEN_EXAMPLE in body
-    assert body.replace(HIDDEN_EXAMPLE, "").count(f"##{gap}Validation") == 1 and "Stale checks." not in body
+    assert VALIDATION_EXAMPLES not in live or VALIDATION_EXAMPLES in body
+    heading = re.search(rf"^#+{gap}Validation", live.replace(VALIDATION_EXAMPLES, ""), re.MULTILINE)
+    assert re.findall(rf"^#+{gap}Validation", body.replace(VALIDATION_EXAMPLES, ""), re.MULTILINE) == [heading[0] if heading else "## Validation"]
+    assert "- `echo ok`: exit 1" not in body
     if advance:
         if legacy:
             assert_contains(body, "unverified", "run `loopzero check`", "Manual validation evidence.")
@@ -607,7 +611,8 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     assert_contains(body, "Browser: original failure reproduced; corrected image returns 200.",
                     "- primary, claude, aaaaaaaaaaaa, request_changes", "- delta, claude, bbbbbbbbbbbb, approve",
                     f"##{gap}Evidence\nProduction probe returned 100 records.", FENCED_EXAMPLE, LIVE_PR_BODY.split("## Acceptance")[0])
-    assert f"##{gap}Validation\n<!-- loopzero:checks:start -->\n" in body
+    assert f"{heading[0]}\n<!-- loopzero:checks:start -->\n" in body
+    assert command != "check" or "- `echo ok`: exit 0" in body
     gh.respond_pr_list([pr_json(headRefOid=original_head, body=body)])
     before = len(gh.calls)
     expect_cli(capsys, 0, command)
@@ -3120,15 +3125,17 @@ def test_hold_label_refresh_matches_local_readiness(wt, gh, head, tmp_path, monk
     trusted.mkdir()
     (trusted / "workflow.toml").write_text(WORKFLOW_BASE + f'review_publishers = ["{LOGIN}"]\n')
     for action, labels, expected in (
-        ("labeled", [{"name": "hold"}], 1), ("unlabeled", [], 0),
+        ("labeled", [{"name": "hold"}], 1), ("labeled", [{"name": "Hold"}], 1),
+        ("labeled", [{"name": "HOLD"}], 1), ("unlabeled", [], 0),
+        ("labeled", [{"name": "On Hold"}], 0),
     ):
         arm_approved_pr(gh, head, wt, isDraft=False, labels=labels)
         out, _ = expect_cli(capsys, expected, "ready")
-        assert ("merge-authority hold" in out) == bool(labels)
+        assert ("merge-authority hold" in out) == bool(expected)
         payload = hosted_verdict(gh, head, trusted, monkeypatch, {"action": action, "pull_request": {"number": 7}})
         capsys.readouterr()
         assert gh.calls[-1]["argv"][1] == f"repos/{REPO}/statuses/{head}"
-        assert payload["state"] == ("failure" if labels else "success")
+        assert payload["state"] == ("failure" if expected else "success")
 
 
 @pytest.mark.parametrize("wait,elapsed,conclusion,expected", [
@@ -5454,7 +5461,8 @@ def mergify_opener(monkeypatch):
     return install
 
 
-def test_mergify_resume_bounds_first_membership_read(monkeypatch, capsys, mergify_opener):
+def test_mergify_resume_bounds_first_membership_read(wt, gh, monkeypatch, capsys, mergify_opener):
+    arm_mergify_pr(wt, gh)
     clock, budgets = poll_clock(monkeypatch), []
     def open_request(request, *, timeout):
         budgets.append(timeout)
@@ -5463,9 +5471,10 @@ def test_mergify_resume_bounds_first_membership_read(monkeypatch, capsys, mergif
     mergify_opener(open_request)
     monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
     monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
-    pr = SimpleNamespace(number=7, base_ref="main")
-    assert cli._follow_blocked_mergify(SimpleNamespace(repo=REPO, base_branch="main"), pr, None, "main", 1, bounded=True) is None
-    assert budgets == [1] and "timed out" in capsys.readouterr().out
+    pr = SimpleNamespace(number=7, base_ref="main", state="OPEN")
+    monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
+    out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
+    assert budgets == [1] and "timed out waiting for Mergify to land PR #7" in out
 
 
 def test_mergify_queue_retries_stop_at_merge_deadline(wt, gh, capsys, monkeypatch, mergify_opener):

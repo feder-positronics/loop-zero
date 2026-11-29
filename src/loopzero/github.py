@@ -593,7 +593,8 @@ def _api(endpoint: str, payload: dict, method: str = "POST",
 
 
 def merge_hold(number: int, labels: tuple[str, ...]) -> str | None:
-    return f"PR #{number} has a merge-authority hold; ask the decisions owner to release it" if "hold" in labels else None
+    held = any(isinstance(label, str) and label.casefold() == "hold" for label in labels)
+    return f"PR #{number} has a merge-authority hold; ask the decisions owner to release it" if held else None
 
 
 def _pr_labels(data: dict) -> tuple[str, ...]:
@@ -1017,9 +1018,8 @@ def _parse_thread(node: dict, current_head: str | None,
     if not login or login.casefold() not in {p.casefold() for p in publishers}:
         return None
     first_line, _, rest = (comments[0].get("body") or "").partition("\n")
-    if not (match := MARKER_RE.fullmatch(first_line)) or (severity := match["severity"]) not in BLOCKING:
-        return None
-    if current_head is not None and match["head"] != current_head and node.get("isOutdated"):
+    if (not (match := MARKER_RE.fullmatch(first_line)) or (severity := match["severity"]) not in BLOCKING
+            or (current_head is not None and match["head"] != current_head and node.get("isOutdated"))):
         return None
     rest = rest.strip()
     lines = rest.splitlines()
