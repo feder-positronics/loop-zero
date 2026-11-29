@@ -105,7 +105,7 @@ def _git_push(wt: Path, args: list[str], *, force_lease: bool) -> None:
 
 
 def _toplevel() -> Path:
-    return Path(_git(Path.cwd(), "rev-parse", "--show-toplevel", paths=True))
+    return Path(_git(Path.cwd(), "rev-parse", "--show-toplevel", paths=True, timeout=github.read_timeout(GIT_TIMEOUT)))
 
 
 class PrimaryCheckout(CliError):
@@ -158,9 +158,14 @@ def _load_config(
     return config
 
 
-def _context(args: argparse.Namespace) -> tuple[Path, Config]:
-    wt = _toplevel()
-    return wt, _load_config(args, wt, refresh=args.command in {"ready", "merge"})
+def _context(args: argparse.Namespace, deadline: float | None = None) -> tuple[Path, Config]:
+    with github.bounded_reads(deadline, token=None) if deadline is not None else nullcontext():
+        try:
+            wt = _toplevel()
+            return wt, _load_config(args, wt, refresh=args.command in {"ready", "merge"})
+        except _proc.ProcTimeout:
+            github.read_timeout(0)
+            raise
 
 
 def _is_ancestor(wt: Path, sha: str, head: str) -> bool:
@@ -505,7 +510,7 @@ _UNDERLINE = r" {0,3}(?:=+|-+)[ \t]*(?:\n|\Z)"
 _BLOCK_START = r"#{1,6}(?:[ \t]|$)|[<>]|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"
 _PARAGRAPH_LINE = rf"^ {{0,3}}(?!(?:{_BLOCK_START})|{_UNDERLINE})\S[^\n]*\n"
 _PR_HEADINGS = re.compile(
-    rf"(?m)^ {{0,3}}(?:##[ \t]+(?P<atx>[^\n]*)|(?P<boundary>#{{1,2}})(?:[ \t][^\n]*)?)(?:\n|\Z)"
+    rf"(?m)^ {{0,3}}(?:##[ \t]+(?P<atx>[^\n]*)|(?P<boundary>#{{1,2}}(?:[ \t][^\n]*)?))(?:\n|\Z)"
     rf"|(?P<paragraph>(?:{_PARAGRAPH_LINE})+)(?P<underline>{_UNDERLINE})?")
 
 
@@ -520,11 +525,12 @@ def _visible_pr_markdown(body: str) -> str:
 def _pr_sections(prose: str, *, evidence: bool = False) -> Iterator[tuple[str | None, int, int, int]]:
     section = None, 0, 0
     for match in _PR_HEADINGS.finditer(prose):
-        if match["atx"] is None and match["underline"] is None and not (evidence and match["boundary"]):
+        boundary = match["boundary"] if evidence or section[0] is not None else None
+        if match["atx"] is None and match["underline"] is None and boundary is None:
             continue
         yield *section, match.start()
         name = (" ".join(match["paragraph"].split()) if match["underline"]
-                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or "").rstrip(" \t")))
+                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or boundary or "").rstrip(" \t")))
         section = name, match.start(), match.end()
     yield *section, len(prose)
 
@@ -1455,19 +1461,10 @@ def _mark_ready(
                     _sleep(github.RETRY_DELAY)
 
 
-def cmd_ready(args: argparse.Namespace) -> int:
-    wt, config = _context(args)
+def cmd_ready(args: argparse.Namespace) -> int:  # noqa: C901 - wait and draft activation paths share one readiness flow
     started = time.monotonic()
     deadline = started + args.wait if args.wait else None
-    with suppress(github.ReadDeadline):
-        return _ready(args, wt, config, started, deadline)
-    print(f"timed out while checking readiness. {_wait_resume(args)}")
-    return 3
-
-
-def _ready(  # noqa: C901 - wait and draft activation paths share one readiness flow
-    args: argparse.Namespace, wt: Path, config: Config, started: float, deadline: float | None,
-) -> int:
+    wt, config = _context(args, deadline)
     pr, readiness = _pr_readiness(wt, config, workflow_wait=args.wait is not None, mergify_deadline=deadline)
     assert readiness is not None
     wait = partial(_wait_with_deadline, wt, config, started=started, args=args,
@@ -1942,7 +1939,10 @@ def _merge_with_mergify(
 
 
 def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and per-strategy merge paths
-    wt, config = _context(args)
+    started = time.monotonic()
+    deadline = None if args.wait is None else started + args.wait
+    admit_by = deadline if args.wait else None
+    wt, config = _context(args, admit_by)
     branch = worktree.branch(wt)
     if args.cancel:
         if config.merge_strategy != "mergify":
@@ -1964,15 +1964,8 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
                            "`loopzero merge --cancel`, or remove it in the dashboard.") from exc
         print(f"requested removal of PR #{pr.number} from Mergify")
         return 0
-    started = time.monotonic()
-    deadline = None if args.wait is None else started + args.wait
-    admit_by = deadline if args.wait else None
-    try:
-        pr, readiness = _pr_readiness(wt, config, branch, allow_merged=True, workflow_wait=args.wait is not None,
-                                      mergify_deadline=admit_by)
-    except github.ReadDeadline:
-        print("timed out while checking merge readiness")
-        return 3
+    pr, readiness = _pr_readiness(wt, config, branch, allow_merged=True, workflow_wait=args.wait is not None,
+                                  mergify_deadline=admit_by)
     if readiness is not None and args.wait is not None and _pending_checks(readiness):
         waited = _wait_with_deadline(wt, config, pr, kicked=False, started=started,
                                      args=args, initial=readiness,
@@ -2152,6 +2145,10 @@ def _run(args: argparse.Namespace) -> int:
         if isinstance(exc, sandbox.SandboxUnavailable) and args.command in {"check", "review"}:
             print(f"sandbox unavailable: {exc}", file=sys.stderr)
             return 2
+        if isinstance(exc, github.ReadDeadline) and args.command in {"ready", "merge"}:
+            diagnostic = "merge readiness\n" if args.command == "merge" else "readiness. "
+            print(f"timed out while checking {diagnostic}{_wait_resume(args)}")
+            return 3
         if getattr(args, "wait", None) is not None and isinstance(
             exc, (github.GhUnavailable, _proc.ProcTimeout, mergify.MergifyUnavailable),
         ):
