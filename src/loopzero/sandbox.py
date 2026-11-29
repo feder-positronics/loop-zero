@@ -327,14 +327,17 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
     expanded = set()
     try:
         root = worktree.resolve()
-        # Whole-tree reuse follows HEAD. Only named pathspecs opt into ignored files.
-        named = tuple(path for path in paths if Path(path).parts and path not in {":", ":/", ":(top)"})
-        has_selection = any(not re.match(r":(?:/?[!^]|\((?:[^),]+,)*exclude[,)])", path) for path in named)
-        excluded = (f":(exclude,literal){path}" for path in (".loopzero", *config.scratch))
+        excluded = [path for path in paths if re.match(r":(?:/?[!^]|\((?:[^),]+,)*exclude[,)])", path)]
+        names = {os.path.relpath(root / re.sub(r"^:(?:/|\((?:top|literal)(?:,(?:top|literal))*\))", "", path), root)
+                 for path in paths if path not in excluded}
+        explicit_files = sorted(f":(literal){name}" for name in names
+                                if (root / name).exists(follow_symlinks=False)
+                                and not (root / name).is_dir(follow_symlinks=False))
+        excluded.extend(f":(exclude,literal){path}" for path in (".loopzero", *config.scratch))
         ignored = (_git(config, root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
-                        "--", *named, *excluded) if has_selection else "")
-        contents = [ignored] if ignored else []
-        pending = [(None, name) for name in ignored.split("\0")[:-1]]
+                        "--", *explicit_files, *excluded) if explicit_files else "")
+        pending = [(None, name) for name in ignored.split("\0")[:-1] if name in names]
+        contents = [[name for _, name in pending]] if pending else []
         pending.extend(line.split("\t", 1) for line in reversed(blobs.splitlines()))
         while pending:
             metadata, name = pending.pop()
@@ -468,11 +471,9 @@ def _validate_scratch(
         destination = worktree.joinpath(*parts)
         if parts[0] == ".git" or any(destination.is_relative_to(path) for path in (common_dir, git_dir)):
             raise SandboxUnavailable(f"scratch destination touches Git metadata: {entry!r}. Choose a scratch path outside Git metadata in `checks.scratch`.")
-        current = worktree
-        for part in parts:
-            current /= part
-            if current.is_symlink():
-                raise SandboxUnavailable(f"scratch destination has symlink component: {entry!r}. Choose a path with no symlink components in `checks.scratch`.")
+        components = (destination, *destination.parents[:len(parts) - 1])
+        if any(path.is_symlink() for path in reversed(components)):
+            raise SandboxUnavailable(f"scratch destination has symlink component: {entry!r}. Choose a path with no symlink components in `checks.scratch`.")
 
 
 def _cap_limit(requested: int, resource_limit: int) -> int:
@@ -591,9 +592,8 @@ def bwrap_argv(  # noqa: C901 - one bind rule per sandbox mount class
     if config.network:
         resolv_conf = Path("/etc/resolv.conf")
         resolved = resolv_conf.resolve()
-        masked_roots = (Path("/tmp"), Path("/run"))
         source, destination = resolved, resolv_conf
-        if resolv_conf.is_symlink() and any(resolved.is_relative_to(root) for root in masked_roots):
+        if resolv_conf.is_symlink() and (resolved.is_relative_to("/tmp") or resolved.is_relative_to("/run")):
             source = destination = resolved.parent
         argv += ["--ro-bind", str(source), str(destination)]
     for flag, paths in (("--ro-bind-try", config.sandbox_ro), ("--bind-try", config.writable)):

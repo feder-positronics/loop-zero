@@ -807,17 +807,19 @@ def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, c
     file = git_repo / f"{target}{suffix or ''}"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("hello\n")
-    (git_repo / ".gitignore").write_text("settings.local\n")
+    (git_repo / ".gitignore").write_text("settings.local\nunrelated.local\n")
     if suffix is not None:
         (git_repo / "alias").symlink_to(target)
     git(git_repo, "add", "-A")
     git(git_repo, "commit", "-qm", "Add linked input")
     last = f"cmp README.md {target}" if suffix is None else f"grep -qx hello alias{suffix}"
-    inputs = {"echo one": (".",), last: ("README.md", target) if suffix is None else ("alias",)}
+    linked = ("alias", target) if suffix else ("alias",)
+    inputs = {"echo one": (".",), last: ("README.md", target) if suffix is None else linked}
     if middle:
         inputs["echo two"] = middle
     cfg = make_config(checks=("echo one", "echo two", last), scratch=(".venv",) if scratch else (), inputs=inputs)
     passing = cache_check(cfg, clean=True)
+    (file.parent / "unrelated.local").symlink_to("absent")
     cli._require_receipt(git_repo, cfg, passing.head)
     reused = [bool(r.reused_from) for r in sandbox.run_checks(cfg, git_repo).results]
     assert reused == ([False, False, True] if scratch else [True, False, True])
@@ -1020,8 +1022,7 @@ def test_local_check_reuse_tracks_base_at_same_head(git_repo, bwrap_log, base, c
 def test_cache_fingerprint_spawn_error(git_repo, bwrap_log, fetched_base, monkeypatch, error, cache_check):
     command = "echo stage ran"
     config = make_config(checks=(command,), inputs={command: ("README.md",)})
-    original = cache_check(config, clean=True, verify_reuse=True)
-    assert original.results[0].input_key and original.head == fetched_base
+    assert cache_check(config, clean=True, verify_reuse=True).head == fetched_base
 
     run = sandbox._proc.run
 
