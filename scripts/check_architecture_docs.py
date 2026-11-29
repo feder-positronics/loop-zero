@@ -140,12 +140,13 @@ def link_errors(root):
             if not dest.is_relative_to(root) or not dest.exists():
                 errors.append(f"{name}: invalid local link {target}")
                 continue
-            if parsed.fragment and dest.is_dir():
+            fragment = unquote(parsed.fragment)
+            if fragment and dest.is_dir():
                 dest = (dest / "README.md").resolve()
             elif parsed.query == "plain=1" and re.fullmatch(r"L[1-9][0-9]*(?:-L[1-9][0-9]*)?", parsed.fragment):
                 continue
-            if (parsed.fragment and dest.suffix == ".md" and dest.is_relative_to(root)
-                    and dest.is_file() and unquote(parsed.fragment) not in anchors(dest.read_text())):
+            if (fragment and dest.suffix == ".md" and dest.is_relative_to(root) and dest.is_file()
+                    and fragment.lower() != "top" and fragment not in anchors(dest.read_text())):
                 errors.append(f"{name}: invalid local anchor {target}")
     return errors
 
@@ -154,8 +155,7 @@ def check(root, base):
     git(root, "rev-parse", "--verify", f"{base}^{{commit}}")
     tracked = git(root, "diff", "--no-renames", "--name-only", "-z", base, text=False)
     untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z", text=False)
-    changed = set(os.fsdecode(tracked).split("\0"))
-    changed.update(os.fsdecode(untracked).split("\0"))
+    changed = set(os.fsdecode(tracked + untracked).split("\0"))
     watched = changed.intersection(WATCHED)
     watched.update(p for p in changed if p.startswith(".github/workflows/"))
     for name, names in INTERFACES.items():

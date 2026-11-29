@@ -1,6 +1,7 @@
 """Exercise the documentation check as a contributor/CI subprocess in real Git."""
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -65,6 +66,7 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                 else "without guide update or reasoned Architecture-Review trailer") in done.stderr
 
 
+@pytest.mark.parametrize("args", [(), ("--links-only",)])
 @pytest.mark.parametrize("markdown", ["[ref](absent.md)", "[ref](../README.md#absent)", "[ref](/docs/#absent)",
                                      "[ref](<Design (legacy).md>) [ref](#explicit)", "[ref](../README.md 'title')", "[ref](#absent-heading)",
                                      "~~~md\n[ref](missing.md)\n~~~", "<!-- TODO\n[hidden](missing.md)\n-->",
@@ -72,6 +74,7 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "API\n===\n\n[ref](#api)\n\nCLI\n---\n\n[ref](#cli)",
                                      "[guide](/docs/ARCHITECTURE.md) [ref](/docs/#current) [ref](/core/#unknown)",
                                      "[ref](README.md?plain=1#L1) [ref](ARCHITECTURE.md?plain=1#L1-L2)",
+                                     "[ref](#top) [ref](README.md#ToP)",
                                      "[Guide][guide]\n\n[guide]: absent.md", "[Guide][guide]\n\n[guide]:\n  absent.md",
                                      "[Guide][guide]\n\n[guide]:\n```\n```\nmissing.md",
                                      "## Install [Git](https://git-scm.com)\n\n[ref](#install-git)",
@@ -88,12 +91,11 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "## _Quick_ install\n## __Quick__ start\n## *Quick* tour\n## **Quick** setup\n"
                                      "## snake_case\n## `_literal_`\n[ref](#quick-install) [ref](#quick-start) [ref](#quick-tour) "
                                      "[ref](#quick-setup) [ref](#snake_case) [ref](#_literal_)"])
-def test_local_links_even_with_guide_update(git_repo, base, markdown):
+def test_local_links_even_with_guide_update(git_repo, base, markdown, args):
     git_repo = git_repo.rename(git_repo.with_name(f"{git_repo.name} "))
     (git_repo / "docs/ARCHITECTURE.md").write_text(f'{markdown}\n\n<a id="explicit"></a>\n```md\n# Absent heading\n```\n')
-    for args in ((), ("--links-only",)):
-        done = run(git_repo, base, *args)
-        assert (done.returncode, "invalid local" in done.stderr) == (int("absent" in markdown), "absent" in markdown)
+    done = run(git_repo, base, *args)
+    assert (done.returncode, "invalid local" in done.stderr) == (int("absent" in markdown), "absent" in markdown)
 
 
 def test_interface_comparison_requires_valid_base_and_only_watches_public_changes(git_repo, base):
@@ -117,8 +119,6 @@ def test_direct_git_timeout(monkeypatch, capsys):
 
 
 def test_tach_enforces_module_boundaries(tmp_path):
-    import shutil
-
     repo_root = Path(__file__).resolve().parents[1]
     tach = Path(sys.executable).with_name("tach")
     assert tach.exists(), f"tach not installed next to {sys.executable}"
