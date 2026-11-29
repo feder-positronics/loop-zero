@@ -1677,7 +1677,7 @@ def _wait_for_checks(
             print("marked ready; " + "; ".join(readiness.reasons))
             return _wait_for_checks(wt, config, pr, timeout, kicked=True, started=started,
                                     shown=_by_check(readiness, readiness.reasons), args=args, bounded=bounded)
-        pending = _pending_checks(readiness, allow_skipped=args.command == "ready")
+        pending = _pending_checks(readiness, allow_skipped=kicked or args.command == "ready")
         if pending or readiness.ready:
             _print_wait_changes(shown, shown := _by_check(readiness, pending))
         if not pending:

@@ -2949,30 +2949,31 @@ def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head,
     assert any(is_ready_call(call) for call in gh.calls) == (command == "ready" and draft)
 
 
-@pytest.mark.parametrize("scenario,wait,snapshots", [
-    ("uninterrupted", "--wait", ("skipped", "skipped", "pending", "success")),
-    ("resume", "--wait=30", ("skipped", "skipped", "skipped", "pending", "success")),
-    ("resume-timeout", "--wait=0", ("skipped",)),
-    ("auto-merged", "--wait=0", ("skipped",)),
-], ids=["uninterrupted", "resume", "resume-timeout", "auto-merged"])
-def test_ready_wait_after_draft_transition(wt, gh, capsys, monkeypatch, head, git_calls, scenario, wait, snapshots):
+@pytest.mark.parametrize("scenario,args,snapshots", [
+    ("uninterrupted", ("ready", "--wait"), ("skipped", "skipped", "pending", "success")),
+    ("resume", ("ready", "--wait=30"), ("skipped", "skipped", "skipped", "pending", "success")),
+    ("resume-timeout", ("ready", "--wait=0"), ("skipped",)),
+    ("auto-merged", ("ready", "--wait=0"), ("skipped",)),
+    ("merge-timeout", ("merge", "--wait=1"), ("pending", "skipped")),
+], ids=["uninterrupted", "resume", "resume-timeout", "auto-merged", "merge-timeout"])
+def test_wait_after_draft_transition(wt, gh, capsys, monkeypatch, head, git_calls, scenario, args, snapshots):
     arm_approved_pr(gh, head, wt, "skipped")
     if scenario == "auto-merged":
         on_ready_transition(gh, monkeypatch, lambda: gh.respond_pr_view(pr_json(headRefOid=head, state="MERGED", isDraft=False)))
-        expect_cli(capsys, 0, "ready", wait, stderr="", stdout_endswith=f"merged: {URL}\n")
+        expect_cli(capsys, 0, *args, stderr="", stdout_endswith=f"merged: {URL}\n")
         return
     arm_check_progress(gh, head, *snapshots)
-    monkeypatch.setattr(cli, "_sleep", lambda _: None)
+    poll_clock(monkeypatch)
     if scenario.startswith("resume"):
         def interrupt_after_mark_ready():
             arm_pr(gh, head, isDraft=False)
             raise KeyboardInterrupt
         on_ready_transition(gh, monkeypatch, interrupt_after_mark_ready)
         monkeypatch.setattr(cli, "WAIT_INTERVAL", 1.0)
-        expect_cli(capsys, 130, "ready", wait)
+        expect_cli(capsys, 130, *args)
     git_calls.clear()
-    timed_out = scenario == "resume-timeout"
-    out, _ = expect_cli(capsys, 3 if timed_out else 0, "ready", wait, stderr="")
+    timed_out = scenario.endswith("-timeout")
+    out, _ = expect_cli(capsys, 3 if timed_out else 0, *args, stderr="")
     if scenario == "uninterrupted":
         assert_one_workflow_read(git_calls)
         assert out.count("receipt accepted:") == 1
@@ -2983,16 +2984,16 @@ def test_ready_wait_after_draft_transition(wt, gh, capsys, monkeypatch, head, gi
             f"ready: {URL}",
         ]
     else:
-        assert ("waiting: required check 'checks' is pending" in out) is not timed_out
+        assert ("waiting: required check 'checks' is pending" in out) == (scenario != "resume-timeout")
         assert ("timed out waiting for required checks" in out) is timed_out
         assert sum(is_ready_call(call) for call in gh.calls) == 1
 
 
-@pytest.mark.parametrize("settled,sibling", [
-    ("success", None), ("skipped", None), ("success", "success"),
-    ("success", "skipped"), ("failure", "skipped"),
+@pytest.mark.parametrize("settled,sibling,expected", [
+    ("success", None, 0), ("skipped", None, 0), ("success", "success", 0),
+    ("success", "skipped", 0), ("failure", "skipped", 1),
 ])
-def test_ready_waits_for_checks_on_original_head(wt, gh, capsys, monkeypatch, settled, sibling, head):
+def test_ready_waits_for_checks_on_original_head(wt, gh, capsys, monkeypatch, settled, sibling, expected, head):
     (wt / "workflow.toml").write_text(WORKFLOW.replace('["checks"]', '["a", "b"]'))
     arm_approved_pr(gh, head, wt)
     other_runs = [check_run(sibling, name="b")] if sibling else []
@@ -3001,7 +3002,6 @@ def test_ready_waits_for_checks_on_original_head(wt, gh, capsys, monkeypatch, se
     success = [check_run("success", name=name) for name in ("a", "b")]
     on_ready_transition(gh, monkeypatch, partial(arm_check_runs, gh, head, success))
     poll_clock(monkeypatch)
-    expected = 1 if settled == "failure" else 0
     out, _ = expect_cli(capsys, expected, "--config", "workflow.toml", "ready", "--wait=60", stderr="",
                         stdout_endswith=f"ready: {URL}\n" if expected == 0 else None)
     assert out.count("receipt accepted:") == 1
