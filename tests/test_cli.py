@@ -540,7 +540,7 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
 
 
 FENCED_EXAMPLE = "~~~~markdown\n## Context and goal\n<!-- loopzero:checks:start -->\nExample\n<!-- loopzero:checks:end -->\n~~~~"
-HIDDEN_EXAMPLE = "<!--\n## Validation\nHidden example.\n-->\n\n"
+VALIDATION_EXAMPLES = "<!--\n## Validation\nHidden example.\n-->\n\n## Acceptance evidence\n\n### Validation\nBrowser notes.\n\n"
 MANUAL_VALIDATION = "# PR\n\n## Validation\nManual validation evidence.\n"
 LIVE_PR_BODY = (
     "# Owner-edited title\n\nRollback: restore the previous release.\n\n## Acceptance\n- Updated acceptance on GitHub.\n\n"
@@ -557,7 +557,7 @@ LIVE_PR_BODY = (
     *(pytest.param(command, LIVE_PR_BODY.format(gap=gap).replace("\n", newline), False, gap, id=f"{command}-{style}")
       for command in ("check", "pr") for style, newline, gap in (("lf", "\n", " "), ("crlf", "\r\n", " "), ("spaces", "\n", "  "), ("tab", "\n", "\t"))),
     ("check", "# PR\n\n## Evidence\nRetained browser proof.\n", True, " "),
-    pytest.param("check", HIDDEN_EXAMPLE + LIVE_PR_BODY.format(gap=" "), False, " ", id="html-comment"),
+    pytest.param("check", VALIDATION_EXAMPLES + LIVE_PR_BODY.format(gap=" "), False, " ", id="earlier-validation-headings"),
     pytest.param("check", "Use `<!--` to start a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="inline-code"),
     pytest.param("check", "Note: <!-- opens a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="midline-opener"),
     ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
@@ -581,9 +581,9 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     else:
         expect_cli(capsys, 0, command)
     body = json.loads(gh.calls[-1]["--input"])["body"]
-    assert HIDDEN_EXAMPLE not in live or HIDDEN_EXAMPLE in body
-    heading = re.search(rf"^#+{gap}Validation", live.replace(HIDDEN_EXAMPLE, ""), re.MULTILINE)
-    assert re.findall(rf"^#+{gap}Validation", body.replace(HIDDEN_EXAMPLE, ""), re.MULTILINE) == [heading[0] if heading else "## Validation"]
+    assert VALIDATION_EXAMPLES not in live or VALIDATION_EXAMPLES in body
+    heading = re.search(rf"^#+{gap}Validation", live.replace(VALIDATION_EXAMPLES, ""), re.MULTILINE)
+    assert re.findall(rf"^#+{gap}Validation", body.replace(VALIDATION_EXAMPLES, ""), re.MULTILINE) == [heading[0] if heading else "## Validation"]
     assert "- `echo ok`: exit 1" not in body
     if advance:
         if legacy:

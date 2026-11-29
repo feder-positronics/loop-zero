@@ -532,25 +532,25 @@ def _visible_pr_markdown(body: str) -> str:
     return "".join(visible)
 
 
-def _pr_sections(prose: str, *, evidence: str | None = None) -> Iterator[tuple[str | None, int, int, int]]:
-    section = None, 0, 0
-    boundary_level = 2
+def _pr_sections(prose: str, *, evidence: str | None = None) -> Iterator[tuple[str | None, int, int, int, int]]:
+    section = None, 0, 0, 0
     for match in _PR_HEADINGS.finditer(prose):
         level = len(match["hashes"] or "")
         atx = re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or "").rstrip(" \t"))
         named = match["underline"] or (level == 2 and match["atx"] is not None) or evidence == atx == "Validation"
-        if not named and not (0 < level <= boundary_level and (evidence or section[0] is not None)):
+        if not named and not (0 < level <= max(2, section[1]) and (evidence or section[0] is not None)):
             continue
         yield *section, match.start()
         name = (" ".join(match["paragraph"].split()) if match["underline"]
                 else atx if named else match[0].strip(" \t\n"))
-        section = name, match.start(), match.end()
-        boundary_level = max(2, level) if evidence == name == "Validation" else 2
+        section = name, level if named else 0, match.start(), match.end()
     yield *section, len(prose)
 
 
 def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
-    return next(((start, end) for title, _, start, end in _pr_sections(prose, evidence=name) if title == name), None)
+    candidates = ((level not in (0, 2), (start, end))
+                  for title, level, _, start, end in _pr_sections(prose, evidence=name) if title == name)
+    return min(candidates, default=(False, None))[1]
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = "") -> str:
@@ -558,7 +558,7 @@ def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = 
     body = existing.replace("\r\n", "\n")
     if task:
         present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body), evidence="Validation")}
-        missing = [task[heading:end].rstrip() for name, heading, _, end in _pr_sections(_visible_pr_markdown(task))
+        missing = [task[heading:end].rstrip() for name, _, heading, _, end in _pr_sections(_visible_pr_markdown(task))
                    if name in _EVIDENCE_NAMES - present]
         body = "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
     block = f"{_CHECKS_START}\n{_validation_section(wt, head, config)}\n{_CHECKS_END}"
@@ -626,7 +626,7 @@ def _sync_task_narrative(task: str, existing: str) -> str:
     """Merge each narrative part against its last shared text."""
     def parts(body: str) -> dict[tuple[str | None, int], tuple[str, str]]:
         result, counts = {}, {}
-        for name, heading, text, end in _pr_sections(_visible_pr_markdown(body)):
+        for name, _, heading, text, end in _pr_sections(_visible_pr_markdown(body)):
             index = counts.get(name, 0)
             result[name, index] = body[heading:end].rstrip(), body[text:end].strip()
             counts[name] = index + 1
