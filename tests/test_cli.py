@@ -1848,10 +1848,12 @@ def test_overlapping_review_dispatches_and_publishes_once(
     assert sum(map(posted, gh.calls)) == 1
 
 
-@pytest.mark.parametrize("body_case", ["edited", "read-fails", "existing-review", "receipt", "closed"])
+@pytest.mark.parametrize("body_case", ["edited", "read-fails", "receipt", "closed",
+                                       "## Notes", "# Release notes", "Setext one\n=", "Setext two\n-"])
 def test_review_summary_preserves_live_body(wt, gh, fake_bin, capsys, monkeypatch, body_case):
     head = prepare_review(wt, gh, fake_bin)
-    prior = "- primary, codex, 123456789abc, request_changes\nStaging verified."
+    prior = "- primary, codex, 123456789abc, request_changes\n\n```\n# Fenced\n```\n\n    # Indented"
+    following = f"{body_case}\nKeep this text.\n"
     line = f"- primary, claude, {head[:12]}, approve"
     live = "# T1\n\n## Notes\nEdited during review\n\n## Validation\nNew check results\n"
     run_review = cli._run_review
@@ -1880,8 +1882,8 @@ def test_review_summary_preserves_live_body(wt, gh, fake_bin, capsys, monkeypatc
         stale = "# T1\n\n## Validation  \n<!-- loopzero:checks:start -->\nRecorded for `aaaaaaaaaaaa`\n<!-- loopzero:checks:end -->\n"
         example = "```markdown\n## Validation\nExample\n```"
         gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, body=example + "\n" + stale)))
-    elif body_case == "existing-review":
-        arm_pr_body_patch(gh, head, body=f"# T1\n\n## Review  \n(filled by `loopzero review`)\n\n{prior}\n\n## Notes\n")
+    elif body_case not in {"edited", "read-fails"}:
+        arm_pr_body_patch(gh, head, body=f"# T1\n\n## Review  \n(filled by `loopzero review`)\n\n{prior}\n\n{following}")
     else:
         monkeypatch.setattr(cli, "_run_review", change_body_during_review)
     _, err = expect_cli(capsys, 0, "review", stdout_contains=(f"primary review by claude on {head[:12]}: approve",))
@@ -1897,14 +1899,12 @@ def test_review_summary_preserves_live_body(wt, gh, fake_bin, capsys, monkeypatc
     else:
         assert len(patches) == 1 and not err
         updated = json.loads(patches[0]["--input"])["body"]
-        if body_case == "existing-review":
-            assert updated.count("## Review") == 1
-            assert updated.index(prior) < updated.index(line) < updated.index("## Notes")
-            assert "(filled by `loopzero review`)" not in updated
-        elif body_case == "receipt":
+        if body_case == "receipt":
             assert updated.startswith(example + "\n# T1\n\n## Validation  \n") and f"Recorded for `{head[:12]}`" in updated and "aaaaaaaaaaaa" not in updated
-        else:
+        elif body_case == "edited":
             assert updated == f"{live}\n## Review\n{line}\n"  # No receipt here: the live record is kept.
+        else:
+            assert updated.partition("\n## Validation\n")[0] == f"# T1\n\n## Review  \n{prior}\n{line}\n\n{following}"
 
 
 @pytest.mark.parametrize("source", ["task", "base", "override", "missing_ref", "bootstrap"])
