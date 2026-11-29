@@ -323,28 +323,26 @@ def test_scratch_rejects_protected_paths(git_repo, bwrap_log, tmp_path, monkeypa
     assert not (tmp_path / "cache").exists()
 
 
-@pytest.mark.parametrize("denied,diagnostics", [
-    (False, ("bwrap binary missing", "sudo apt install bubblewrap")),
-    (True, ("namespace creation failed", "exit 1", "No permissions to create new namespace",
-            "ask the host operator to allow user namespaces for bwrap")),
-], ids=["missing", "denied"])
-def test_bwrap_missing_or_probe_failure(git_repo, fake_bin, fake_tool, monkeypatch, denied, diagnostics):
-    if denied:
+@pytest.mark.parametrize("failure,diagnostics", [
+    ("missing", ("bwrap binary missing", "sudo apt install bubblewrap")),
+    ("denied", ("namespace creation failed", "exit 1", "No permissions to create new namespace",
+                "ask the host operator to allow user namespaces for bwrap")),
+    ("timeout", (f"bwrap namespace creation timed out after {sandbox.GIT_TIMEOUT:g}s. Retry once, "
+                 "then ask the host operator to check bubblewrap if it still times out.",)),
+])
+def test_bwrap_missing_or_probe_failure(git_repo, fake_bin, fake_tool, monkeypatch, failure, diagnostics):
+    if failure == "denied":
         fake_tool("bwrap", "echo 'bwrap: No permissions to create new namespace' >&2\nexit 1\n")
-    else:
+    elif failure == "missing":
         monkeypatch.setenv("PATH", str(fake_bin))
+    else:
+        fake_tool("bwrap", "exit 0\n")
+        monkeypatch.setattr(sandbox, "_run_bwrap", Mock(side_effect=sandbox._proc.ProcTimeout("private probe diagnostic")))
     with pytest.raises(sandbox.SandboxUnavailable) as caught:
         sandbox.run_checks(make_config(), git_repo)
     assert all(text in str(caught.value) for text in diagnostics)
-
-
-def test_probe_timeout_reports_recovery_without_private_diagnostic(git_repo, monkeypatch):
-    monkeypatch.setattr(sandbox._proc, "run", Mock(side_effect=sandbox._proc.ProcTimeout("private probe diagnostic")))
-    with pytest.raises(sandbox.SandboxUnavailable) as info:
-        sandbox.probe(make_config(), git_repo, ["bwrap", "--"])
-
-    assert str(info.value) == f"bwrap namespace creation timed out after {sandbox.GIT_TIMEOUT:g}s. Retry once, then ask the host operator to check bubblewrap if it still times out."
-    assert info.value.__suppress_context__
+    if failure == "timeout":
+        assert str(caught.value) == diagnostics[0] and caught.value.__suppress_context__
 
 
 def test_alternate_probe_skips_default_inventory_and_honors_override(git_repo, monkeypatch):
@@ -802,17 +800,22 @@ def cache_check(git_repo, receipt_path):
 
 @pytest.mark.parametrize("middle", [(), ("*.nomatch",)])
 @pytest.mark.parametrize("scratch", [True, False])
-@pytest.mark.parametrize("target,suffix", [("README.md", ""), ("packages/app", "/expected.txt"), ("settings.local", "")])
+@pytest.mark.parametrize("target,suffix", [
+    ("README.md", ""), ("packages/app", "/expected.txt"), ("settings.local", ""), ("settings.local", None),
+])
 def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, cache_check, scratch, middle, target, suffix):
-    file = git_repo / f"{target}{suffix}"
+    file = git_repo / f"{target}{suffix or ''}"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("hello\n")
     (git_repo / ".gitignore").write_text("settings.local\n")
-    (git_repo / "alias").symlink_to(target)
+    if suffix is not None:
+        (git_repo / "alias").symlink_to(target)
     git(git_repo, "add", "-A")
     git(git_repo, "commit", "-qm", "Add linked input")
-    last = f"grep -qx hello alias{suffix}"
-    inputs = {"echo one": (".",), last: ("alias",), **({"echo two": middle} if middle else {})}
+    last = f"cmp README.md {target}" if suffix is None else f"grep -qx hello alias{suffix}"
+    inputs = {"echo one": (".",), last: ("README.md", target) if suffix is None else ("alias",)}
+    if middle:
+        inputs["echo two"] = middle
     cfg = make_config(checks=("echo one", "echo two", last), scratch=(".venv",) if scratch else (), inputs=inputs)
     passing = cache_check(cfg, clean=True)
     cli._require_receipt(git_repo, cfg, passing.head)
@@ -821,10 +824,10 @@ def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, c
     file.write_text("invalid\n")
     if target != "settings.local":
         git(git_repo, "commit", "-qam", "Change linked input")
+    assert not sandbox.check_inputs_match(cfg, git_repo, replace(passing, results=passing.results[-1:]), bytes_only=True)
     report = sandbox.run_checks(cfg, git_repo)
     assert report.results[-1].exit_code == 1 and not report.dirty
     assert (report.head == passing.head) is (target == "settings.local")
-    assert not sandbox.check_inputs_match(cfg, git_repo, replace(passing, results=passing.results[-1:]), bytes_only=True)
 
 
 def test_earlier_stage_failure_precedes_later_input_error(
@@ -940,14 +943,7 @@ def test_input_key_reads_only_committed_regular_files_in_place(git_repo, fetched
     else:
         value.unlink()
         os.mkfifo(value)
-        fifo, real_open = str(value.resolve()), Path.open
-
-        def never_the_fifo(path, *args, **kwargs):
-            if str(path) == fifo:
-                pytest.fail("hashing opened a FIFO, which blocks until a writer appears")
-            return real_open(path, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "open", never_the_fifo)
+        monkeypatch.setattr(Path, "open", Mock(side_effect=AssertionError("hashing must not open the FIFO")))
     assert sandbox._input_key(config, git_repo, command, fetched_base) is None
 
 
@@ -980,6 +976,11 @@ def test_local_check_reuse_tracks_checkout_bytes(git_repo, bwrap_log, fetched_ba
     path = git_repo / "README.md"
     command = "python3 -c 'from pathlib import Path; exit(13 in Path(\"README.md\").read_bytes())'"
     config = make_config(checks=(command,), inputs={command: ("README.md",)})
+    # Input keys hash diff-tree output; stripping would invalidate saved receipts.
+    empty = git(git_repo, "hash-object", "-t", "tree", "/dev/null").strip()
+    raw = git(git_repo, "-c", "core.quotePath=true", "diff-tree", "--no-commit-id",
+              "--raw", "-r", "--no-abbrev", empty, "HEAD", "--", path.name)
+    assert raw.endswith("\n") and sandbox._input_blobs(config, git_repo, (path.name,)) == raw
     assert path.read_bytes() == b"hello\n" and cache_check(config, clean=True, verify_reuse=True).head == fetched_base
     cli._require_receipt(git_repo, config, fetched_base)
     git(git_repo, "config", "core.autocrlf", "true")
@@ -1015,14 +1016,6 @@ def test_local_check_reuse_tracks_base_at_same_head(git_repo, bwrap_log, base, c
     assert report.results[0].reused_from is None and _current_check_report(git_repo, config, head) is not None
 
 
-def test_input_blobs_keep_git_output_byte_for_byte(git_repo):
-    # Input keys hash diff-tree output; stripping would invalidate saved receipts.
-    empty = git(git_repo, "hash-object", "-t", "tree", "/dev/null").strip()
-    raw = git(git_repo, "-c", "core.quotePath=true", "diff-tree", "--no-commit-id",
-              "--raw", "-r", "--no-abbrev", empty, "HEAD", "--", "README.md")
-    assert raw.endswith("\n") and sandbox._input_blobs(make_config(), git_repo, ("README.md",)) == raw
-
-
 @pytest.mark.parametrize("error", [errno.E2BIG, errno.ENOENT])
 def test_cache_fingerprint_spawn_error(git_repo, bwrap_log, fetched_base, monkeypatch, error, cache_check):
     command = "echo stage ran"
@@ -1050,9 +1043,7 @@ def test_cache_fingerprint_spawn_error(git_repo, bwrap_log, fetched_base, monkey
     assert result.tail.strip() == "stage ran"
     assert result.input_key is None and result.reused_from is None
     assert _save_report(git_repo, report) is None
-    receipt = json.loads((git_repo / ".loopzero/checks.json").read_text())
-    [saved] = receipt["results"]
-    assert saved.get("input_key") is None and saved.get("reused_from") is None
+    assert cli._load_report(git_repo) == report
 
 
 @pytest.mark.parametrize('symlink', [False, True])
