@@ -505,8 +505,8 @@ _UNDERLINE = r" {0,3}(?:=+|-+)[ \t]*(?:\n|\Z)"
 _BLOCK_START = r"#{1,6}(?:[ \t]|$)|[<>]|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"
 _PARAGRAPH_LINE = rf"^ {{0,3}}(?!(?:{_BLOCK_START})|{_UNDERLINE})\S[^\n]*\n"
 _PR_HEADINGS = re.compile(
-    rf"^ {{0,3}}##[ \t]+([^\n]*)(?:\n|\Z)|((?:{_PARAGRAPH_LINE})+)({_UNDERLINE})?", re.MULTILINE,
-)
+    rf"(?m)^ {{0,3}}(?:##[ \t]+(?P<atx>[^\n]*)|(?P<boundary>#{{1,2}})(?:[ \t][^\n]*)?)(?:\n|\Z)"
+    rf"|(?P<paragraph>(?:{_PARAGRAPH_LINE})+)(?P<underline>{_UNDERLINE})?")
 
 
 def _visible_pr_markdown(body: str) -> str:
@@ -517,20 +517,20 @@ def _visible_pr_markdown(body: str) -> str:
                   body, flags=re.MULTILINE | re.DOTALL)
 
 
-def _pr_sections(prose: str) -> Iterator[tuple[str | None, int, int, int]]:
+def _pr_sections(prose: str, *, evidence: bool = False) -> Iterator[tuple[str | None, int, int, int]]:
     section = None, 0, 0
     for match in _PR_HEADINGS.finditer(prose):
-        if match[1] is None and match[3] is None:
+        if match["atx"] is None and match["underline"] is None and not (evidence and match["boundary"]):
             continue
         yield *section, match.start()
-        name = (" ".join(match[2].split()) if match[3]
-                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", match[1].rstrip(" \t")))
+        name = (" ".join(match["paragraph"].split()) if match["underline"]
+                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or "").rstrip(" \t")))
         section = name, match.start(), match.end()
     yield *section, len(prose)
 
 
 def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
-    return next(((start, end) for title, _, start, end in _pr_sections(prose) if title == name), None)
+    return next(((start, end) for title, _, start, end in _pr_sections(prose, evidence=True) if title == name), None)
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str) -> str:
@@ -672,7 +672,7 @@ def _append_review(body: str, result: ReviewResult) -> str:
     start, end = section
     existing = re.sub(r"^\(filled by `loopzero review`\)[ \t]*(?:\n+|$)", "", body[start:end]).rstrip()
     line = "\n".join(filter(None, (existing, line)))
-    return (body[:start].removesuffix("\n") + "\n" + line + "\n\n" + body[end:]).rstrip() + "\n"
+    return body[:start].removesuffix("\n") + f"\n{line}\n" + ("\n" + body[end:] if end < len(body) else "")
 
 
 def _refresh_pr_checks(wt: Path, config: Config) -> None:
