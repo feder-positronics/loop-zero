@@ -104,26 +104,26 @@ def sources(tmp_path, monkeypatch, request, capsys):
     return rows, calls, args, record
 
 
-@pytest.mark.parametrize(("first_close", "reason_fields", "counts", "latency", "outcomes"), [
-    (SINCE, {"state_reason": "completed"}, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
-    (SINCE, {"state_reason": "not_planned"}, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
-    (SINCE, {}, [0, 0, 0, "UNKNOWN"], "UNKNOWN", [0, 2, 0, "UNKNOWN"]),
-    ("2026-03-10T00:00:00Z", {}, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
-    ("2026-05-15T00:00:00Z", {}, [0, 0, "UNKNOWN", 1], 1920, [0, 2, "UNKNOWN", 2]),
+@pytest.mark.parametrize(("first_close", "reason_fields", "closed", "counts", "latency", "outcomes"), [
+    (SINCE, {"state_reason": "completed"}, END, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
+    (SINCE, {"state_reason": "not_planned"}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
+    (SINCE, {}, END, [0, 0, 0, "UNKNOWN"], "UNKNOWN", [0, 2, 0, "UNKNOWN"]),
+    (SINCE, {}, RECENT, [0, 0, 0, 1], "UNKNOWN", [0, 2, 0, 2]),
+    ("2026-03-10T00:00:00Z", {}, SINCE, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
+    ("2026-05-15T00:00:00Z", {}, SINCE, [0, 0, "UNKNOWN", 1], 1920, [0, 2, "UNKNOWN", 2]),
 ])
-def test_report_and_replay_historical_closures(sources, first_close, reason_fields, counts, latency, outcomes):
+def test_report_and_replay_historical_closures(sources, first_close, reason_fields, closed, counts, latency, outcomes):
     rows, calls, _, record = sources
-    created, closed = ("2026-05-27T00:00:00Z", END) if first_close == SINCE else ("2026-03-09T00:00:00Z", SINCE)
+    created = "2026-05-27T00:00:00Z" if first_close == SINCE else "2026-03-09T00:00:00Z"
     rows["orders"] = [issue(8, created, closed, "completed")]
     rows["outcomes"].extend(rows["orders"])
     for number in (5, 7):
         rows[f"issues/{number}/timeline"][0]["state_reason"] = "completed"
-    rows["issues/8/timeline"] = lifecycle(first_close, first_close[:10] + "T23:00:00Z", closed)
+    rows["issues/8/timeline"] = lifecycle(first_close, first_close[:10] + "T12:00:00Z", closed)
     rows["issues/8/timeline"][0].update(reason_fields)
     report, stderr = record("--stall-hours", "12", "--dead-owner", "coordinator", host=True)
-    accepted = counts[-1]
     expected = dict(merges=1, prs_closed_unmerged=0, open_to_merge_median_hours=210,
-                    outcomes_closed=outcomes[-1], orders_accepted=accepted,
+                    outcomes_closed=outcomes[-1], orders_accepted=counts[-1],
                     order_to_acceptance_median_hours=latency, order_to_acceptance_p90_hours=latency,
                     checks_passed=1, checks_failed=1, open_p0=2, oldest_open_p0_hours=636,
                     owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
@@ -137,10 +137,10 @@ def test_report_and_replay_historical_closures(sources, first_close, reason_fiel
     assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 19
     assert "Previous 7d" in stderr
     sample = report["weekly_sample"]
-    assert sample["pool_sizes"]["slowest_accepted"] == accepted
+    assert sample["pool_sizes"]["slowest_accepted"] == ("UNKNOWN" if closed == RECENT else counts[-1])
     assert all(item["kind"] == "unknown" for item in report["alerts"])
     assert any(a["source"] == "previous_7_days/outcomes_closed" for a in report["alerts"]) == (outcomes[-2] == "UNKNOWN")
-    if accepted == 1:
+    if latency != "UNKNOWN":
         assert [(item["kind"], item["number"]) for item in sample["items"]] == [
             ("merged_control", 1), ("slowest_accepted", 8), ("stalled_p0", 4), ("oldest_open_order", 5)]
         assert sample["shortfall"] == 2
