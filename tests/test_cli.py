@@ -438,7 +438,7 @@ def test_wait_reports_only_check_changes(wt, gh, head, capsys, monkeypatch, comm
     if command == "merge":
         monkeypatch.setattr(github, "merge", lambda *a, **k: "c" * 40)
         monkeypatch.setattr(cli, "_cleanup_remote_refs", lambda *a: None)
-        monkeypatch.setattr(cli, "_cleanup", lambda *a: None)
+        monkeypatch.setattr(cli, "_cleanup", lambda *a, **kw: None)
     ending = f"ready: {URL}\n" if command == "ready" else "c" * 40 + "\n"
     out, _ = expect_cli(capsys, 0, command, "--wait=1800", stderr="", stdout_endswith=ending)
     assert len(out.encode()) < 3200 and out.count("waiting:") == 1
@@ -4143,7 +4143,7 @@ def test_second_merge_retries_remote_branch_cleanup(wt, repo, gh, capsys, monkey
     gh.respond(f"api repos/{REPO}/git/ref/heads/lz/t1", {"object": {"sha": head}})
     origin = repo.parent / "origin.git"
     git(wt, "push", "origin", "HEAD:refs/heads/lz/t1")
-    monkeypatch.setattr(cli, "_cleanup", lambda *_: None)
+    monkeypatch.setattr(cli, "_cleanup", lambda *_, **kw: None)
     failures = {"timeout": cli._proc.ProcTimeout("gh api timed out", ""),
                 "unwritable": PermissionError("cannot create cleanup temporary directory")}
     with monkeypatch.context() as first_merge:
@@ -5380,7 +5380,7 @@ def merge_wait(monkeypatch, capsys, wait, fake):
     run_gh, cleaned = github.run, []
     monkeypatch.setattr(github, "run", lambda argv, *, timeout, **kw: fake(argv, timeout) or run_gh(argv, timeout=timeout, **kw))
     monkeypatch.setattr(cli, "_cleanup_remote_refs", lambda *_: None)
-    monkeypatch.setattr(cli, "_cleanup", lambda *_: cleaned.append(True))
+    monkeypatch.setattr(cli, "_cleanup", lambda *_, **kw: cleaned.append(True))
     return (*run(capsys, "merge", f"--wait={wait}"), cleaned)
 
 
