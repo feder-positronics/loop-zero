@@ -563,7 +563,7 @@ LIVE_PR_BODY = (
     ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
     *((command, "# PR\n\n## Validation" + suffix, True, " ") for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
     *((command, MANUAL_VALIDATION, True, " ") for command in ("pr", "refresh")),
-    *(pytest.param("check", LIVE_PR_BODY.format(gap=" ").replace("## Validation", "#" * level + " Validation"),
+    *(pytest.param("check", VALIDATION_EXAMPLES + LIVE_PR_BODY.format(gap=" ").replace("## Validation", "#" * level + " Validation"),
                    False, " ", id=f"validation-h{level}") for level in (1, 3, 4, 5, 6)),
 ])
 def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advance, gap):

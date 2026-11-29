@@ -548,9 +548,9 @@ def _pr_sections(prose: str, *, evidence: str | None = None) -> Iterator[tuple[s
 
 
 def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
-    candidates = ((level not in (0, 2), (start, end))
+    candidates = ((name == "Validation" and _CHECKS_START not in prose[start:end], level not in (0, 2), (start, end))
                   for title, level, _, start, end in _pr_sections(prose, evidence=name) if title == name)
-    return min(candidates, default=(False, None))[1]
+    return min(candidates, default=(False, False, None))[2]
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = "") -> str:
