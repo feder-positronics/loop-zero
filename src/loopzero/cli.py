@@ -1398,14 +1398,14 @@ def _pr_readiness(
 CLEANUP_RETRY = "; fix the cause, then rerun `loopzero merge` in this worktree to finish cleanup"
 
 
-def _cleanup(wt: Path, pr: github.PR, *, closed: bool = False) -> None:
+def _cleanup(wt: Path, pr: github.PR, *, closed: bool = False, repo: str = "") -> None:
     outcome = "closed" if closed else "merged"
     name = None
     try:
         root = _repo_root(wt)
         name = worktree.branch(wt)
         worktree.require_started(wt, root)
-        worktree.cleanup(wt, pr.head_sha, keep_branch=closed)
+        worktree.cleanup(wt, pr.head_sha, keep_branch=closed, repo=repo)
         if closed:
             print(f"removed worktree {wt}; kept both branch refs", file=sys.stderr)
     except PrimaryCheckout as exc:
@@ -2007,7 +2007,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
     if sha is None:
         return 3 if deadline is not None else 0
     _cleanup_remote_refs(wt, config, branch, pr.head_sha)
-    _cleanup(wt, pr)
+    _cleanup(wt, pr, repo=config.repo)
     print(sha)
     return 0
 

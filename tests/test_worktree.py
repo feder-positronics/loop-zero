@@ -16,6 +16,7 @@ from shutil import copytree
 import pytest
 
 from loopzero import github, sandbox, worktree
+from loopzero.runners import render_patch, split_diff
 from tests.conftest import commit_file, git, git_environment, init_git_repo
 from tests.test_sandbox import bwrap_log, make_config  # noqa: F401 - pytest fixture
 from tests.test_setup import SETUP, setup_commands
@@ -212,9 +213,8 @@ def test_start_refuses_exclude_symlinks(repo, monkeypatch, when):
             return open_file(path, *args, **kwargs)
 
         monkeypatch.setattr(worktree.os, "open", swap_at_open)
-        with pytest.raises(OSError) as error:
+        with pytest.raises(OSError, check=lambda error: error.errno == errno.ELOOP):
             worktree.start(repo, "t1", "main")
-        assert error.value.errno == errno.ELOOP
     else:
         link = exclude if when == "file" else exclude.parent
         link.symlink_to(link.rename(outside))
@@ -236,8 +236,7 @@ def test_start_refuses_an_existing_task_destination(repo: Path, collision: str) 
     else:
         (repo / ".git/info/exclude").write_text(".loopzero\n")
         git(repo, "worktree", "add", "--detach", str(path))
-        task = worktree.task_file(path)
-        link = task.parent if collision == "state-link" else task
+        link = path / ".loopzero" if collision == "state-link" else worktree.task_file(path)
         link.parent.mkdir(exist_ok=True)
         link.symlink_to(repo.parent / "missing")
     kind = "branch" if collision == "branch" else "worktree directory"
@@ -287,8 +286,6 @@ def _commit_files(repo: Path, files: dict[str, bytes | None]) -> str:
 
 
 def test_diff_since_shows_changes_the_reviewed_files_try_to_hide(git_repo: Path, bwrap_log) -> None:  # noqa: F811 - fixture
-    from loopzero.runners import render_patch, split_diff
-
     base = _commit_files(git_repo, dict.fromkeys(("attr.py", "nul.py", "gone.py", "padded.py", "carriage.py"), b"old\n"))
     git(git_repo, "clone", "-q", ".", "a-sub")
     git(git_repo, "update-index", "--add", "--cacheinfo", f"160000,{base},a-sub")
@@ -325,13 +322,15 @@ def test_task_helpers_errors(repo: Path) -> None:
         worktree.task_text(wt)
 
 
-def test_cleanup_removes_worktree_and_branch(repo: Path, monkeypatch) -> None:
-    (repo / ".git/info/exclude").write_text(".venv/\n")
+@pytest.mark.parametrize("backend,frontend", [("", ""), ("project/backend", "nextjs-frontend")])
+def test_cleanup_removes_worktree_and_branch(repo: Path, monkeypatch, backend, frontend) -> None:
+    (repo / ".git/info/exclude").write_text(".venv/\nnode_modules/\n")
     wt, calls, real = worktree.start(repo, "done", "main"), [], worktree.git
     monkeypatch.setattr(worktree, "git", lambda d, *a, **k: calls.append((d, a)) or real(d, *a, **k))
     (wt / f".loopzero/reviewer-output-{worktree.head(wt)[:12]}-primary.json").write_text("{}")
-    (wt / ".venv").mkdir()
-    (wt / ".venv/dependency").write_text("generated")
+    for directory in (wt / backend / ".venv", wt / frontend / "node_modules"):
+        directory.mkdir(parents=True)
+        (directory / "dependency").write_text("generated")
     worktree.cleanup(wt, worktree.head(wt))  # #439: no cleanup git runs in (or -C) the primary checkout
     assert calls and all(Path(d).resolve() != repo.resolve() and "-C" not in a for d, a in calls)
     assert not wt.exists() and not git(repo, "branch", "--list", "lz/done") and "done" not in git(repo, "worktree", "list")
@@ -354,21 +353,25 @@ def test_ref_lock_stall_fails_closed_or_reaps_child(tmp_path, monkeypatch, parti
     assert child.returncode == -signal.SIGKILL
 
 
-@pytest.mark.parametrize("kind", ["registered only", "other repo", "clone"])
-def test_cleanup_preserves_ignored_nested_worktrees(repo: Path, tmp_path: Path, kind: str) -> None:
+@pytest.mark.parametrize("kind", ["registered only", "other repo", "clone", "env"])
+def test_cleanup_preserves_ignored_nested_paths(repo: Path, tmp_path: Path, kind: str) -> None:
     (repo / ".git/info/exclude").write_text("nested/\n")
     wt = worktree.start(repo, "parent", "main")
     nested = wt / "nested"
-    if kind == "clone":
+    if kind == "env":
+        nested.mkdir()
+        (nested / ".env").write_text("local configuration")
+    elif kind == "clone":
         git(repo, "clone", str(repo), str(nested))
     else:
         source = init_git_repo(tmp_path / "other") if kind == "other repo" else repo
         git(source, "worktree", "add", "--detach", str(nested))
     preserved = nested.rename(tmp_path / "moved") if kind == "registered only" else nested
     assert not worktree.is_dirty(wt)
-    with pytest.raises(worktree.WorktreeError, match=r"nested (Git )?worktree"):
+    diagnostic = r"ignored paths.*nested/\.env" if kind == "env" else r"nested (Git )?worktree"
+    with pytest.raises(worktree.WorktreeError, match=diagnostic):
         worktree.cleanup(wt, worktree.head(wt))
-    assert wt.exists() and (preserved / ".git").exists()
+    assert wt.exists() and (preserved / (".env" if kind == "env" else ".git")).exists()
     assert "lz/parent" in git(repo, "branch", "--list", "lz/parent")
 
 
@@ -387,8 +390,6 @@ def test_cleanup_preserves_branch_checked_out_elsewhere(repo, tmp_path):
 def test_abandoned_worktree_guide(repo: Path, tmp_path: Path, state: str) -> None:
     wt = tmp_path / "linked task checkout"
     git(repo, "worktree", "move", str(worktree.start(repo, "abandoned", "main")), str(wt))
-    caller = tmp_path / "caller"
-    caller.mkdir()
     git(wt, "commit", "--allow-empty", "-m", "published task")
     head = worktree.head(wt)
     if state != "unpublished":
@@ -406,7 +407,7 @@ def test_abandoned_worktree_guide(repo: Path, tmp_path: Path, state: str) -> Non
     commands = setup_commands("sh", "", text=SETUP.read_text().split("## Removing an abandoned task worktree", 1)[1])
     result = subprocess.run(
         ["sh", "-c", commands, "cleanup-guide", str(wt), "abandoned", head],
-        cwd=caller, env=git_environment(), capture_output=True, text=True, check=False,
+        cwd=tmp_path, env=git_environment(), capture_output=True, text=True, check=False,
     )
 
     assert (result.returncode == 0) == (state == "clean"), result.stderr
@@ -417,10 +418,9 @@ def test_abandoned_worktree_guide(repo: Path, tmp_path: Path, state: str) -> Non
 
 
 def test_start_retries_after_git_checkout_interrupt(repo, tmp_path):
-    (repo / ".gitattributes").write_text("README.md filter=paused\n")
-    (repo / "workflow.toml").write_text('[repo]\nname="owner/repo"\n')
-    git(repo, "add", ".gitattributes", "workflow.toml")
-    git(repo, "commit", "-qm", "add checkout barrier")
+    _commit_files(repo, {
+        ".gitattributes": b"README.md filter=paused\n", "workflow.toml": b'[repo]\nname="owner/repo"\n',
+    })
     git(repo, "push", "-q", "origin", "main")
     pid_file, entered = tmp_path / "starter.pid", tmp_path / "checkout-entered"
     git(repo, "config", "filter.paused.smudge",
