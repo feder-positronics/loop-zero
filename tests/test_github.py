@@ -317,33 +317,28 @@ def test_pr_for_branch_rejects_changed_or_malformed_detail(gh: FakeGh, head_chan
         github.pr_for_branch(REPO, "lz/t1")
 
 
-@pytest.mark.parametrize("mergeable,merge_state,expected", [
-    (True, "clean", ("MERGEABLE", "CLEAN")),
-    (False, "dirty", ("CONFLICTING", "DIRTY")),
-    (None, None, ("UNKNOWN", "UNKNOWN")),
-    (True, "behind", ("MERGEABLE", "BEHIND")),
+@pytest.mark.parametrize("fields,expected", [
+    ({"mergeable": True, "mergeable_state": "clean"}, ("MERGEABLE", "CLEAN")),
+    ({"mergeable": False, "mergeable_state": "dirty"}, ("CONFLICTING", "DIRTY")),
+    ({"mergeable": None, "mergeable_state": None}, ("UNKNOWN", "UNKNOWN")),
+    ({"mergeable": True, "mergeable_state": "behind"}, ("MERGEABLE", "BEHIND")),
+    *((invalid, None) for invalid in (
+        {"merged": "false"}, {"draft": None}, {"head": {"sha": "short"}},
+        {"mergeable": "false"}, {"number": 8}, {"user": ["malformed"]},
+    )),
 ])
-def test_pr_view_maps_rest_merge_evidence(gh: FakeGh, mergeable, merge_state, expected) -> None:
-    detail = rest_pr_json(pr_json(labels=[{"name": "hold"}]))
-    detail["mergeable"], detail["mergeable_state"] = mergeable, merge_state
+def test_pr_view_validates_rest_merge_evidence(gh: FakeGh, fields, expected) -> None:
+    detail = rest_pr_json(pr_json(labels=[{"name": "hold"}])) | fields
     gh.respond(f"api repos/{REPO}/pulls/7", detail)
-
+    if expected is None:
+        with pytest.raises(github.GhError):
+            github.pr_view(REPO, 7)
+        return
     pr = github.pr_view(REPO, 7)
-
     assert (pr.mergeable, pr.merge_state) == expected
     assert pr.labels == ("hold",)
     assert pr.head_sha == HEAD and pr.base_ref == "main" and pr.is_draft
 
-
-@pytest.mark.parametrize("invalid", [
-    {"merged": "false"}, {"draft": None}, {"head": {"sha": "short"}},
-    {"mergeable": "false"}, {"number": 8}, {"user": ["malformed"]},
-])
-def test_pr_view_rejects_malformed_or_mismatched_rest_detail(gh: FakeGh, invalid: dict) -> None:
-    gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json()) | invalid)
-
-    with pytest.raises(github.GhError):
-        github.pr_view(REPO, 7)
 
 @pytest.mark.parametrize("change", [
     {}, {"draft": False}, {"base": {"ref": "other"}},

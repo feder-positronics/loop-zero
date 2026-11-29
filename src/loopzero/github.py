@@ -25,11 +25,11 @@ from typing import Literal, cast
 from urllib.parse import quote
 
 from loopzero import runners
-from loopzero._proc import SECRET_PATTERNS, Completed, ProcTimeout, ToolMissing, redact, run, secret_forms
+from loopzero._proc import PROXY_ENV, SECRET_PATTERNS, Completed, ProcTimeout, ToolMissing, redact, run, secret_forms
 from loopzero.runners import review_settings
 from loopzero.types import BLOCKING, Finding, LoopZeroError, ReviewResult, is_sha
 
-GH_BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "GH_HOST")
+GH_BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "GH_HOST", *PROXY_ENV)
 GH_ENV = (*GH_BASE_ENV, "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
 APP_TOKEN_HELPER = Path.home() / ".config/loopzero/app-token"
 PR_LOCK_DIR = Path.home() / ".cache/loopzero/pr-locks"
@@ -225,9 +225,8 @@ def _redact_tokens(value: str, token: str = "") -> str:
 def _api_error_detail(args: tuple[str, ...], response: tuple[str | None, dict[str, str], str],
                       stderr: str, token: str, *, message_tail: str | None = None) -> str:
     status, headers, body = response
-    if status is None:
-        match = re.search(r"\bHTTP(?:/\S+)?\s+(\d{3})\b", stderr, re.IGNORECASE)
-        status = match.group(1) if match else "unavailable"
+    if status is None and (match := re.search(r"\bHTTP(?:/\S+)?\s+(\d{3})\b", stderr, re.IGNORECASE)):
+        status = match.group(1)
     request_id = headers.get("x-github-request-id") or "unavailable"
     message = ""
     with suppress(TypeError, ValueError):
@@ -246,7 +245,7 @@ def _api_error_detail(args: tuple[str, ...], response: tuple[str | None, dict[st
     if "://" in path:
         path = path.partition("://")[2].partition("/")[2]
     return _redact_tokens(
-        f"method={_api_method(args)} endpoint=/{path.lstrip('/')} status={status} "
+        f"method={_api_method(args)} endpoint=/{path.lstrip('/')} status={status or 'unavailable'} "
         f"request_id={request_id} message={message}", token
     )
 
@@ -263,9 +262,8 @@ def _read_only(args: tuple[str, ...]) -> bool:
 
 def _app_token_clock() -> float | None:
     """Read elapsed time including suspend, when the OS provides it."""
-    if (clock := getattr(time, "CLOCK_BOOTTIME", None)) is not None:
-        with suppress(OSError):
-            return time.clock_gettime(clock)
+    with suppress(AttributeError, OSError):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
     return None
 
 
@@ -334,13 +332,12 @@ def _retry_pause(delay: float | None, limit: float, *, scoped: bool = True) -> b
 
 
 def retry_after(value: str) -> float | None:
-    try:
+    with suppress(OverflowError, OSError, ValueError):
         if re.fullmatch(r"[0-9]{1,18}", value):
             return float(value)
         date = parsedate_to_datetime(value)
         return max(0.0, date.timestamp() - time.time()) if date.tzinfo is not None else None
-    except (OverflowError, OSError, ValueError):
-        return None
+    return None
 
 
 def _rate_limit_delay(headers: dict[str, str], delay: float | None) -> float | None:
