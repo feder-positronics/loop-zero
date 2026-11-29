@@ -541,8 +541,10 @@ def api_get(endpoint: str, **kwargs) -> object:
 
 
 def job_log(repo: str, job_id: str) -> Completed:
+    selected = _select_token(None, _read_scope.get(), True)
     return run(["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs",
                 "--hostname", "github.com", "--allow-escape-sequences"], cwd=Path.cwd(), env_allowlist=GH_ENV,
+               extra_env={"GH_TOKEN": selected} if selected else None,
                timeout=read_timeout(5), encoding="utf-8", merge_output=True, tail_chars=256 * 1024)
 
 
@@ -921,8 +923,7 @@ def _diff_map(repo: str, number: int, head_sha: str,
         remaining.discard(path)
         if not remaining and (not blocking or anchor is not None):
             return commentable, anchor
-    missing = next((f.path for f in blocking if f.path in remaining), None)
-    if missing is not None and _count >= PR_FILE_LIMIT:
+    if _count >= PR_FILE_LIMIT and (missing := next((f.path for f in blocking if f.path in remaining), None)) is not None:
         pr, detail = _pr_detail(repo, number)
         request = ("gh", "api", endpoint)
         if pr.head_sha != head_sha:
@@ -987,10 +988,9 @@ def post_review(
     """
     author = (pr or pr_view(repo, number)).author
     token = app_token() if token is None else token  # "" means the operator identity
+    event = "APPROVE" if result.verdict == "approve" else "REQUEST_CHANGES"
     if token or (author and author == (publisher or login(token=token))):
         event = "COMMENT"
-    else:
-        event = "APPROVE" if result.verdict == "approve" else "REQUEST_CHANGES"
     payload = {**review_payload(repo, number, head_sha, result, body_prefix), "event": event}
     endpoint = f"repos/{repo}/pulls/{number}/reviews"
     def post(body: dict) -> None:
@@ -1009,19 +1009,16 @@ def post_review(
 def _parse_thread(node: dict, current_head: str | None,
                   publishers: tuple[str, ...]) -> tuple[str, Finding] | None:
     """Read a blocking finding from the first comment by a trusted publisher."""
-    comments = node.get("comments", {}).get("nodes") or []
-    if not comments:
+    if not (comments := node.get("comments", {}).get("nodes")):
         return None
     author = comments[0].get("author") or {}
-    login = str(author.get("login") or "")
     # GraphQL names an App's bot account without REST's "[bot]" suffix.
-    if author.get("__typename") == "Bot":
-        login += "[bot]"
+    suffix = "[bot]" if author.get("__typename") == "Bot" else ""
+    login = str(author.get("login") or "") + suffix
     if not login or login.casefold() not in {p.casefold() for p in publishers}:
         return None
     first_line, _, rest = (comments[0].get("body") or "").partition("\n")
-    match = MARKER_RE.fullmatch(first_line)
-    if not match or (severity := match["severity"]) not in BLOCKING:
+    if not (match := MARKER_RE.fullmatch(first_line)) or (severity := match["severity"]) not in BLOCKING:
         return None
     if current_head is not None and match["head"] != current_head and node.get("isOutdated"):
         return None
@@ -1029,7 +1026,10 @@ def _parse_thread(node: dict, current_head: str | None,
     lines = rest.splitlines()
     heading = next((line for line in lines if line.startswith("**")), lines[0] if lines else "")
     title = re.sub(r"^\*\*\w+:\s*|\*\*$", "", heading).strip()
-    return match["id"], Finding(severity, node.get("path"), node.get("line"), title, rest)
+    path, line = node.get("path"), node.get("line")
+    if moved := re.match(r"Reviewer location (.+):([0-9]{1,10}|None) is not in the diff; anchored here\.\n\n", rest):
+        path, line = moved[1], None if moved[2] == "None" else int(moved[2])
+    return match["id"], Finding(severity, path, line, title, rest)
 
 
 _REPLY_MUTATION = (

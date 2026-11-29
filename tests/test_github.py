@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import pytest
 
-from loopzero import eligibility, github
+from loopzero import eligibility, github, mergify
 from loopzero._proc import Completed, build_env
 from loopzero.types import Finding, ReviewResult
 from tests.conftest import write_fake_tool
@@ -308,17 +308,13 @@ def test_pr_lookup_with_local_head_handles_only_unknown_sha_422(gh: FakeGh, mess
     {"repo": "malformed"}, None,
 ], ids=["changed-ref", "fork", "invalid-repo", "missing-head"])
 def test_pr_for_branch_rejects_changed_or_malformed_detail(gh: FakeGh, head_change):
-    if head_change is None:
-        branch, diagnostic = "lz/x", "malformed PR detail for #7"
-        gh.respond_pr_list([{"number": 7, "url": "u"}], branch=branch)
-    else:
-        branch, diagnostic = "lz/t1", "PR changed during branch lookup"
-        detail = rest_pr_json(pr_json())
-        detail["head"].update(head_change)
-        gh.respond(pr_list_key(), [{"number": 7}])
-        gh.respond(f"api repos/{REPO}/pulls/7", detail)
+    detail = rest_pr_json(pr_json())
+    detail["head"].update(head_change or {})
+    gh.respond(pr_list_key(), [{"number": 7}])
+    gh.respond(f"api repos/{REPO}/pulls/7", detail if head_change is not None else {"number": 7, "url": "u"})
+    diagnostic = "malformed PR detail for #7" if head_change is None else "PR changed during branch lookup"
     with pytest.raises(github.GhError, match=diagnostic):
-        github.pr_for_branch(REPO, branch)
+        github.pr_for_branch(REPO, "lz/t1")
 
 
 @pytest.mark.parametrize("mergeable,merge_state,expected", [
@@ -431,10 +427,9 @@ def test_post_review_payload(gh: FakeGh, raw: str, prefix: str, family: str) -> 
     assert "Global concern" in comments[3]["body"] and "no file" in comments[3]["body"]
     assert "Null deref" in comments[0]["body"] and "x may be None" in comments[0]["body"]
     body = payload["body"]
-    assert "12.3s: **request_changes**" in body
+    assert "12.3s: **request_changes** (1 critical, 2 important, 2 suggestion)" in body
     assert "requested model unknown (effort unknown); CLI-reported model unknown (effort unknown)" in body
     assert body.startswith(prefix + "\n" if prefix else "loopzero primary review")
-    assert "**request_changes** (1 critical, 2 important, 2 suggestion)" in body
     assert loose.title in body and loose.body in body
     assert len(body.encode("utf-8")) < 65_536 and result.raw == raw
     assert "Transcript truncated" not in body and "restricted local review receipt" in body
@@ -478,7 +473,7 @@ def test_publication_qualifies_each_call_from_native_evidence(gh, metadata):
     assert "unqualified-" not in body and "forged-" not in body
 
 
-def test_post_review_counts_only_lf_as_patch_line_break(gh: FakeGh) -> None:
+def test_open_findings_lists_reviewer_lines_from_lf_patch(gh: FakeGh) -> None:
     path = "src/a.py"
     patch = "@@ -1 +1,2 @@\n-old\n+left\u2028right\n+second\n"
     arm_review(gh, files=[{"filename": path, "patch": patch}])
@@ -491,6 +486,9 @@ def test_post_review_counts_only_lf_as_patch_line_break(gh: FakeGh) -> None:
     assert [(c["path"], c["line"]) for c in comments] == [(path, 2), (path, 1)]
     assert "Reviewer location src/a.py:3 is not in the diff" in comments[1]["body"]
     assert "Off-diff suggestion" in payload["body"]
+    gh.respond("api graphql", threads_json(*(thread(c["body"], path=c["path"], line=c["line"]) | {"id": str(i)}
+                                             for i, c in enumerate(comments))))
+    assert [(f.path, f.line) for _, _, f in github.open_findings(REPO, 7, PUBLISHERS)] == [(path, 2), (path, 3)]
 
 
 @pytest.mark.parametrize(("files", "severity", "anchor"), [
@@ -732,8 +730,7 @@ def test_open_blocking_findings_missing_pr_is_gh_error(gh: FakeGh, data: dict) -
         github.open_blocking_findings(REPO, 7, HEAD, PUBLISHERS)
 
 
-def test_api_get_and_login_helpers(fake_bin, tmp_path, monkeypatch) -> None:
-    gh = FakeGh(fake_bin, tmp_path)
+def test_api_get_and_login_helpers(gh: FakeGh, monkeypatch) -> None:
     monkeypatch.setattr(subprocess, "_text_encoding", lambda: "ascii")
     gh.respond("api graphql viewer", '{"data":{"viewer":{"login":"Łódź"}}}', {"data": {"viewer": {}}})
     gh.respond("api repos/acme/widgets", '{"default_branch":"Łódź"}')
@@ -796,12 +793,15 @@ def test_app_token_age_counts_suspend_during_mint_and_retry(gh: FakeGh, tmp_path
     assert [c["token"] for c in gh.calls] == ["operator-token", "synthetic-token-2", "synthetic-token-3"]
 
 
-def test_app_helper_failure_falls_back_to_operator(gh: FakeGh, monkeypatch, app_token_helper) -> None:
-    app_token_helper("exit 1\n")
+@pytest.mark.parametrize("app", [True, False], ids=["app", "failed-helper"])
+def test_job_log_uses_the_github_read_credential(gh: FakeGh, monkeypatch, app_token_helper, app) -> None:
+    app_token_helper("echo synthetic-app-token\n" if app else "exit 1\n")
     monkeypatch.setenv("GH_TOKEN", "operator-token")
     gh.respond("api repos/acme/widgets", {})
+    gh.respond(f"api repos/{REPO}/actions/jobs/123/logs", "FAILED tests/test_example.py::test_case - AssertionError\n")
     github.api_get("repos/acme/widgets")
-    assert gh.calls[0]["token"] == "operator-token"
+    assert mergify._job_failure(REPO, "123") == "'tests/test_example.py::test_case'"
+    assert [call["token"] for call in gh.calls] == ["synthetic-app-token" if app else "operator-token"] * 2
 
 
 def test_marker_parser_and_finding_ids() -> None:
