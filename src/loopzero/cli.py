@@ -499,47 +499,59 @@ def _validation_section(wt: Path, head: str, config: Config) -> str:
 
 _CHECKS_START = "<!-- loopzero:checks:start -->"
 _CHECKS_END = "<!-- loopzero:checks:end -->"
-_SECTION_START = r"^ {0,3}##[ \t]+"
-_SECTION_END = rf"(?={_SECTION_START}|\Z)"
-_TASK_EVIDENCE = re.compile(rf"{_SECTION_START}(Validation|Review)(?:[ \t]+#+)?[ \t]*(?:\n|\Z)(.*?){_SECTION_END}", re.MULTILINE | re.DOTALL)
+_EVIDENCE_NAMES = {"Validation", "Review"}
+_RECONCILE_TASK = "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr"
+_UNDERLINE = r" {0,3}(?:=+|-+)[ \t]*(?:\n|\Z)"
+_BLOCK_START = r"#{1,6}(?:[ \t]|$)|[<>]|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"
+_PARAGRAPH_LINE = rf"^ {{0,3}}(?!(?:{_BLOCK_START})|{_UNDERLINE})\S[^\n]*\n"
+_PR_HEADINGS = re.compile(
+    rf"^ {{0,3}}##[ \t]+([^\n]*)(?:\n|\Z)|((?:{_PARAGRAPH_LINE})+)({_UNDERLINE})?", re.MULTILINE,
+)
 
 
 def _visible_pr_markdown(body: str) -> str:
     # Preserve offsets and single-line metadata markers while masking hidden headings.
     fence = r"^ {0,3}((`|~)\2{2,}+)[^\n]*\n.*?(?:^ {0,3}\1\2*[ \t]*$|\Z)"
-    comment = r"^ {0,3}(?=<!--).*?(?:-->[^\n]*|\Z)"
+    comment = r"^ {0,3}<!--(?:(?!-->)[^\n])*\n.*?(?:-->[^\n]*|\Z)"
+    return re.sub(f"{fence}|{comment}", lambda match: re.sub(r"[^\n]", " ", match[0]),
+                  body, flags=re.MULTILINE | re.DOTALL)
 
-    def mask(match: re.Match[str]) -> str:
-        text = match[0]
-        return " " * len(text) if "\n" in text else text
 
-    return re.sub(f"{fence}|{comment}", mask, body, flags=re.MULTILINE | re.DOTALL)
+def _pr_sections(prose: str) -> Iterator[tuple[str | None, int, int, int]]:
+    section = None, 0, 0
+    for match in _PR_HEADINGS.finditer(prose):
+        if match[1] is None and match[3] is None:
+            continue
+        yield *section, match.start()
+        name = (" ".join(match[2].split()) if match[3]
+                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", match[1].rstrip(" \t")))
+        section = name, match.start(), match.end()
+    yield *section, len(prose)
+
+
+def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
+    return next(((start, end) for title, _, start, end in _pr_sections(prose) if title == name), None)
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str) -> str:
     """Refresh only generated checks; the live body owns existing PR prose."""
     body = existing.replace("\r\n", "\n")
     block = f"{_CHECKS_START}\n{_validation_section(wt, head, config)}\n{_CHECKS_END}"
-    match = next((section for section in _TASK_EVIDENCE.finditer(_visible_pr_markdown(body)) if section[1] == "Validation"), None)
-    if match is None:
+    prose = _visible_pr_markdown(body)
+    if (section := _pr_evidence(prose, "Validation")) is None:
         return _validate_pr_body_size(f"{body.rstrip()}\n\n## Validation\n{block}\n")
-    content = body[match.start(2):match.end(2)]
-    before, start, after = match[2].partition(_CHECKS_START)
-    if start or _CHECKS_END in match[2]:
-        middle, end, suffix = after.partition(_CHECKS_END)
-        if not end or _CHECKS_END in before or _CHECKS_END in suffix or _CHECKS_START in after:
+    start, end = section
+    content, visible = body[start:end], prose[start:end]
+    if markers := list(re.finditer(f"{_CHECKS_START}|{_CHECKS_END}", visible)):
+        if [marker[0] for marker in markers] != [_CHECKS_START, _CHECKS_END]:
             raise CliError("malformed loopzero checks block: fix the marker pair in Validation in the PR description on GitHub")
-        content = content[:len(before)] + block + content[len(before + start + middle + end):]
+        content = content[:markers[0].start()] + block + content[markers[1].end():]
     else:
-        # Replace only our placeholder, retaining behavioral evidence.
-        placeholders = re.finditer(
-            r"^\((?:filled by `loopzero check`|no `loopzero check` run recorded)\)\n?",
-            match[2], flags=re.MULTILINE,
-        )
-        for placeholder in reversed(list(placeholders)):
+        placeholder_line = r"(?m)^\((?:filled by `loopzero check`|no `loopzero check` run recorded)\)\n?"
+        for placeholder in reversed(list(re.finditer(placeholder_line, visible))):
             content = content[:placeholder.start()] + content[placeholder.end():]
         content = block + "\n" + ("\n" + content.lstrip("\n") if content.strip() else "\n")
-    return _validate_pr_body_size(body[:match.start(2)].removesuffix("\n") + "\n" + content + body[match.end():])
+    return _validate_pr_body_size(body[:start].removesuffix("\n") + "\n" + content + body[end:])
 
 
 def _validate_pr_body_size(body: str) -> str:
@@ -551,25 +563,23 @@ def _validate_pr_body_size(body: str) -> str:
 
 
 def _seed_task_evidence(task: str, body: str) -> str:
-    present = {section[1] for section in _TASK_EVIDENCE.finditer(_visible_pr_markdown(body))}
-    missing = [task[section.start():section.end()].rstrip()
-               for section in _TASK_EVIDENCE.finditer(_visible_pr_markdown(task)) if section[1] not in present]
+    present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body))}
+    missing = [task[heading:end].rstrip() for name, heading, _, end in _pr_sections(_visible_pr_markdown(task))
+               if name in _EVIDENCE_NAMES - present]
     return "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
 
 
 def _section_order(local, live, baseline, live_only, digest, unordered):
     order = list(live)
+    common = local.keys() & live.keys()
     by_key = {digest(repr(part)): part for part in local.keys() | live.keys()}
     if baseline.keys() - by_key.keys() - live_only:
         # A shared heading disappeared and each side may have replaced it.
         added = {part for key, part in by_key.items()
-                 if key not in baseline and part[0] not in {None, "Validation", "Review"}}
-        task_added, live_added = added - live.keys(), added - local.keys()
-        if task_added and live_added:
-            headings = ", ".join(sorted({name for name, _ in task_added | live_added}))
-            raise CliError(f"PR description conflict in sections {headings}: "
-                           "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr")
-    common = local.keys() & live.keys()
+                 if key not in baseline and part[0] is not None and part[0] not in _EVIDENCE_NAMES}
+        if added - live.keys() and added - local.keys():
+            headings = ", ".join(sorted({name for name, _ in added - common}))
+            raise CliError(f"PR description conflict in sections {headings}: {_RECONCILE_TASK}")
     previous_order = [by_key[key] for key in baseline if key not in live_only and by_key.get(key) in common]
     shared = set(previous_order)
     task_order = [part for part in local if part in shared]
@@ -578,8 +588,8 @@ def _section_order(local, live, baseline, live_only, digest, unordered):
     if task_order != live_order and (unordered or task_order != previous_order):
         if unordered or live_order != previous_order:
             headings = ", ".join(part[0] for part, other in zip(task_order, live_order, strict=True) if part != other)
-            raise CliError(f"PR description conflict in section order{f' ({headings})' if unordered else ''}: "
-                           "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr")
+            detail = f" ({headings})" if unordered else ""
+            raise CliError(f"PR description conflict in section order{detail}: {_RECONCILE_TASK}")
         reordered = iter(task_order)
         order = [next(reordered) if part in shared else part for part in order]
     # Insert before the next task heading without shifting the live headings relative to each other.
@@ -593,35 +603,27 @@ def _section_order(local, live, baseline, live_only, digest, unordered):
 
 def _sync_task_narrative(task: str, existing: str) -> str:
     """Merge each narrative part against its last shared text."""
-    pattern = re.compile(rf"{_SECTION_START}([^\n]*)(?:\n|\Z).*?{_SECTION_END}", re.MULTILINE | re.DOTALL)
-
     def parts(body: str) -> dict[tuple[str | None, int], str]:
-        prose = _visible_pr_markdown(body)
-        prefix = body[:first.start()] if (first := pattern.search(prose)) else body
-        result: dict[tuple[str | None, int], str] = {(None, 0): prefix.rstrip()}
-        counts: dict[str, int] = {}
-        for match in pattern.finditer(prose):
-            name = re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", match[1].rstrip(" \t"))
+        result, counts = {}, {}
+        for name, heading, _, end in _pr_sections(_visible_pr_markdown(body)):
             index = counts.get(name, 0)
-            result[name, index] = body[match.start():match.end()].rstrip()
+            result[name, index] = body[heading:end].rstrip()
             counts[name] = index + 1
         return result
 
     def digest(value: str) -> str:
         return hashlib.sha256(value.encode()).hexdigest()[:16]
 
-    local = parts(task)
-    live = parts(existing.replace("\r\n", "\n"))
-    prefix = live[None, 0]
+    existing = existing.replace("\r\n", "\n")
     marker = r"^<!-- loopzero:task-(?:sections [0-9a-f ]+|sync (ordered )?((?:[0-9a-f]{16}:[0-9a-f]{16} )*))-->$"
-    prior = re.search(marker, _visible_pr_markdown(prefix), re.MULTILINE)
-    baseline = {}
+    prior = re.search(marker, _visible_pr_markdown(existing), re.MULTILINE)
     has_baseline = bool(prior and prior[2] is not None)
+    baseline = dict(pair.split(":") for pair in prior[2].split()) if has_baseline else {}
     if prior:
-        before, after = prefix[:prior.start()], prefix[prior.end():]
-        live[None, 0] = (before.removesuffix("\n\n") + after if before else after.removeprefix("\n\n")).rstrip()
-        baseline = dict(pair.split(":") for pair in (prior[2] or "").split())
+        before, after = existing[:prior.start()], existing[prior.end():]
+        existing = before.removesuffix("\n\n") + after if before else after.removeprefix("\n\n")
 
+    local, live = parts(task), parts(existing)
     content = []
     fingerprints = {}
     empty = digest("")
@@ -629,7 +631,7 @@ def _sync_task_narrative(task: str, existing: str) -> str:
     for part in _section_order(local, live, baseline, live_only, digest, unordered=has_baseline and not prior[1]):
         name, _ = part
         current, proposed = live.get(part, ""), local.get(part, "")
-        if name in {"Validation", "Review"}:
+        if name in _EVIDENCE_NAMES:
             content.append(current)
             continue
         key = digest(repr(part))
@@ -638,8 +640,7 @@ def _sync_task_narrative(task: str, existing: str) -> str:
         default = proposed_hash if not has_baseline and current else empty
         previous = baseline.get(key, default)
         if proposed_hash != previous and current_hash not in {previous, proposed_hash}:
-            raise CliError(f"PR description conflict in {name or 'the preamble'}: "
-                           "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr")
+            raise CliError(f"PR description conflict in {name or 'the preamble'}: {_RECONCILE_TASK}")
         content.append(current if proposed_hash == previous else proposed)
         # An empty task hash records a live-only heading without making it shared.
         if proposed or (name is not None and content[-1]):
@@ -666,13 +667,12 @@ def _require_pr_details(wt: Path, task: str) -> None:
 def _append_review(body: str, result: ReviewResult) -> str:
     """Append one compact review record under Review, replacing its placeholder."""
     line = f"- {result.kind}, {result.family}, {result.head[:12]}, {result.verdict}"
-    match = next((section for section in _TASK_EVIDENCE.finditer(_visible_pr_markdown(body)) if section[1] == "Review"), None)
-    if not match:
+    if (section := _pr_evidence(_visible_pr_markdown(body), "Review")) is None:
         return f"{body.rstrip()}\n\n## Review\n{line}\n"
-    existing = re.sub(r"^\(filled by `loopzero review`\)[ \t]*(?:\n+|$)", "", body[match.start(2):match.end(2)]).rstrip()
-    if existing:
-        line = f"{existing}\n{line}"
-    return (body[:match.start(2)].removesuffix("\n") + "\n" + line + "\n\n" + body[match.end():]).rstrip() + "\n"
+    start, end = section
+    existing = re.sub(r"^\(filled by `loopzero review`\)[ \t]*(?:\n+|$)", "", body[start:end]).rstrip()
+    line = "\n".join(filter(None, (existing, line)))
+    return (body[:start].removesuffix("\n") + "\n" + line + "\n\n" + body[end:]).rstrip() + "\n"
 
 
 def _refresh_pr_checks(wt: Path, config: Config) -> None:

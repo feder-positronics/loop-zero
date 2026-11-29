@@ -553,6 +553,7 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
 
 FENCED_EXAMPLE = "~~~~markdown\n## Context and goal\n<!-- loopzero:checks:start -->\nExample\n<!-- loopzero:checks:end -->\n~~~~"
 HIDDEN_EXAMPLE = "<!--\n## Validation\nHidden example.\n-->\n\n"
+MANUAL_VALIDATION = "# PR\n\n## Validation\nManual validation evidence.\n"
 LIVE_PR_BODY = (
     "# Owner-edited title\n\nRollback: restore the previous release.\n\n## Acceptance\n- Updated acceptance on GitHub.\n\n"
     "##{gap}Validation\n<!-- loopzero:checks:start -->\nStale checks.\n<!-- loopzero:checks:end -->\n\n"
@@ -573,25 +574,38 @@ LIVE_PR_BODY = (
     pytest.param("check", "Note: <!-- opens a comment.\n\n" + LIVE_PR_BODY.format(gap=" "), False, " ", id="midline-opener"),
     ("check", "# PR\n\n## Checks\nLegacy summary.\n\n## Validation  \nHuman evidence.\n\n## Review\nApproved.\n", True, " "),
     *((command, "# PR\n\n## Validation" + suffix, True, " ") for command, suffix in (("check", ""), ("check", " ##"), ("pr", " ##"))),
+    *((command, MANUAL_VALIDATION, True, " ") for command in ("pr", "refresh")),
 ])
 def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advance, gap):
     git(wt, "push", "-q", "-u", "origin", "lz/t1")
     original_head = head_of(wt)
+    legacy = live == MANUAL_VALIDATION
+    if legacy:
+        cfg = cli._load_config(SimpleNamespace(command="check", config=None), wt)
+        stages = tuple(CheckResult(command, 0, 0.0, "") for command in cfg.checks)
+        cli._save_report(wt, CheckReport(original_head, False, stages))
+        live += f"\n<!-- loopzero:checks:start -->\nRecorded for `{original_head[:12]}`\n- `echo ok`: exit 0\n<!-- loopzero:checks:end -->\n"
     arm_pr_body_patch(gh, original_head, body=live)
-    expect_cli(capsys, 0, command)
+    if command == "refresh":
+        cli._refresh_pr_checks(wt, cfg)
+    else:
+        expect_cli(capsys, 0, command)
     body = json.loads(gh.calls[-1]["--input"])["body"]
-    if HIDDEN_EXAMPLE in live:
-        assert HIDDEN_EXAMPLE in body
+    assert HIDDEN_EXAMPLE not in live or HIDDEN_EXAMPLE in body
     assert body.replace(HIDDEN_EXAMPLE, "").count(f"##{gap}Validation") == 1 and "Stale checks." not in body
     if advance:
-        commit_file(wt, "feature.py", "print('new')\n", "new behavior")
+        if legacy:
+            assert_contains(body, "unverified", "run `loopzero check`", "Manual validation evidence.")
+        else:
+            commit_file(wt, "feature.py", "print('new')\n", "new behavior")
         head = head_of(wt)
         gh.respond_pr_list([pr_json(headRefOid=head, body=body)])
         expect_cli(capsys, 0, "check")
         updated = json.loads(gh.calls[-1]["--input"])["body"]
-        assert original_head[:12] not in updated and head[:12] in updated
+        assert f"Recorded for `{head[:12]}`\n- `echo ok`: exit 0" in updated
+        assert "unverified" not in updated and (legacy or original_head[:12] not in updated)
         assert updated.count("Recorded for") == 1 and updated.count("## Validation") == 1
-        evidence = ("Retained browser proof.", "Human evidence.", "Approved.", "## Checks\nLegacy summary.")
+        evidence = ("Retained browser proof.", "Human evidence.", "Approved.", "## Checks\nLegacy summary.", "Manual validation evidence.")
         assert all(text in updated for text in evidence if text in live)
         return
 
@@ -628,24 +642,30 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
         live = live.replace(moved.rstrip(), "").replace(anchor, moved + anchor)
     if change == "legacy-evidence":
         live += "\n" + original[original.index("## Validation"):]
-    arm_pr_body_patch(gh, head, body=live.replace("- [ ] Run migration.", "- [x] Run migration."))
     conflict = change in {"conflict", "legacy-task", "legacy-live"}
     expected = ("section order", "Prerequisites", "Migration") if change.startswith("legacy") else ("section order",)
-    expect_cli(capsys, int(conflict), "pr", stderr_contains=expected if conflict else ())
+    body = sync_test_draft(gh, capsys, head, live.replace("- [ ] Run migration.", "- [x] Run migration."),
+                           conflict=expected if conflict else ())
     if not conflict:
-        body = json.loads(gh.calls[-1]["--input"])["body"]
         assert body.index("Take backup.") < body.index("Run migration.")
         assert_contains(body, "- [x] Run migration.", "loopzero:task-sync ordered ")
-        arm_pr_body_patch(gh, head, body=body)
-        expect_cli(capsys, 0, "pr")
+        assert sync_test_draft(gh, capsys, head, body) is None
     assert gh.calls[-1]["argv"][:2] == ["api", f"repos/{REPO}/pulls/7"] and "--input" not in gh.calls[-1]
 
 
-@pytest.mark.parametrize("change", ["task-preamble", "live-preamble", "shared-preamble", "notes-collision", "renamed-acceptance", "preserved-live-heading"])
-def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
+@pytest.mark.parametrize("change,deployment", [
+    *((change, "") for change in ("task-preamble", "live-preamble", "shared-preamble", "notes-collision",
+                                  "renamed-acceptance", "preserved-live-heading", "overview")),
+    ("setext", "Deployment\n----------\n"),
+    ("setext", "Deployment\nplan\n==========\n"),
+])
+def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, deployment):
     task = cli.worktree.task_file(wt)
-    preamble = "" if change == "shared-preamble" else "Deploy Tuesday.\n\n"
-    original = task.read_text().replace("## Notes\n", "").replace("## Context and goal", preamble + "## Context and goal")
+    independent = change in {"overview", "setext"}
+    preamble = "" if independent or change == "shared-preamble" else "Deploy Tuesday.\n\n"
+    example = "\n\n---\n\n```\nExample\n===\n```"
+    notes = f"## Notes\nOriginal notes.{example}\n\n{deployment}Original deployment.\n" if independent else ""
+    original = task.read_text().replace("## Notes\n", notes).replace("## Context and goal", preamble + "## Context and goal")
     legacy = "## Legacy rollout\nRelease checklist.\n\n"
     if change == "preserved-live-heading":
         original = original.replace("## Acceptance", legacy + "## Acceptance")
@@ -655,8 +675,13 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
     expect_cli(capsys, 0, "pr")
     published = json.loads(gh.calls[-1]["--input"])["body"]
     edited = original.replace("The feature prints its greeting.", "The feature prints a new greeting.")
+    overview = "## Overview\n\nSummary from GitHub."
     live = published
-    if change == "notes-collision":
+    if independent:
+        edited = edited.replace("Original notes.", "Updated notes.")
+        live = live.replace("Original deployment.", "Updated deployment.") if deployment else live.replace(
+            "<!-- loopzero:task-sync ", overview + "\n\n<!-- loopzero:task-sync ", 1)
+    elif change == "notes-collision":
         live += "\n## Notes\nOwner evidence only on GitHub.\n"
         edited += "\n## Notes\nDeployment details from the task.\n"
     elif change == "renamed-acceptance":
@@ -664,10 +689,9 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
         edited = edited.replace("## Acceptance", "## Definition of done\nReceipts in Europe.")
     elif change == "preserved-live-heading":
         browser = "## Browser evidence\nVerified on GitHub."
-        arm_pr_body_patch(gh, head, body=published.replace("Deploy Tuesday.", "Deploy Thursday.") + "\n" + browser + "\n")
         task.write_text(edited)
-        expect_cli(capsys, 0, "pr")
-        live = json.loads(gh.calls[-1]["--input"])["body"].replace(legacy, "")
+        live = sync_test_draft(gh, capsys, head, published.replace("Deploy Tuesday.", "Deploy Thursday.") + "\n" + browser + "\n")
+        live = live.replace(legacy, "")
         edited = edited.replace(legacy, "## Monitoring\nWatch release alerts.\n\n")
     elif change == "live-preamble":
         live = published.replace("Deploy Tuesday.", "Deploy Thursday.")
@@ -676,26 +700,24 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change):
         if change == "shared-preamble":
             live = published.replace("## Context and goal", "Deploy Thursday.\n\n## Context and goal")
     task.write_text(edited)
-    arm_pr_body_patch(gh, head, body=live)
-    before = len(gh.calls)
     if change in {"notes-collision", "renamed-acceptance"}:
         headings = ("Notes",) if change == "notes-collision" else ("Definition of done", "Billing acceptance criteria")
-        expect_cli(capsys, 1, "pr", stderr_contains=("conflict", *headings))
-        assert not any("--input" in call for call in gh.calls[before:])
+        sync_test_draft(gh, capsys, head, live, conflict=("conflict", *headings))
     else:
-        expect_cli(capsys, 0, "pr")
-        synced = json.loads(gh.calls[-1]["--input"])["body"]
-        assert_contains(synced, "Deploy Thursday.", "The feature prints a new greeting.")
-        assert "Deploy Tuesday." not in synced
+        synced = sync_test_draft(gh, capsys, head, live)
+        assert "The feature prints a new greeting." in synced
+        if independent:
+            assert_contains(synced, "Updated notes." + example, deployment + "Updated deployment." if deployment else overview)
+            assert "Original notes." not in synced and synced.count("<!-- loopzero:task-sync ") == 1
+            assert sync_test_draft(gh, capsys, head, synced) is None
+        else:
+            assert "Deploy Thursday." in synced and "Deploy Tuesday." not in synced
         if change == "preserved-live-heading":
             assert_contains(synced, browser, "## Monitoring\nWatch release alerts.")
             assert "## Legacy rollout" not in synced
         if change == "live-preamble":
             task.write_text(edited.replace("Deploy Tuesday.", "Deploy Friday."))
-            arm_pr_body_patch(gh, head, body=synced)
-            before = len(gh.calls)
-            expect_cli(capsys, 1, "pr", stderr_contains=("preamble", "conflict"))
-            assert not any("--input" in call for call in gh.calls[before:])
+            sync_test_draft(gh, capsys, head, synced, conflict=("preamble", "conflict"))
 
 
 def test_delayed_check_preserves_review_summary(wt, gh, fake_bin, tmp_path, monkeypatch):
@@ -1324,30 +1346,26 @@ def test_pr_does_not_publish_validation_on_a_draft_created_at_another_head(wt, g
     assert_contains(body, "## Rollout\nSkip migration.", "  ## Live notes\nKeep this.")
 
 
-def test_pr_rejects_existing_target_mismatch_before_push(wt, repo, gh, capsys, head):
-    git(wt, "push", "origin", "lz/t1")
-    git(wt, "commit", "--allow-empty", "-m", "Advance task")
-    arm_pr_body_patch(gh, head, baseRefName="release")
-    gh.respond_pr_view(pr_json(headRefOid=head_of(wt), baseRefName="release"))
-
-    expect_cli(capsys, 1, "pr", stdout="", stderr_contains=("on release; rerun loopzero pr",))
-    assert git(repo.parent / "origin.git", "rev-parse", "lz/t1").strip() == head
-    assert not any(map(wrote, gh.calls))
-
-
-@pytest.mark.parametrize("command,live", [
-    ("pr", {"headRefOid": "b" * 40}),
-    ("pr", {"baseRefName": "release"}),
-    ("check", {"baseRefName": "release"}),
+@pytest.mark.parametrize("command,initial,live", [
+    ("pr", {}, {"headRefOid": "b" * 40}),
+    ("pr", {}, {"baseRefName": "release"}),
+    ("check", {}, {"baseRefName": "release"}),
+    ("pr", {"baseRefName": "release"}, {"baseRefName": "release"}),
 ])
-def test_pr_body_mutation_rechecks_live_head_and_target(wt, gh, capsys, head, command, live):
-    arm_pr_body_patch(gh, head)
-    gh.respond_pr_view(pr_json(**({"headRefOid": head} | live)))
-    if command == "check":
+def test_pr_body_mutation_checks_head_and_target(wt, repo, gh, capsys, head, command, initial, live):
+    if initial or command == "check":
         git(wt, "push", "-q", "-u", "origin", "lz/t1")
+    if initial:
+        git(wt, "commit", "--allow-empty", "-m", "Advance task")
+    arm_pr_body_patch(gh, head, **initial)
+    gh.respond_pr_view(pr_json(**({"headRefOid": head_of(wt)} | live)))
+    if command == "check":
         cli._refresh_pr_checks(wt, config.load(wt / "workflow.toml"))
     else:
-        expect_cli(capsys, 1, "pr", stdout="", stderr_contains=("rerun loopzero pr",))
+        diagnostic = "on release; rerun loopzero pr" if initial else "rerun loopzero pr"
+        expect_cli(capsys, 1, "pr", stdout="", stderr_contains=(diagnostic,))
+    if initial:
+        assert git(repo.parent / "origin.git", "rev-parse", "lz/t1").strip() == head
     assert not any(map(wrote, gh.calls))
 
 
@@ -1607,6 +1625,15 @@ def arm_draft_validation(gh: FakeGh, wt: Path, head: str, *, body: str | None = 
 def arm_pr_body_patch(gh: FakeGh, head: str, *, branch: str = "lz/t1", **fields) -> None:
     gh.respond_pr_list([pr_json(headRefOid=head, **fields)], branch=branch)
     gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {})
+
+
+def sync_test_draft(gh, capsys, head, body, *, conflict=()):
+    arm_pr_body_patch(gh, head, body=body)
+    before = len(gh.calls)
+    expect_cli(capsys, int(bool(conflict)), "pr", stderr_contains=conflict)
+    patches = [call["--input"] for call in gh.calls[before:] if "--input" in call]
+    assert len(patches) <= int(not conflict)
+    return json.loads(patches[0])["body"] if patches else None
 
 
 def arm_pr(gh: FakeGh, head: str, *, branch: str = "lz/t1", **over) -> None:
@@ -5457,33 +5484,6 @@ def test_mergify_queue_retries_stop_at_merge_deadline(wt, gh, capsys, monkeypatc
     assert (budgets, sleeps) == ([1.0], [1.0])
     assert "timed out waiting for Mergify to land PR #7" in out and not any(
         call["argv"][:2] == ["api", f"repos/{REPO}/issues/7/comments"] for call in gh.calls)
-
-
-@pytest.mark.parametrize("refresh", ["resync", "automatic"])
-def test_pr_marks_legacy_same_head_check_unverified(wt, gh, capsys, refresh, head):
-    config = cli._load_config(SimpleNamespace(command="check", config=None), wt)
-    live = ("# PR\n\n## Validation\nManual validation evidence.\n\n"
-            "<!-- loopzero:checks:start -->\n"
-            f"Recorded for `{head[:12]}`\n- `echo ok`: exit 0\n"
-            "<!-- loopzero:checks:end -->\n")
-    arm_pr_body_patch(gh, head, body=live)
-    stages = tuple(CheckResult(command, 0, 0.0, "") for command in config.checks)
-    cli._save_report(wt, CheckReport(head, False, stages))
-    git(wt, "push", "-q", "-u", "origin", "lz/t1")
-
-    if refresh == "resync":
-        expect_cli(capsys, 0, "pr")
-    else:
-        cli._refresh_pr_checks(wt, config)
-    draft = json.loads(gh.calls[-1]["--input"])["body"]
-    assert "unverified" in draft and "run `loopzero check`" in draft
-    assert "Manual validation evidence." in draft
-
-    gh.respond_pr_list([pr_json(headRefOid=head, body=draft)])
-    assert run(capsys, "check")[0] == 0
-    draft = json.loads(gh.calls[-1]["--input"])["body"]
-    assert "unverified" not in draft
-    assert_contains(draft, f"Recorded for `{head[:12]}`\n- `echo ok`: exit 0", "Manual validation evidence.")
 
 
 @pytest.mark.parametrize("live,reviewed,expected", [
