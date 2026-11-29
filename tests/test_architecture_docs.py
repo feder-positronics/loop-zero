@@ -19,6 +19,9 @@ def base(git_repo):
         path = git_repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# Current\n")
+    cli_args = git_repo / "src/loopzero/_cli_args.py"
+    cli_args.parent.mkdir(parents=True)
+    cli_args.write_text("def build_parser():\n    return 'public'\n\ndef _fix():\n    return 1\n")
     git(git_repo, "add", ".")
     git(git_repo, "commit", "-m", "architecture base")
     return git(git_repo, "rev-parse", "HEAD").strip()
@@ -50,8 +53,7 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
         (git_repo / "docs/ARCHITECTURE.md").write_text("# New authority explained\n")
     if sync in {"trailer", "empty", "short", "squash"}:
         reason = {"empty": "", "short": "Same boundary"}.get(sync, "New wording preserves the documented authority boundary.")
-        git(git_repo, "add", ".")
-        git(git_repo, "commit", "-m", "Update\n\nArchitecture-Review: unchanged; " + reason)
+        git(git_repo, "commit", "-am", "Update\n\nArchitecture-Review: unchanged; " + reason)
     if sync == "squash":
         git(git_repo, "checkout", "main")
         git(git_repo, "merge", "--squash", "authored")
@@ -70,6 +72,8 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "`[ref](missing.md)`", "`` `[ref](missing.md)` ``", "[`ref`](code`name`.md)",
                                      "API\n===\n\n[ref](#api)\n\nCLI\n---\n\n[ref](#cli)",
                                      "[guide](/docs/ARCHITECTURE.md)", "[Guide][guide]\n\n[guide]: absent.md",
+                                     "[Guide][guide]\n\n[guide]:\n  absent.md",
+                                     "[Guide][guide]\n\n[guide]:\n```\n```\nmissing.md",
                                      "## Install [Git](https://git-scm.com)\n\n[ref](#install-git)",
                                      "# Alpha\n# Alpha-1\n# Alpha\n\n[ref](#alpha-2)",
                                      "[![G](https://example.org/badge)](absent.md)", "[![G](https://example.org/badge)](README.md)",
@@ -77,6 +81,8 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "[ref](#absent-installation)\n\n<!--\n## Absent installation\n```\n\n    -->",
                                      "    [Guide](missing.md)\n\nExample\n\n    [Guide](missing.md)\n\n\t[Guide](missing.md)",
                                      "Text\n    [ref](absent.md)", "100. Item\n\n     [ref](absent.md)",
+                                     "1. Example\n\n       [ref](missing.md)",
+                                     "1. Example\n\n   [ref](absent.md)",
                                      "1.  Example:\n\n    ```md\n    # Example\n\n    [Guide](guide.md)\n    ```",
                                      "1.  Example:\n\n    ```md\n\n[ref](absent.md)",
                                      "## _Quick_ install\n## __Quick__ start\n## *Quick* tour\n## **Quick** setup\n"
@@ -92,12 +98,6 @@ def test_local_links_even_with_guide_update(git_repo, base, markdown):
 
 def test_interface_comparison_requires_valid_base_and_only_watches_public_changes(git_repo, base):
     path = git_repo / "src/loopzero/_cli_args.py"
-    path.parent.mkdir(parents=True)
-    path.write_text("def build_parser():\n    return 'public'\n\ndef _fix():\n    return 1\n")
-    git(git_repo, "add", ".")
-    git(git_repo, "commit", "-m", "public surface\n\nArchitecture-Review: unchanged; "
-        "Existing guide already describes this command interface.")
-    base = git(git_repo, "rev-parse", "HEAD").strip()
     path.write_text(path.read_text().replace("return 1", "return 2"))
     assert run(git_repo, base).returncode == 0
     assert run(git_repo, "not-a-revision").returncode == 1

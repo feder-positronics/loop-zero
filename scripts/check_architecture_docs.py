@@ -62,6 +62,7 @@ def outside_code_blocks(text):
             if not fence and (run[0] == "~" or "`" not in rest):
                 fence = run
                 blank = indented_code = False
+                yield ""
                 continue
             if fence and run.startswith(fence) and not rest.strip():
                 fence = ""
@@ -73,7 +74,7 @@ def outside_code_blocks(text):
         if not list_indent:
             item = re.match(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=\S)", expanded)
             list_indent = item.end() if item else 0
-        indented_code = indent >= 4 and not list_indent and (blank or indented_code)
+        indented_code = indent >= list_indent + 4 and (blank or indented_code)
         blank = False
         yield "" if indented_code else line
 
@@ -117,7 +118,7 @@ def link_errors(root):
             r"\[!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^<()\n]|\([^()\n]*\))*\)\]" + inline_target,
             text))
         links.extend(re.finditer(
-            r'''^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:<([^<>\n]+)>|([^\s<>]+))'''
+            r'''^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:\n[ \t]*)?(?:<([^<>\n]+)>|([^\s<>]+))'''
             r'''(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$''',
             text, re.MULTILINE))
         for link in links:
