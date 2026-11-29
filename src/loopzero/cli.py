@@ -1478,7 +1478,7 @@ def _ready(  # noqa: C901 - wait and draft activation paths share one readiness 
             print(f"marked ready; waiting for required checks: {', '.join(waiting)}{pending}; {NEXT_WAIT}")
             return 3
         print("marked ready; " + "; ".join(readiness.reasons))
-    if args.wait is not None and (kicked or _pending_checks(readiness, allow_skipped=not pr.is_draft)):
+    if args.wait is not None and (kicked or _pending_checks(readiness, allow_skipped=True)):
         if (waited := wait(pr, kicked=kicked, shown=_by_check(readiness, readiness.reasons) if kicked else (),
                            initial=None if kicked else readiness)) is None:
             return 3
@@ -1677,7 +1677,7 @@ def _wait_for_checks(
             print("marked ready; " + "; ".join(readiness.reasons))
             return _wait_for_checks(wt, config, pr, timeout, kicked=True, started=started,
                                     shown=_by_check(readiness, readiness.reasons), args=args, bounded=bounded)
-        pending = _pending_checks(readiness, allow_skipped=kicked or (args.command == "ready" and not current.is_draft))
+        pending = _pending_checks(readiness, allow_skipped=kicked or args.command == "ready")
         if pending or readiness.ready:
             _print_wait_changes(shown, shown := _by_check(readiness, pending))
         if not pending:
