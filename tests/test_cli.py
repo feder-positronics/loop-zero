@@ -651,16 +651,22 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
 
 @pytest.mark.parametrize("change,deployment", [
     *((change, "") for change in ("task-preamble", "live-preamble", "shared-preamble", "notes-collision",
-                                  "renamed-acceptance", "independent-renames", "preserved-live-heading", "overview")),
+                                  "renamed-acceptance", "independent-renames", "preserved-live-heading", "overview",
+                                  "list-fence", "ordered-fence", "unclosed-fence")),
     ("setext", "Deployment\n----------\n"),
     ("setext", "Deployment\nplan\n==========\n"),
     *(("rollout", heading) for heading in ("# Rollout\n", "## Rollout\n", "Rollout\n=\n", "Rollout\n-\n")),
 ])
 def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, deployment):
     task = cli.worktree.task_file(wt)
-    independent = change in {"overview", "setext"}
+    examples = {
+        "list-fence": "\n\n- ```markdown\n  ## Validation\n  Example\n  ```",
+        "ordered-fence": "\n\n1) ~~~~markdown\n   ~~~\n   ## Validation\n   Example\n     ~~~~",
+        "unclosed-fence": "\n\n- ```markdown\n  ## Validation\n  Example",
+    }
+    independent = change in {"overview", "setext"} or change in examples
     preamble = "" if independent or change == "shared-preamble" else "Deploy Tuesday.\n\n"
-    example = "\n\n---\n\n```\nExample\n===\n```"
+    example = examples.get(change, "\n\n---\n\n```\nExample\n===\n```")
     notes = f"## Notes\nOriginal notes.{example}\n\n{deployment}Original deployment.\n" if independent else ""
     if change == "independent-renames":
         notes = "## Notes\nRelease steps.\n"
@@ -674,6 +680,8 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
     arm_new_draft(gh, head, body=cli._sync_task_narrative(original, ""))
     expect_cli(capsys, 0, "pr")
     published = live = json.loads(gh.calls[-1]["--input"])["body"]
+    assert "\n## Validation\n<!-- loopzero:checks:start -->\n" in published
+    assert not independent or example in published
     edited = original.replace("The feature prints its greeting.", "The feature prints a new greeting.")
     overview = "## Overview\n\nSummary from GitHub."
     if rollout:
@@ -1174,12 +1182,13 @@ exec /usr/bin/git "$@"
     return pushes
 
 
-@pytest.mark.parametrize("branch,checked", [
-    *((branch, True) for branch in (*TASK_BRANCHES, "lz/zażółć\u00a0")),
-    ("lz/t1", False),
+@pytest.mark.parametrize("branch,checked,heading", [
+    *((branch, True, "# T1") for branch in (*TASK_BRANCHES, "lz/zażółć\u00a0")),
+    ("lz/t1", False, ""),
+    ("lz/t1", False, "# Zażółć gęślą jaźń"),
 ])
 def test_pr_pushes_and_creates_draft(
-    wt: Path, repo: Path, gh: FakeGh, fake_tool, tmp_path: Path, capsys, branch, checked,
+    wt: Path, repo: Path, gh: FakeGh, fake_tool, tmp_path: Path, capsys, monkeypatch, branch, checked, heading,
 ) -> None:
     git(wt, "branch", "-m", branch)
     if branch.endswith("\u00a0"):
@@ -1190,15 +1199,20 @@ def test_pr_pushes_and_creates_draft(
     head = head_of(wt)
     git(wt, "config", "push.followTags", "true")
     git(wt, "tag", "-am", "Local release", "release", "origin/main")
-    task = (wt / ".loopzero" / "task.md").read_text()
+    task_file, read_text = cli.worktree.task_file(wt), Path.read_text
+    details = read_text(task_file, encoding="utf-8").partition("\n")[2]
+    details = details.replace("The feature", "\n  - maps <PMID> via `Pick<T>`, then")
+    task = f"## Summary\nZażółć gęślą jaźń\n{heading}\n{details}"
     narrative = task.split("## Validation\n", 1)[0].replace("## Notes\n", "## Notes\nEdited on GitHub.\n")
-    (wt / ".loopzero" / "task.md").write_text(
+    task_file.write_text(
         task.replace("(filled by `loopzero check`)", "- Regression failed before the fix.\n- Browser verified.")
-        .replace("(filled by `loopzero review`)", "Saved review.")
+        .replace("(filled by `loopzero review`)", "Saved review."), encoding="utf-8",
     )
     arm_new_draft(gh, head, branch=branch, body=narrative)
     pushes = trace_pushes(fake_tool, tmp_path)
-    expect_cli(capsys, 0, "pr", stdout=URL + "\n", stderr="")
+    with monkeypatch.context() as ascii_default:
+        ascii_default.setattr(Path, "read_text", lambda path, encoding="ascii", **kw: read_text(path, encoding, **kw))
+        expect_cli(capsys, 0, "pr", stdout=URL + "\n", stderr="")
     assert pushes.read_text() == f"push --no-follow-tags origin {head}:refs/heads/{branch}\n"
     assert git(wt, "rev-parse", "--abbrev-ref", "@{upstream}").rstrip("\n") == f"origin/{branch}"
     assert git(repo.parent / "origin.git", "rev-parse", branch).strip() == head
@@ -1211,8 +1225,7 @@ def test_pr_pushes_and_creates_draft(
     payload = json.loads(gh.calls[-3]["--input"])
     assert "## Validation" not in payload["body"] and "## Review" not in payload["body"]
     assert payload["draft"] is True and payload["head"] == branch
-    heading = (wt / ".loopzero" / "task.md").read_text().splitlines()[0].lstrip("# ")
-    assert payload["title"] == heading
+    assert payload["title"] == (heading.removeprefix("# ") or branch)
     body = json.loads(gh.calls[-1]["--input"])["body"]
     assert "## Context and goal" in body and git(repo, "rev-parse", "origin/main").strip() in body
     assert body.count("## Validation") == 1
@@ -1393,14 +1406,6 @@ def arm_unproven_history(gh, failure):
             gh.respond(branch_history_key(2), page)
 
 
-@pytest.mark.parametrize(("heading", "expected"), [("", "lz/t1"), ("\n# Zażółć gęślą jaźń\n", "Zażółć gęślą jaźń")])
-def test_pr_title_uses_only_top_level_heading(wt: Path, monkeypatch, heading, expected) -> None:
-    task, read_text = wt / ".loopzero" / "task.md", Path.read_text
-    monkeypatch.setattr(Path, "read_text", lambda path, encoding="ascii", **kw: read_text(path, encoding, **kw))
-    task.write_text(f"## Summary\nZażółć gęślą jaźń\n{heading}", encoding="utf-8")
-    assert cli._pr_title(wt, "lz/t1") == expected
-
-
 @pytest.mark.parametrize("name,value", [
     ("Context", ""),
     ("Problem", "<one or two plain sentences before code names: what goes wrong (one problem only), who notices, and evidence/cost; refs in brackets at the end>"),
@@ -1433,12 +1438,6 @@ def test_pr_refuses_invalid_local_state(wt, gh, capsys, name, value):
     _, err = expect_cli(capsys, 1, "pr", stdout="")
     assert (message in err) if name or value == "dirty" else (err == message)
     assert gh.calls == []
-
-
-def test_pr_accepts_angle_brackets_and_sublists_as_filled_text(wt: Path) -> None:
-    task = wt / ".loopzero" / "task.md"
-    task.write_text(task.read_text().replace("The feature", "\n  - maps <PMID> via `Pick<T>`, then"))
-    cli._require_pr_details(wt, (wt / '.loopzero/task.md').read_text())
 
 
 def test_progress_output_precedes_the_stderr_verdict_in_one_file(tmp_path: Path) -> None:
