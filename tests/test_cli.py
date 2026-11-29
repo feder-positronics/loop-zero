@@ -487,35 +487,26 @@ def test_check_pass_writes_report(wt: Path, gh: FakeGh, capsys, dirty) -> None:
     assert "receipt " not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("state", [None, "CLOSED", "MERGED"])
-def test_check_skips_closed_pr_history(wt, gh, capsys, head, state):
-    git(wt, "push", "-q", "-u", "origin", "lz/t1")
-    associated = (
-        [dict(rest_pr_json(pr_json(headRefOid=head, state=state)),
-              created_at="2026-11-25T00:00:00Z")] if state else []
-    )
-    gh.respond(" ".join(commit_pr_read(head)), associated)
-    gh.respond_pr_list([pr_json(headRefOid=head, state=state)] if state else [])
-
-    expect_cli(capsys, 0, "check", stdout_endswith="PASS\n", stderr="")
-    assert [c["argv"][:2] for c in gh.calls] == [
-        commit_pr_read(head), PR_LIST_READ,
-    ]
-
-
-@pytest.mark.parametrize("pushed,refresh_timeout,stage_exit", [
-    (False, False, 0), (True, False, 0), (True, True, 0), (True, True, 124),
+@pytest.mark.parametrize("publication,state,refresh_timeout,stage_exit", [
+    ("single", "OPEN", False, 0), ("single", "OPEN", True, 0), ("single", "OPEN", True, 124),
+    ("stale", "OPEN", False, 0), ("manual-stale", "OPEN", False, 0), ("manual", "OPEN", False, 0),
+    ("manual", None, False, 0), ("tracked", None, False, 0), ("tracked", "CLOSED", False, 0), ("tracked", "MERGED", False, 0),
 ])
-def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_path, pushed, refresh_timeout, stage_exit):
-    git(wt, "push", "-q", "-u", "origin", "lz/t1")
-    git(wt, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
-    assert config.run_git(wt, "rev-parse", "@{upstream}").exit_code != 0
+def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_path, publication, state, refresh_timeout, stage_exit):
+    manual = publication.startswith("manual")
+    git(wt, "push", "-q", *(("origin", "HEAD") if manual else ("-u", "origin", "lz/t1")))
+    if publication in {"single", "stale"}:
+        git(wt, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    assert (config.run_git(wt, "rev-parse", "@{upstream}").exit_code == 0) == (publication == "tracked")
+    assert not manual or config.run_git(wt, "config", "--get", "branch.lz/t1.merge").exit_code != 0
     head = head_of(wt)
-    arm_pr(gh, head)
-    gh.respond(" ".join([*commit_pr_read(head), "--method", "GET"]),
-               [dict(rest_pr_json(pr_json(headRefOid=head)), created_at="2026-11-25T00:00:00Z")])
-    if not pushed:
+    assert not manual or git(wt, "rev-parse", "origin/lz/t1").strip() == head
+    prs = [pr_json(headRefOid=head, state=state)] if state else []
+    gh.respond_pr_list(prs)
+    gh.respond(" ".join(commit_pr_read(head)), [dict(rest_pr_json(pr), created_at="2026-11-25T00:00:00Z") for pr in prs])
+    if publication.endswith("stale"):
         git(wt, "commit", "-q", "--allow-empty", "-m", "unpushed change")
+    pushed = state == "OPEN" and head == head_of(wt)
     options = ()
     if stage_exit:
         monkeypatch.setenv("AUDIT_TOKEN", "ghs_FAKE0123")
@@ -529,8 +520,9 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
         monkeypatch.setattr(github, "update_body", Mock(side_effect=timeout))
     _, err = expect_cli(capsys, int(bool(stage_exit)), *options, "check", stdout_endswith="FAIL\n" if stage_exit else "PASS\n")
     extra = [["api", endpoint]] * (2 - refresh_timeout) if pushed else []
-    lookup = LOOKUP_CALLS[2:] if pushed else LOOKUP_CALLS[1:]
+    lookup = LOOKUP_CALLS[2 if pushed else 1:] if state == "OPEN" else [PR_LIST_READ]
     assert [call["argv"][:2] for call in gh.calls] == [commit_pr_read(head_of(wt)), *lookup, *extra]
+    assert sum("PATCH" in call["argv"] for call in gh.calls) == int(pushed and not refresh_timeout)
     report = json.loads((wt / ".loopzero/checks.json").read_text())
     assert report["head"] == head_of(wt) and report["dirty"] is False
     assert report["results"][0]["exit_code"] == stage_exit
@@ -583,7 +575,7 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
         live += f"\n<!-- loopzero:checks:start -->\nRecorded for `{original_head[:12]}`\n- `echo ok`: exit 0\n<!-- loopzero:checks:end -->\n"
     arm_pr_body_patch(gh, original_head, body=live)
     if command == "refresh":
-        cli._refresh_pr_checks(wt, cfg)
+        cli._refresh_pr_checks(wt, cfg, original_head)
     else:
         expect_cli(capsys, 0, command)
     body = json.loads(gh.calls[-1]["--input"])["body"]
@@ -1269,7 +1261,7 @@ def test_pr_validation_redacts_private_check_commands(wt, gh, capsys, tmp_path, 
     if refresh:
         git(wt, "push", "-q", "-u", "origin", "lz/t1")
         arm_pr_body_patch(gh, head)
-        cli._refresh_pr_checks(wt, cfg)
+        cli._refresh_pr_checks(wt, cfg, head)
     else:
         arm_new_draft(gh, head, body=cli.worktree.task_text(wt))
         assert run(capsys, "--config", str(private), "pr")[0] == 0
@@ -1379,7 +1371,7 @@ def test_pr_body_mutation_checks_head_and_target(wt, repo, gh, capsys, head, com
     arm_pr_body_patch(gh, head, **initial)
     gh.respond_pr_view(pr_json(**({"headRefOid": head_of(wt)} | live)))
     if command == "check":
-        cli._refresh_pr_checks(wt, config.load(wt / "workflow.toml"))
+        cli._refresh_pr_checks(wt, config.load(wt / "workflow.toml"), head_of(wt))
     else:
         diagnostic = "on release; rerun loopzero pr" if initial else "rerun loopzero pr"
         expect_cli(capsys, 1, "pr", stdout="", stderr_contains=(diagnostic,))
@@ -2697,7 +2689,7 @@ def test_ready_after_reviewed_head(
 def test_late_check_preserves_receipt_when_head_moves(wt, gh, capsys, monkeypatch, phase):
     old_head, receipt = head_of(wt), wt / ".loopzero/checks.json"
     refreshed = []
-    monkeypatch.setattr(cli, "_refresh_pr_checks", lambda *_: refreshed.append(head_of(wt)))
+    monkeypatch.setattr(cli, "_refresh_pr_checks", lambda _wt, _config, head: refreshed.append(head))
     expect_cli(capsys, 0, "check")
     saved_receipt = receipt.read_bytes()
     owner, method = {
