@@ -391,11 +391,12 @@ def review(verdict: str = "request_changes", findings: tuple[Finding, ...] = ())
                         effort="medium", duration_s=12.34)
 
 
+UNLOCATED_FINDING = Finding("important", None, None, "Missing migration", "Add a migration.")
 FINDINGS = (
     Finding("critical", "src/a.py", 10, "Null deref", "x may be None"),
     Finding("important", "src/b.py", 2, "Missing check", "validate input"),
     Finding("suggestion", "src/c.py", 5, "Rename", "clearer name"),
-    Finding("important", None, None, "Global concern", "no file"),
+    UNLOCATED_FINDING,
 )
 
 
@@ -424,7 +425,7 @@ def test_post_review_payload(gh: FakeGh, raw: str, prefix: str, family: str) -> 
         else:
             assert comment["body"].splitlines()[0] == github.finding_marker(finding.severity, HEAD, finding)
     assert "No file location given by the reviewer; anchored here." in comments[3]["body"]
-    assert "Global concern" in comments[3]["body"] and "no file" in comments[3]["body"]
+    assert UNLOCATED_FINDING.title in comments[3]["body"] and UNLOCATED_FINDING.body in comments[3]["body"]
     assert "Null deref" in comments[0]["body"] and "x may be None" in comments[0]["body"]
     body = payload["body"]
     assert "12.3s: **request_changes** (1 critical, 2 important, 2 suggestion)" in body
@@ -437,7 +438,7 @@ def test_post_review_payload(gh: FakeGh, raw: str, prefix: str, family: str) -> 
     assert "Raw reviewer output" not in body
     if family == "codex":
         assert hashlib.sha256(raw.encode()).hexdigest() in body and "<summary>Review evidence notice<" in body
-    assert "Global concern" not in body, "blocking finding was anchored, not listed"
+    assert UNLOCATED_FINDING.title not in body, "blocking finding was anchored, not listed"
     assert all("subject_type" not in c for c in comments)
 
 
@@ -473,22 +474,21 @@ def test_publication_qualifies_each_call_from_native_evidence(gh, metadata):
     assert "unqualified-" not in body and "forged-" not in body
 
 
-def test_open_findings_lists_reviewer_lines_from_lf_patch(gh: FakeGh) -> None:
+def test_open_findings_lists_reviewer_locations_from_lf_patch(gh: FakeGh) -> None:
     path = "src/a.py"
     patch = "@@ -1 +1,2 @@\n-old\n+left\u2028right\n+second\n"
-    arm_review(gh, files=[{"filename": path, "patch": patch}])
+    gh.respond(FILES_KEY, [{"filename": path, "patch": patch}])
     locations = [("important", 2, "In diff"), ("critical", 3, "Outside diff"), ("suggestion", 3, "Off-diff suggestion")]
     findings = tuple(Finding(severity, path, line, title, "") for severity, line, title in locations)
-    github.post_review(REPO, 7, HEAD, review(findings=findings))
+    payload = github.review_payload(REPO, 7, HEAD, review(findings=(*findings, UNLOCATED_FINDING)), "")
     assert github._right_lines(patch) == ({1, 2}, 1)
-    payload, = review_payloads(gh)
     comments = payload["comments"]
-    assert [(c["path"], c["line"]) for c in comments] == [(path, 2), (path, 1)]
+    assert [(c["path"], c["line"]) for c in comments] == [(path, 2), (path, 1), (path, 1)]
     assert "Reviewer location src/a.py:3 is not in the diff" in comments[1]["body"]
     assert "Off-diff suggestion" in payload["body"]
     gh.respond("api graphql", threads_json(*(thread(c["body"], path=c["path"], line=c["line"]) | {"id": str(i)}
                                              for i, c in enumerate(comments))))
-    assert [(f.path, f.line) for _, _, f in github.open_findings(REPO, 7, PUBLISHERS)] == [(path, 2), (path, 3)]
+    assert [(f.path, f.line) for _, _, f in github.open_findings(REPO, 7, PUBLISHERS)] == [(path, 2), (path, 3), (None, None)]
 
 
 @pytest.mark.parametrize(("files", "severity", "anchor"), [
