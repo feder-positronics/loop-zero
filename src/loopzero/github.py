@@ -820,10 +820,8 @@ ReviewSettingsLayout = Literal["current", "requested-reported"]
 def _review_body(result: ReviewResult, unplaced: list[Finding], prefix: str = "", *,
                  settings_layout: ReviewSettingsLayout = "current", legacy_display: bool = False,
                  publication: tuple[str, int] | None = None) -> str:
-    evidence = None
-    if result.family == "codex":
-        evidence = (runners.codex_evidence(result) if result.provenance
-                    else runners._codex_evidence(result))
+    load_evidence = runners.codex_evidence if result.provenance else runners._codex_evidence
+    evidence = load_evidence(result) if result.family == "codex" else None
     if evidence is not None:
         if legacy_display or (publication and (evidence["repo"], evidence["pr"]) != publication):
             raise runners.RunnerBadOutput("codex: publication context mismatch")
@@ -1007,7 +1005,7 @@ def post_review(
 
 
 def _parse_thread(node: dict, current_head: str | None,
-                  publishers: tuple[str, ...]) -> tuple[str, Finding] | None:
+                  publishers: tuple[str, ...], *, keep_attachment: bool = True) -> tuple[str, Finding] | None:
     """Read a blocking finding from the first comment by a trusted publisher."""
     if not (comments := node.get("comments", {}).get("nodes")):
         return None
@@ -1029,6 +1027,8 @@ def _parse_thread(node: dict, current_head: str | None,
     path, line = node.get("path"), node.get("line")
     if moved := re.match(r"Reviewer location (.+):([0-9]{1,10}|None) is not in the diff; anchored here\.\n\n", rest):
         path, line = moved[1], None if moved[2] == "None" else int(moved[2])
+    elif not keep_attachment and rest.startswith(_ANCHOR_NOTE):
+        path, line = None, None
     return match["id"], Finding(severity, path, line, title, rest)
 
 
@@ -1043,9 +1043,9 @@ _RESOLVE_MUTATION = (
 
 def open_findings(repo: str, number: int,
                   publishers: tuple[str, ...]) -> list[tuple[str, str, Finding]]:
-    """(marker id, thread id, finding) for every unresolved blocking thread, any head."""
+    """(marker id, thread id, finding) for resolve, omitting fallback-only locations."""
     return [(parsed[0], node["id"], parsed[1]) for node in _review_threads(repo, number)
-            if (parsed := _parse_thread(node, None, publishers))]
+            if (parsed := _parse_thread(node, None, publishers, keep_attachment=False))]
 
 
 _THREAD_REPLIES_QUERY = """
