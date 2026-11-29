@@ -678,13 +678,16 @@ def _append_review(body: str, result: ReviewResult) -> str:
     return body[:start].removesuffix("\n") + f"\n{line}\n" + ("\n" + body[end:] if end < len(body) else "")
 
 
-def _refresh_pr_checks(wt: Path, config: Config) -> None:
+def _refresh_pr_checks(wt: Path, config: Config, head: str) -> None:
     """Best-effort refresh for a published branch at the existing PR head."""
     try:
         branch = _git(wt, "branch", "--show-current", paths=True)
-        if not branch or config_mod.run_git(wt, "config", "--get", f"branch.{branch}.merge").exit_code != 0:
+        if not branch or (
+            config_mod.run_git(wt, "config", "--get", f"branch.{branch}.merge").exit_code != 0
+            and config_mod.run_git(wt, "show-ref", "--verify", "--quiet", f"refs/remotes/origin/{branch}").exit_code != 0
+        ):
             return
-        branch, head = os.fsencode(branch).decode("utf-8", "surrogateescape"), worktree.head(wt)
+        branch = os.fsencode(branch).decode("utf-8", "surrogateescape")
         pr = github.pr_for_branch(config.repo, branch, open_only=True, head_sha=head)
         if pr is None or pr.head_sha != head:
             return
@@ -783,7 +786,7 @@ def _finish_check(wt: Path, config: Config, report: CheckReport, locked_fd: int)
         print("note: dirty worktree; this check cannot satisfy loopzero ready", file=sys.stderr)
     elif report.ok:
         _print_receipt(wt, report, "produced")
-    _refresh_pr_checks(wt, config)
+    _refresh_pr_checks(wt, config, report.head)
     print("PASS" if report.ok else "FAIL")
     return 0 if report.ok else 1
 
