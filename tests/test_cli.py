@@ -2876,16 +2876,14 @@ def test_ready_reads_required_ci_from_selected_workflow(wt, repo, declared):
             cli._load_config(args, wt, refresh=True)
 
 
-@pytest.mark.parametrize("retargeted,reason", [
-    (True, "PR targets release, configured base is main. Retarget the PR on GitHub and retry."),
-    (False, f"required check 'checks' is failure{FAILED_CHECK_HINT}"),
+@pytest.mark.parametrize("base,conclusion,reason", [
+    ("release", "success", "PR targets release, configured base is main. Retarget the PR on GitHub and retry."),
+    ("main", "failure", f"required check 'checks' is failure{FAILED_CHECK_HINT}"),
 ], ids=["retargeted", "trust-base-required-ci"])
-def test_ready_explains_trusted_policy_blocker(wt, gh, capsys, head, retargeted, reason):
-    if retargeted:
-        arm_approved_pr(gh, head, wt, baseRefName="release")
-    else:
+def test_ready_explains_trusted_policy_blocker(wt, gh, capsys, head, base, conclusion, reason):
+    if base == "main":
         (wt / "workflow.toml").write_text(WORKFLOW.replace('["checks"]', "[]"))
-        arm_approved_pr(gh, head, wt, "failure", isDraft=False)
+    arm_approved_pr(gh, head, wt, conclusion, isDraft=base != "main", baseRefName=base)
 
     out, _err = expect_cli(capsys, 1, "ready", stderr="")
     assert without_accepted_receipt(out) == f"not ready: {reason}\n"
@@ -2937,22 +2935,18 @@ def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head,
         wait = ("--wait=0",) if conclusion == "skipped" else ()
         out, err = expect_cli(capsys, 1, "merge", *wait)
         assert without_accepted_receipt(out) == ""
-        if conclusion == "pending":
-            assert f"{reason}; next: loopzero merge --wait" in err
-        else:
-            hint = "; next: loopzero ready --wait" if draft else ""
-            assert err == f"loopzero merge: not ready to merge: {reason}{hint}\n"
+        next_command = "merge" if conclusion == "pending" else "ready" if draft else None
+        hint = f"; next: loopzero {next_command} --wait" if next_command else ""
+        assert err == f"loopzero merge: not ready to merge: {reason}{hint}\n"
     else:
         out, _ = expect_cli(capsys, 3 if draft or conclusion == "pending" else 1, "ready", stderr="")
         if draft:
-            assert without_accepted_receipt(out).splitlines() == [
-                "marked ready; waiting for required checks: checks; next: loopzero ready --wait",
-            ]
-            assert any(is_ready_call(c) for c in gh.calls)
-            return
-        hint = "\nnext: loopzero ready --wait" if conclusion == "pending" else ""
-        assert without_accepted_receipt(out) == f"not ready: {reason}{hint}\n"
-    assert not any(is_ready_call(call) for call in gh.calls)
+            message = "marked ready; waiting for required checks: checks; next: loopzero ready --wait"
+        else:
+            hint = "\nnext: loopzero ready --wait" if conclusion == "pending" else ""
+            message = f"not ready: {reason}{hint}"
+        assert without_accepted_receipt(out) == f"{message}\n"
+    assert any(is_ready_call(call) for call in gh.calls) == (command == "ready" and draft)
 
 
 @pytest.mark.parametrize("scenario,wait,snapshots", [
@@ -2994,20 +2988,26 @@ def test_ready_wait_after_draft_transition(wt, gh, capsys, monkeypatch, head, gi
         assert sum(is_ready_call(call) for call in gh.calls) == 1
 
 
-@pytest.mark.parametrize("settled", ["success", "skipped"])
-def test_ready_waits_for_checks_on_original_head(wt, gh, capsys, monkeypatch, settled, head):
+@pytest.mark.parametrize("settled,sibling", [
+    ("success", None), ("skipped", None), ("success", "success"),
+    ("success", "skipped"), ("failure", "skipped"),
+])
+def test_ready_waits_for_checks_on_original_head(wt, gh, capsys, monkeypatch, settled, sibling, head):
     (wt / "workflow.toml").write_text(WORKFLOW.replace('["checks"]', '["a", "b"]'))
     arm_approved_pr(gh, head, wt)
-    pending = [{"name": "a", "status": "in_progress"}]
-    success = [{"name": name, "conclusion": "success"} for name in ("a", "b")]
-    arm_check_runs(gh, head, pending, pending, [{"name": "a", "conclusion": settled}], success)
-    monkeypatch.setattr(cli, "_sleep", lambda _: None)
-    monkeypatch.setattr(cli, "MISSING_RUN_GRACE", 0.0)
-    out, _ = expect_cli(capsys, 0, "--config", "workflow.toml", "ready", "--wait", stderr="", stdout_endswith=f"ready: {URL}\n")
+    other_runs = [check_run(sibling, name="b")] if sibling else []
+    pending = [check_run(None, name="a", status="in_progress"), *other_runs]
+    arm_check_runs(gh, head, pending, pending, [check_run(settled, name="a"), *other_runs])
+    success = [check_run("success", name=name) for name in ("a", "b")]
+    on_ready_transition(gh, monkeypatch, partial(arm_check_runs, gh, head, success))
+    poll_clock(monkeypatch)
+    expected = 1 if settled == "failure" else 0
+    out, _ = expect_cli(capsys, expected, "--config", "workflow.toml", "ready", "--wait=60", stderr="",
+                        stdout_endswith=f"ready: {URL}\n" if expected == 0 else None)
     assert out.count("receipt accepted:") == 1
-    assert "required check 'a' is pending" in out
+    assert "waiting: required check 'a' is pending" in out
     assert all("f" * 40 not in " ".join(c["argv"]) for c in gh.calls)
-    assert sum(is_ready_call(call) for call in gh.calls) == 1
+    assert sum(is_ready_call(call) for call in gh.calls) == (expected == 0)
 
 
 @pytest.mark.parametrize("wait", [False, True])
