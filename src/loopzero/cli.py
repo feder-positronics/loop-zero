@@ -77,10 +77,10 @@ def _require_push_target(wt: Path, repo: str) -> None:
     def targets_github(url: str) -> bool:
         if github_url.fullmatch(url):
             return True
-        alias = re.fullmatch(r"(?:ssh://git@(?P<uri>[a-z0-9_.-]+)(?::(?P<port>[1-9][0-9]*))?/|(?P<user>git@)?(?P<scp>[a-z0-9_.-]+):)"
-                             + repo_path, url, re.IGNORECASE | re.ASCII)
+        alias = re.fullmatch(rf"(?:ssh://(?P<uri_user>git@)?(?P<uri>[a-z0-9_.-]+)(?::(?P<port>[1-9][0-9]*))?/"
+                             rf"|(?P<scp_user>git@)?(?P<scp>[a-z0-9_.-]+):){repo_path}", url, re.IGNORECASE | re.ASCII)
         if alias:
-            user_args = ("-l", "git") if alias["uri"] or alias["user"] else ()
+            user_args = ("-l", "git") if alias["uri_user"] or alias["scp_user"] else ()
             port_args = ("-p", alias["port"]) if alias["port"] else ()
             with suppress(_proc.ToolMissing, _proc.ProcTimeout, OSError):
                 result = _proc.run(["ssh", "-G", *user_args, *port_args, "--", alias["uri"] or alias["scp"]],
