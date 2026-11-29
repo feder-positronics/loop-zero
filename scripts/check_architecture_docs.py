@@ -141,11 +141,11 @@ def link_errors(root):
                 errors.append(f"{name}: invalid local link {target}")
                 continue
             if parsed.fragment and dest.is_dir():
-                readme = (dest / "README.md").resolve()
-                if readme.is_relative_to(root) and readme.is_file():
-                    dest = readme
-            if (parsed.fragment and dest.is_file() and dest.suffix == ".md"
-                    and unquote(parsed.fragment) not in anchors(dest.read_text())):
+                dest = (dest / "README.md").resolve()
+            elif parsed.query == "plain=1" and re.fullmatch(r"L[1-9][0-9]*(?:-L[1-9][0-9]*)?", parsed.fragment):
+                continue
+            if (parsed.fragment and dest.suffix == ".md" and dest.is_relative_to(root)
+                    and dest.is_file() and unquote(parsed.fragment) not in anchors(dest.read_text())):
                 errors.append(f"{name}: invalid local anchor {target}")
     return errors
 

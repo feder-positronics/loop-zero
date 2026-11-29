@@ -60,10 +60,9 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
         git(git_repo, "commit", "-m", "Squash without the source trailer")
     done = run(git_repo, base)
     assert done.returncode == (0 if sync in {"guide", "trailer"} else 1)
-    if sync in {"short", "empty"}:
-        assert "Architecture-Review reason must be at least 20 characters" in done.stderr
-    elif done.returncode:
-        assert "without guide update or reasoned Architecture-Review trailer" in done.stderr
+    if done.returncode:
+        assert ("Architecture-Review reason must be at least 20 characters" if sync in {"short", "empty"}
+                else "without guide update or reasoned Architecture-Review trailer") in done.stderr
 
 
 @pytest.mark.parametrize("markdown", ["[ref](absent.md)", "[ref](../README.md#absent)", "[ref](/docs/#absent)",
@@ -72,6 +71,7 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
                                      "`[ref](missing.md)`", "`` `[ref](missing.md)` ``", "[`ref`](code`name`.md)",
                                      "API\n===\n\n[ref](#api)\n\nCLI\n---\n\n[ref](#cli)",
                                      "[guide](/docs/ARCHITECTURE.md) [ref](/docs/#current) [ref](/core/#unknown)",
+                                     "[ref](README.md?plain=1#L1) [ref](ARCHITECTURE.md?plain=1#L1-L2)",
                                      "[Guide][guide]\n\n[guide]: absent.md", "[Guide][guide]\n\n[guide]:\n  absent.md",
                                      "[Guide][guide]\n\n[guide]:\n```\n```\nmissing.md",
                                      "## Install [Git](https://git-scm.com)\n\n[ref](#install-git)",
