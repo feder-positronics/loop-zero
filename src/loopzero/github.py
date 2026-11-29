@@ -593,7 +593,8 @@ def _api(endpoint: str, payload: dict, method: str = "POST",
 
 
 def merge_hold(number: int, labels: tuple[str, ...]) -> str | None:
-    return f"PR #{number} has a merge-authority hold; ask the decisions owner to release it" if "hold" in labels else None
+    held = any(isinstance(label, str) and label.casefold() == "hold" for label in labels)
+    return f"PR #{number} has a merge-authority hold; ask the decisions owner to release it" if held else None
 
 
 def _pr_labels(data: dict) -> tuple[str, ...]:

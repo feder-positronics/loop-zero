@@ -511,7 +511,7 @@ _LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])"
 _BLOCK_START = rf"#{{1,6}}(?:[ \t]|$)|[<>]|{_LIST_MARKER}(?:[ \t]|$)|(?:(?:-[ \t]*){{3,}}|(?:\*[ \t]*){{3,}}|(?:_[ \t]*){{3,}})$"
 _PARAGRAPH_LINE = rf"^ {{0,3}}(?!(?:{_BLOCK_START})|{_UNDERLINE})\S[^\n]*\n"
 _PR_HEADINGS = re.compile(
-    rf"(?m)^ {{0,3}}(?:##[ \t]+(?P<atx>[^\n]*)|(?P<boundary>#{{1,2}}(?:[ \t][^\n]*)?))(?:\n|\Z)"
+    rf"(?m)^ {{0,3}}(?P<hashes>#{{1,6}})(?:[ \t]+(?P<atx>[^\n]*))?(?:\n|\Z)"
     rf"|(?P<paragraph>(?:{_PARAGRAPH_LINE})+)(?P<underline>{_UNDERLINE})?")
 
 
@@ -532,28 +532,32 @@ def _visible_pr_markdown(body: str) -> str:
     return "".join(visible)
 
 
-def _pr_sections(prose: str, *, evidence: bool = False) -> Iterator[tuple[str | None, int, int, int]]:
+def _pr_sections(prose: str, *, evidence: str | None = None) -> Iterator[tuple[str | None, int, int, int]]:
     section = None, 0, 0
+    boundary_level = 2
     for match in _PR_HEADINGS.finditer(prose):
-        boundary = match["boundary"] if evidence or section[0] is not None else None
-        if match["atx"] is None and match["underline"] is None and boundary is None:
+        level = len(match["hashes"] or "")
+        atx = re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or "").rstrip(" \t"))
+        named = match["underline"] or (level == 2 and match["atx"] is not None) or evidence == atx == "Validation"
+        if not named and not (0 < level <= boundary_level and (evidence or section[0] is not None)):
             continue
         yield *section, match.start()
         name = (" ".join(match["paragraph"].split()) if match["underline"]
-                else re.sub(r"^(Validation|Review)[ \t]+#+\Z", r"\1", (match["atx"] or boundary or "").rstrip(" \t")))
+                else atx if named else match[0].strip(" \t\n"))
         section = name, match.start(), match.end()
+        boundary_level = max(2, level) if evidence == name == "Validation" else 2
     yield *section, len(prose)
 
 
 def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
-    return next(((start, end) for title, _, start, end in _pr_sections(prose, evidence=True) if title == name), None)
+    return next(((start, end) for title, _, start, end in _pr_sections(prose, evidence=name) if title == name), None)
 
 
 def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = "") -> str:
     """Refresh only generated checks; the live body owns existing PR prose."""
     body = existing.replace("\r\n", "\n")
     if task:
-        present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body))}
+        present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body), evidence="Validation")}
         missing = [task[heading:end].rstrip() for name, heading, _, end in _pr_sections(_visible_pr_markdown(task))
                    if name in _EVIDENCE_NAMES - present]
         body = "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
