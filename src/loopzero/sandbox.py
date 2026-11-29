@@ -285,18 +285,13 @@ def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | 
     return hashlib.sha256(json.dumps([settings, config.inputs], sort_keys=True).encode()).hexdigest()
 
 
-def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str | None:
+def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str:
     # Empty pathspecs must not accidentally mean the whole tree.
     if not paths:
         return ""
     empty = _git(config, worktree, "hash-object", "-t", "tree", "/dev/null").strip()
-    try:
-        return _git(config, worktree, "-c", "core.quotePath=true", "diff-tree", "--no-commit-id",
-                    "--raw", "-r", "--no-abbrev", empty, "HEAD", "--", *paths)
-    except OSError as exc:
-        if exc.errno == errno.E2BIG:
-            return None
-        raise
+    return _git(config, worktree, "-c", "core.quotePath=true", "diff-tree", "--no-commit-id",
+                "--raw", "-r", "--no-abbrev", empty, "HEAD", "--", *paths)
 
 
 def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, bytes_only: bool = False) -> bool:
@@ -319,8 +314,8 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
     entries = {key: config.inputs[key] for key in (command, "*") if key in config.inputs}
     try:
         blobs = _input_blobs(config, worktree, tuple(path for paths in entries.values() for path in paths))
-    except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError):
-        if not base:
+    except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError) as exc:
+        if not base or (isinstance(exc, OSError) and exc.errno == errno.E2BIG):
             return None
         raise
     if blobs == "":
@@ -328,7 +323,7 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
             status(f"{workflow}: checks.inputs for {command!r} matches no files in HEAD. "
                    f"Running the check fresh with entries {entries!r}.")
         return "" if base is None else None  # Verifiable for readiness, unkeyed for reuse.
-    return _hash_inputs(config, worktree, command, base, blobs) if blobs and base != "" else None
+    return _hash_inputs(config, worktree, command, base, blobs) if base != "" else None
 
 
 def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None, blobs: str) -> str | None:
@@ -343,27 +338,30 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
             if path.parent.resolve(strict=True) != path.parent:
                 return None
             mode, file_type = metadata.split()[1], path.lstat().st_mode
-            if mode == "160000" and stat.S_ISDIR(file_type):
-                if (not (path / ".git").exists() or _git(config, path, "rev-parse", "HEAD").strip() != metadata.split()[3]
-                        or _git(config, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
-                    return None
-            elif mode == "120000" and stat.S_ISLNK(file_type):
+            if (mode == "160000" and stat.S_ISDIR(file_type) and (path / ".git").exists()
+                    and _git(config, path, "rev-parse", "HEAD").strip() == metadata.split()[3]
+                    and not _git(config, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
+                continue
+            if mode == "120000" and stat.S_ISLNK(file_type):
                 contents.append(hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
                 path = path.resolve()
-                if path.is_relative_to(root) and path not in expanded:
-                    expanded.add(path)
-                    checkout = next((p for p in reversed(path.parents)
-                                     if p.is_relative_to(root) and p != root and (p / ".git").exists()), path)
-                    linked = _input_blobs(config, root, (f":(literal){checkout.relative_to(root)}",))
-                    if linked is None:
-                        return None
-                    contents.append(linked)
-                    pending.extend(reversed(linked.splitlines()))
-            elif mode in {"100644", "100755"} and stat.S_ISREG(file_type):
-                with path.open("rb") as stream:
-                    contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
-            else:
+                if not path.is_relative_to(root) or path in expanded:
+                    continue
+                expanded.add(path)
+                checkout = next((p for p in reversed(path.parents)
+                                 if p.is_relative_to(root) and p != root and (p / ".git").exists()), path)
+                linked = _input_blobs(config, root, (f":(literal){checkout.relative_to(root)}",))
+                contents.append(linked)
+                pending.extend(reversed(linked.splitlines()))
+                # Git may omit a generated target that the check still reads.
+                if linked or not path.is_file(follow_symlinks=False):
+                    continue
+                if path.parent.resolve(strict=True) != path.parent:
+                    return None
+            elif mode not in {"100644", "100755"} or not stat.S_ISREG(file_type):
                 return None
+            with path.open("rb") as stream:
+                contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
     except (OSError, ValueError, SyntaxError, RuntimeError, SandboxUnavailable, _proc.ProcTimeout):
         return None
     prefix = hashlib.sha256(json.dumps([blobs, contents]).encode()).hexdigest() + ":"
