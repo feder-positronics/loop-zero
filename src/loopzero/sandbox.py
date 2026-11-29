@@ -314,12 +314,10 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
         if not base or (isinstance(exc, OSError) and exc.errno == errno.E2BIG):
             return None
         raise
-    if blobs == "":
-        if status:
-            status(f"{workflow}: checks.inputs for {command!r} matches no files in HEAD. "
-                   f"Running the check fresh with entries {entries!r}.")
-        return "" if base is None else None  # Verifiable for readiness, unkeyed for reuse.
-    return _hash_inputs(config, worktree, command, base, blobs, paths) if base != "" else None
+    key = _hash_inputs(config, worktree, command, base, blobs, paths) if base != "" or not blobs else None
+    if key == "" and status:
+        status(f"{workflow}: checks.inputs matched no files: {entries!r}. Running fresh.")
+    return key if base != "" and (base is None or key) else None
 
 
 def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
@@ -373,8 +371,10 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                 contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
     except (OSError, ValueError, SyntaxError, RuntimeError, SandboxUnavailable, _proc.ProcTimeout):
         return None
-    prefix = hashlib.sha256(json.dumps([blobs, contents]).encode()).hexdigest() + ":"
-    stage = [command, installed_version(), _execution_settings(config, base), blobs, contents] if base is not None else None
+    # An empty key certifies that the lookup found no input files.
+    prefix = (hashlib.sha256(json.dumps([blobs, contents]).encode()).hexdigest() + ":"
+              if blobs or contents else "")
+    stage = [command, installed_version(), _execution_settings(config, base), blobs, contents] if prefix and base is not None else None
     return prefix + hashlib.sha256(json.dumps(stage, sort_keys=True).encode()).hexdigest() if stage is not None else prefix
 
 
