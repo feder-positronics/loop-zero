@@ -655,7 +655,7 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
 
 @pytest.mark.parametrize("change,deployment", [
     *((change, "") for change in ("task-preamble", "live-preamble", "shared-preamble", "notes-collision",
-                                  "renamed-acceptance", "preserved-live-heading", "overview")),
+                                  "renamed-acceptance", "independent-renames", "preserved-live-heading", "overview")),
     ("setext", "Deployment\n----------\n"),
     ("setext", "Deployment\nplan\n==========\n"),
 ])
@@ -665,13 +665,14 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
     preamble = "" if independent or change == "shared-preamble" else "Deploy Tuesday.\n\n"
     example = "\n\n---\n\n```\nExample\n===\n```"
     notes = f"## Notes\nOriginal notes.{example}\n\n{deployment}Original deployment.\n" if independent else ""
+    if change == "independent-renames":
+        notes = "## Notes\nRelease steps.\n"
     original = task.read_text().replace("## Notes\n", notes).replace("## Context and goal", preamble + "## Context and goal")
     legacy = "## Legacy rollout\nRelease checklist.\n\n"
     if change == "preserved-live-heading":
         original = original.replace("## Acceptance", legacy + "## Acceptance")
     task.write_text(original)
-    arm_new_draft(gh, head)
-    arm_draft_validation(gh, wt, head, body=cli._sync_task_narrative(original, ""))
+    arm_new_draft(gh, head, body=cli._sync_task_narrative(original, ""))
     expect_cli(capsys, 0, "pr")
     published = json.loads(gh.calls[-1]["--input"])["body"]
     edited = original.replace("The feature prints its greeting.", "The feature prints a new greeting.")
@@ -687,6 +688,9 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
     elif change == "renamed-acceptance":
         live = published.replace("## Acceptance", "## Billing acceptance criteria\nReceipts worldwide.")
         edited = edited.replace("## Acceptance", "## Definition of done\nReceipts in Europe.")
+    elif change == "independent-renames":
+        live = published.replace("## Notes", "## Release notes")
+        edited = edited.replace("## Acceptance", "## Acceptance criteria")
     elif change == "preserved-live-heading":
         browser = "## Browser evidence\nVerified on GitHub."
         task.write_text(edited)
@@ -706,10 +710,15 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
     else:
         synced = sync_test_draft(gh, capsys, head, live)
         assert "The feature prints a new greeting." in synced
+        assert synced.count("<!-- loopzero:task-sync ") == 1
         if independent:
             assert_contains(synced, "Updated notes." + example, deployment + "Updated deployment." if deployment else overview)
-            assert "Original notes." not in synced and synced.count("<!-- loopzero:task-sync ") == 1
+            assert "Original notes." not in synced
             assert sync_test_draft(gh, capsys, head, synced) is None
+        elif change == "independent-renames":
+            acceptance = original[original.index("## Acceptance"):original.index("## Notes")].strip()
+            renamed_acceptance = acceptance.replace("## Acceptance", "## Acceptance criteria")
+            assert synced.index(renamed_acceptance) < synced.index("## Release notes\nRelease steps.")
         else:
             assert "Deploy Thursday." in synced and "Deploy Tuesday." not in synced
         if change == "preserved-live-heading":
@@ -1175,15 +1184,13 @@ def test_pr_pushes_and_creates_draft(
     head = head_of(wt)
     git(wt, "config", "push.followTags", "true")
     git(wt, "tag", "-am", "Local release", "release", "origin/main")
-    arm_new_draft(gh, head, branch=branch)
     task = (wt / ".loopzero" / "task.md").read_text()
     narrative = task.split("## Validation\n", 1)[0].replace("## Notes\n", "## Notes\nEdited on GitHub.\n")
     (wt / ".loopzero" / "task.md").write_text(
         task.replace("(filled by `loopzero check`)", "- Regression failed before the fix.\n- Browser verified.")
         .replace("(filled by `loopzero review`)", "Saved review.")
     )
-    gh.respond_pr_view(pr_json(headRefOid=head, body=narrative), branch=branch)
-    gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {})
+    arm_new_draft(gh, head, branch=branch, body=narrative)
     pushes = trace_pushes(fake_tool, tmp_path)
     expect_cli(capsys, 0, "pr", stdout=URL + "\n", stderr="")
     assert pushes.read_text() == f"push --no-follow-tags origin {head}:refs/heads/{branch}\n"
@@ -1245,8 +1252,7 @@ def test_pr_validation_redacts_private_check_commands(wt, gh, capsys, tmp_path, 
         arm_pr_body_patch(gh, head)
         cli._refresh_pr_checks(wt, cfg)
     else:
-        arm_new_draft(gh, head)
-        arm_draft_validation(gh, wt, head)
+        arm_new_draft(gh, head, body=cli.worktree.task_text(wt))
         assert run(capsys, "--config", str(private), "pr")[0] == 0
 
     body = json.loads(gh.calls[-1]["--input"])["body"]
@@ -1278,7 +1284,7 @@ def test_pr_requires_proven_branch_history(wt, gh, fake_tool, tmp_path, capsys, 
             gh.respond(" ".join(commit_pr_read(head)), [])
         prs = {"reused": [], "reused-open": [pr_json(headRefOid=head)], "closed-unmerged": [closed]}
         gh.respond_pr_list(prs[failure])
-        arm_draft_validation(gh, wt, head)
+        arm_draft_validation(gh, head, cli.worktree.task_text(wt))
         expect_cli(capsys, 0, "pr", stdout=URL + "\n", stderr="")
         assert any(c["argv"][:2] == ["api", f"repos/{REPO}/pulls"] for c in gh.calls) is (failure != "reused-open")
         return
@@ -1306,8 +1312,7 @@ def test_pr_requires_proven_branch_history(wt, gh, fake_tool, tmp_path, capsys, 
 
 
 def test_pr_pushes_the_captured_commit_not_the_moved_branch(wt, gh, fake_tool, tmp_path, capsys, head):
-    arm_new_draft(gh, head)
-    arm_draft_validation(gh, wt, head)
+    arm_new_draft(gh, head, body=cli.worktree.task_text(wt))
     git(wt, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")  # single-branch clone
     pushes = tmp_path / "pushes"  # another writer moves the branch name just before the push
     fake_tool("git", f'''if [ "$1" = "push" ]; then printf '%s\\n' "$*" >> "{pushes}"; /usr/bin/git commit -q --allow-empty -m moved; fi
@@ -1326,7 +1331,6 @@ def test_pr_does_not_publish_validation_on_a_draft_created_at_another_head(wt, g
         .replace("(filled by `loopzero review`)", "Saved review.") + "\n## Migration\nRun once.\n"
     )
     arm_new_draft(gh, "b" * 40)  # another writer pushed B after the pinned push
-    gh.respond_pr_view(pr_json(headRefOid="b" * 40))
     _, err = expect_cli(capsys, 1, "pr", stdout="")
     assert "rerun loopzero pr" in err and head not in err
     assert not any("PATCH" in call["argv"] for call in gh.calls)
@@ -1336,11 +1340,7 @@ def test_pr_does_not_publish_validation_on_a_draft_created_at_another_head(wt, g
 
     # The branch is back at the evaluated head, but the draft still has only prose.
     task.write_text(task.read_text().replace("## Migration\nRun once.", "## Rollout\nSkip migration."))
-    arm_pr_body_patch(gh, head, body=body + "\n  ## Live notes\nKeep this.\n")
-    expect_cli(capsys, 0, "pr", stdout=URL + "\n", stderr="")
-    patch = gh.calls[-1]
-    assert "PATCH" in patch["argv"]
-    body = json.loads(patch["--input"])["body"]
+    body = sync_test_draft(gh, capsys, head, body + "\n  ## Live notes\nKeep this.\n")
     assert "Browser verified." in body and "Saved review." in body
     assert "## Migration" not in body and "Run once." not in body
     assert_contains(body, "## Rollout\nSkip migration.", "  ## Live notes\nKeep this.")
@@ -1609,16 +1609,16 @@ def test_cli_info_leaves_delivery_backends_unloaded(args, pattern):
 # --- review ---------------------------------------------------------------------------
 
 
-def arm_new_draft(gh: FakeGh, head: str, *, branch="lz/t1") -> None:
+def arm_new_draft(gh: FakeGh, head: str, *, branch="lz/t1", body="") -> None:
     gh.respond(branch_history_key(branch=branch), [])
     gh.respond_pr_list([], branch=branch)
     gh.respond_pr_create(pr_json(headRefOid=head), branch=branch)
+    arm_draft_validation(gh, head, body, branch=branch)
 
 
-def arm_draft_validation(gh: FakeGh, wt: Path, head: str, *, body: str | None = None) -> None:
+def arm_draft_validation(gh: FakeGh, head: str, body: str, *, branch="lz/t1") -> None:
     """The created draft is reread, then receives its validation by PATCH."""
-    gh.respond(f"api repos/{REPO}/pulls/7",
-               rest_pr_json(pr_json(headRefOid=head, body=body if body is not None else cli.worktree.task_text(wt))))
+    gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, body=body), branch=branch))
     gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {})
 
 
@@ -1630,8 +1630,9 @@ def arm_pr_body_patch(gh: FakeGh, head: str, *, branch: str = "lz/t1", **fields)
 def sync_test_draft(gh, capsys, head, body, *, conflict=()):
     arm_pr_body_patch(gh, head, body=body)
     before = len(gh.calls)
-    expect_cli(capsys, int(bool(conflict)), "pr", stderr_contains=conflict)
-    patches = [call["--input"] for call in gh.calls[before:] if "--input" in call]
+    expect_cli(capsys, int(bool(conflict)), "pr", stdout="" if conflict else URL + "\n",
+               stderr=None if conflict else "", stderr_contains=conflict)
+    patches = [call["--input"] for call in gh.calls[before:] if "PATCH" in call["argv"]]
     assert len(patches) <= int(not conflict)
     return json.loads(patches[0])["body"] if patches else None
 
@@ -5350,8 +5351,7 @@ def test_generated_pr_body_limit(wt, gh, capsys, monkeypatch, create, extra):
     head = head_of(wt)
     if create:
         task.write_text(prose)
-        arm_new_draft(gh, head)
-        arm_draft_validation(gh, wt, head, body=published)
+        arm_new_draft(gh, head, body=published)
         _, err = expect_cli(capsys, int(bool(extra)), "pr")
         if extra:
             assert not git(wt, "ls-remote", "origin", "refs/heads/lz/t1").strip()

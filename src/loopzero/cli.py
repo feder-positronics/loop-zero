@@ -572,14 +572,12 @@ def _seed_task_evidence(task: str, body: str) -> str:
 def _section_order(local, live, baseline, live_only, digest, unordered):
     order = list(live)
     common = local.keys() & live.keys()
-    by_key = {digest(repr(part)): part for part in local.keys() | live.keys()}
-    if baseline.keys() - by_key.keys() - live_only:
-        # A shared heading disappeared and each side may have replaced it.
-        added = {part for key, part in by_key.items()
-                 if key not in baseline and part[0] is not None and part[0] not in _EVIDENCE_NAMES}
-        if added - live.keys() and added - local.keys():
-            headings = ", ".join(sorted({name for name, _ in added - common}))
-            raise CliError(f"PR description conflict in sections {headings}: {_RECONCILE_TASK}")
+    by_key = {digest(repr(part)): part for part in local | live}
+    added = {part for key, part in by_key.items() if key not in baseline and part[0] not in _EVIDENCE_NAMES}
+    new_live = added - local.keys()
+    if new_live and added - live.keys() and baseline.keys() - by_key.keys() - live_only:
+        headings = ", ".join(sorted({name for name, _ in added - common}))
+        raise CliError(f"PR description conflict in sections {headings}: {_RECONCILE_TASK}")
     previous_order = [by_key[key] for key in baseline if key not in live_only and by_key.get(key) in common]
     shared = set(previous_order)
     task_order = [part for part in local if part in shared]
@@ -592,10 +590,15 @@ def _section_order(local, live, baseline, live_only, digest, unordered):
             raise CliError(f"PR description conflict in section order{detail}: {_RECONCILE_TASK}")
         reordered = iter(task_order)
         order = [next(reordered) if part in shared else part for part in order]
-    # Insert before the next task heading without shifting the live headings relative to each other.
+    # A unique, unchanged section body identifies a renamed live anchor.
+    missing = [part for key, part in by_key.items() if key in baseline and key not in live_only and part not in live]
     following = None
     for part in reversed(local):
         if part not in live:
+            prose = local[part][1]
+            if (part in missing and sum(local[other][1] == prose for other in missing) == 1
+                    and len(matches := [other for other in new_live if live[other][1] == prose]) == 1):
+                following = matches[0]
             order.insert(order.index(following) if following else len(order), part)
         following = part
     return order
@@ -603,11 +606,11 @@ def _section_order(local, live, baseline, live_only, digest, unordered):
 
 def _sync_task_narrative(task: str, existing: str) -> str:
     """Merge each narrative part against its last shared text."""
-    def parts(body: str) -> dict[tuple[str | None, int], str]:
+    def parts(body: str) -> dict[tuple[str | None, int], tuple[str, str]]:
         result, counts = {}, {}
-        for name, heading, _, end in _pr_sections(_visible_pr_markdown(body)):
+        for name, heading, text, end in _pr_sections(_visible_pr_markdown(body)):
             index = counts.get(name, 0)
-            result[name, index] = body[heading:end].rstrip()
+            result[name, index] = body[heading:end].rstrip(), body[text:end].strip()
             counts[name] = index + 1
         return result
 
@@ -625,12 +628,12 @@ def _sync_task_narrative(task: str, existing: str) -> str:
 
     local, live = parts(task), parts(existing)
     content = []
-    fingerprints = {}
+    fingerprints = dict.fromkeys(local | live, "")
     empty = digest("")
     live_only = {key for key, value in baseline.items() if value == empty}
     for part in _section_order(local, live, baseline, live_only, digest, unordered=has_baseline and not prior[1]):
         name, _ = part
-        current, proposed = live.get(part, ""), local.get(part, "")
+        current, proposed = live.get(part, ("", ""))[0], local.get(part, ("", ""))[0]
         if name in _EVIDENCE_NAMES:
             content.append(current)
             continue
@@ -646,8 +649,7 @@ def _sync_task_narrative(task: str, existing: str) -> str:
         if proposed or (name is not None and content[-1]):
             fingerprints[part] = f"{key}:{proposed_hash} "
 
-    metadata = "".join(fingerprints.get(part, "") for part in local | live)
-    content.insert(1, f"<!-- loopzero:task-sync ordered {metadata}-->")
+    content.insert(1, f"<!-- loopzero:task-sync ordered {''.join(fingerprints.values())}-->")
     return "\n\n".join(filter(None, content)) + "\n"
 
 
