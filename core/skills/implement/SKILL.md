@@ -20,10 +20,7 @@ and the PR description agree on Acceptance before the next review.
 For changes touching guards, auth, permissions,
 sessions, secrets or trust boundaries, record a short design pass in Notes
 before the first code edit: threats, invariants and chosen approach.
-When deduplicating tests, list their distinct assertions before editing,
-keep each in a surviving test, and record where in the PR body.
-
-Use [write-tests](../write-tests/SKILL.md) when adding or changing tests.
+Use [write-tests](../write-tests/SKILL.md) when adding, changing or pruning tests.
 Map migration, authorization, locking/concurrency and policy edge cases to tests
 or evidence in Acceptance. Observe required UI and runtime behavior under actual
 permissions, with visual proof for UI changes per [Reporting](../../CONTRACT.md#reporting).

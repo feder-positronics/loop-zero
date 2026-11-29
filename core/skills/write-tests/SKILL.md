@@ -1,25 +1,47 @@
 ---
 name: write-tests
-description: Add or improve behavior-focused coverage when testing is the task or guide test design during implementation; use diagnose for observed failures.
+description: Add, improve or prune behavior-focused tests during implementation or a test task. Use diagnose for observed failures.
 ---
 
 # Write Tests
 
-Protect a named behavior and regression risk with the smallest faithful tests.
-Follow [the contract](../../CONTRACT.md). Do not change product behavior merely
-to increase coverage; route product repairs to [implement](../implement/SKILL.md)
-and observed failures to [diagnose](../diagnose/SKILL.md).
+Follow [the contract](../../CONTRACT.md) and repo conventions. Name the behavior and regression risk.
+Route observed failures to [diagnose](../diagnose/SKILL.md) and product repairs to
+[implement](../implement/SKILL.md). Do not change product behavior just for coverage. Use existing seams.
+When a deterministic control needs a missing seam, report it and route it to implement. Do not substitute
+a sleep.
 
-Choose the cheapest faithful public boundary: unit for deterministic logic, integration for real
-storage/adapters, and end to end for assembled journeys. Report missing seams without extracting code
-just for test convenience. Use independent oracles for outputs, transitions and effects. Mock calls,
-snapshots, internal steps and copied calculations are insufficient alone.
+- Use the cheapest faithful public boundary. Use unit tests for deterministic logic, integration for
+  real storage or adapters, and end-to-end tests for assembled journeys. Cover material success,
+  denial, isolation, validation, transitions and failures. Assert observable behavior with an independently
+  derived expected result (the oracle). Mock calls, snapshots, internal steps and copied logic alone are insufficient.
+- Treat fixture work (startup, seeding, migrations, mounts) as test cost. Use cheap faithful producers or
+  model the public data and behavior consumed. Share expensive immutable setup and isolate or roll back
+  mutations per case, including on failure. Measure claimed runtime savings with comparable runs.
+- Parametrize repeated cases and keep cheap distinct cases independently selectable and reported. Cover a
+  cross-product where the code couples dimensions. Otherwise vary one dimension at a time, keep every
+  case named and cite the code showing independence. Group assertions on one shared setup only if it
+  saves measurable work and preserves every oracle, lane, case diagnostic and isolation after a failure.
+- Delete duplicates, vacuous assertions or tests of retired behavior after comparing setup, inputs, oracles
+  and execution lanes. Before deduplication, list distinct assertions. Keep each still-supported one in a
+  surviving test, and map it and its execution lane to that test in the PR body. Preserve proofs of past regressions.
 
-Cover material success, denial/isolation, validation, transitions and failures. Follow repo conventions
-with minimal deterministic, isolated fixtures. Prefer cheap real producers or match the public fields
-and behavior consumed, avoiding shared mutable state, timing tolerance and duplicate cases.
-For a bug fix, observe the regression test fail on pre-fix code. If impossible, explain the oracle and its limits.
-Infrastructure failure cannot prove regression detection. Coverage-only tests may pass existing code.
+## Keep tests deterministic
 
-Run focused and affected neighboring tests.
-Record commands, results and limits in task Notes.
+When writing or changing a test, use the relevant controls in the [mechanics catalogue](flaky-mechanics.md)
+and keep fixtures isolated. When auditing existing tests, trace fixtures, helpers, reachable product code
+and runner settings. Name what can flip the assertion before flagging it.
+
+When a review asks for an explanation of a non-obvious control, record it once at its owning test,
+fixture, helper or suite. Use the catalogue heading codes and describe the implemented control with
+`# flaky-risk-reviewed: <MECHANIC>[,<MECHANIC>] - <deterministic control>` above the declaration or outermost
+decorator. Use `//` in TypeScript. In the review, cite the marker in place of repeating the explanation
+and say whether the control works. Re-check the marker when its test or control changes. Test reruns,
+skips and longer timeouts are not controls.
+
+## Verify
+
+For a bug fix, observe the intended assertion fail on pre-fix code and pass on the fix. If pre-fix proof
+is unavailable, explain the oracle and its limits. Infrastructure failure cannot prove regression detection.
+Coverage-only tests may pass existing code. Run focused and affected neighboring tests, including relevant
+success, failure, timing and cancellation paths. Record commands, results and limits in task Notes.

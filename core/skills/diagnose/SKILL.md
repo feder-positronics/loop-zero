@@ -16,6 +16,8 @@ Rank competing hypotheses from evidence. Use discriminating experiments and
 predicted observations to establish cause; correlation or symptom disappearance
 is insufficient. For intermittent failures, use enough observations to distinguish
 improvement from chance. Aggregate available logs before adding instrumentation.
+For intermittent test failures, use the [mechanics catalogue](../write-tests/flaky-mechanics.md)
+to trace the failure to a dependency and find a deterministic control.
 Before requeueing, reproduce the failures named in the dequeue report at the new head. If they also fail on main, follow the [main-failure route](../../CONTRACT.md#blockers).
 When the same check fails twice, before any requeue or rerun, diff the last
 green run against the first red one: runner or host, environment (ports, env

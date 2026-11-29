@@ -75,7 +75,7 @@ revoke exposed or retired keys at the provider.
 
 ## Delivery boundaries
 
-Keep required tests deterministic with synthetic credentials/responses; run live
-evaluations separately and report limits. Never add application keys or credential
+Follow [write-tests](skills/write-tests/flaky-mechanics.md#network) for test credentials
+and live evaluations. Never add application keys or credential
 directories to check/review mounts or allowlists. Existing loop-zero tool
 authentication remains separate.
