@@ -139,8 +139,13 @@ def link_errors(root):
             dest = (parent / unquote(parsed.path.removeprefix("/"))).resolve() if parsed.path else path
             if not dest.is_relative_to(root) or not dest.exists():
                 errors.append(f"{name}: invalid local link {target}")
-            elif (parsed.fragment and dest.is_file() and dest.suffix == ".md"
-                  and unquote(parsed.fragment) not in anchors(dest.read_text())):
+                continue
+            if parsed.fragment and dest.is_dir():
+                readme = (dest / "README.md").resolve()
+                if readme.is_relative_to(root) and readme.is_file():
+                    dest = readme
+            if (parsed.fragment and dest.is_file() and dest.suffix == ".md"
+                    and unquote(parsed.fragment) not in anchors(dest.read_text())):
                 errors.append(f"{name}: invalid local anchor {target}")
     return errors
 

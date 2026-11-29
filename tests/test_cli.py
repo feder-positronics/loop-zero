@@ -5388,7 +5388,7 @@ def merge_wait(monkeypatch, capsys, wait, fake):
 
 @pytest.mark.parametrize("wait, latency, state, expected", [
     (1, 3.0, "MERGED", 3), (400, 0.25, "MERGED", 0), (0, 0.0, "MERGED", 0), (1, 0.0, "CLOSED", 1),
-    (5, 20.0, "SUBMIT", 1),
+    (5, 20.0, "SUBMIT", 3),
 ])
 def test_merge_queue_landing_within_budget(
     wt, gh, capsys, monkeypatch, head, wait, latency, state, expected,
@@ -5412,7 +5412,7 @@ def test_merge_queue_landing_within_budget(
     assert (code, bool(cleaned), write_timeouts) == (expected, expected == 0, [wait or 300]), out + err
     assert budgets == ([1.0, 1.0, 0.5] if state == "CLOSED" else [min(wait or 120, 120)] * (0 if state == "SUBMIT" else 2))
     assert_contains(err, *{"CLOSED": ("closed without a verified merge",), "SUBMIT": ("state is unknown. Rerun `loopzero merge --wait`",)}.get(state, ()))
-    assert (not err, "timed out waiting for the merge queue" in out) == (expected != 1, expected == 3)
+    assert (bool(err), "timed out waiting for the merge queue" in out) == (state in {"CLOSED", "SUBMIT"}, expected == 3 and state != "SUBMIT")
 
 
 @pytest.mark.parametrize("wait, verified, expected", [(5, True, 3), (600, True, 0), (5, False, 1)])

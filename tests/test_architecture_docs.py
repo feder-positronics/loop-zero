@@ -66,13 +66,13 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
         assert "without guide update or reasoned Architecture-Review trailer" in done.stderr
 
 
-@pytest.mark.parametrize("markdown", ["[ref](absent.md)", "[ref](../README.md#absent)", "[ref](<Design (legacy).md>)",
-                                     "[ref](#explicit)", "[ref](../README.md 'title')", "[ref](#absent-heading)",
+@pytest.mark.parametrize("markdown", ["[ref](absent.md)", "[ref](../README.md#absent)", "[ref](/docs/#absent)",
+                                     "[ref](<Design (legacy).md>) [ref](#explicit)", "[ref](../README.md 'title')", "[ref](#absent-heading)",
                                      "~~~md\n[ref](missing.md)\n~~~", "<!-- TODO\n[hidden](missing.md)\n-->",
                                      "`[ref](missing.md)`", "`` `[ref](missing.md)` ``", "[`ref`](code`name`.md)",
                                      "API\n===\n\n[ref](#api)\n\nCLI\n---\n\n[ref](#cli)",
-                                     "[guide](/docs/ARCHITECTURE.md)", "[Guide][guide]\n\n[guide]: absent.md",
-                                     "[Guide][guide]\n\n[guide]:\n  absent.md",
+                                     "[guide](/docs/ARCHITECTURE.md) [ref](/docs/#current) [ref](/core/#unknown)",
+                                     "[Guide][guide]\n\n[guide]: absent.md", "[Guide][guide]\n\n[guide]:\n  absent.md",
                                      "[Guide][guide]\n\n[guide]:\n```\n```\nmissing.md",
                                      "## Install [Git](https://git-scm.com)\n\n[ref](#install-git)",
                                      "# Alpha\n# Alpha-1\n# Alpha\n\n[ref](#alpha-2)",

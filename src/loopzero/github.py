@@ -106,6 +106,10 @@ class MergeFailed(GhError):
     """Merge did not complete or could not be verified."""
 
 
+class QueueSubmissionTimeout(MergeFailed):
+    """The queue submission used up the wait budget with an unknown outcome."""
+
+
 @dataclass(frozen=True)
 class PR:
     number: int
@@ -1243,7 +1247,9 @@ def _check_signals(
     for cr, (name, app, suite) in zip(runs, run_keys, strict=True):
         producer = ("workflow", producers[suite]) if suite in producers else ("suite", suite)
         key = name, app, producer
-        latest_runs[key] = max(latest_runs.get(key, cr), cr, key=_check_run_order)
+        # GitHub check-run IDs increase monotonically.
+        latest_runs[key] = max(latest_runs.get(key, cr), cr,
+                               key=lambda run: run["id"] if isinstance(run.get("id"), int) else -1)
     for (name, _, _), cr in latest_runs.items():
         state = cr.get("conclusion") or cr.get("status") or "unknown"
         timestamp = cr.get("started_at" if state in _PENDING_CHECKS else "completed_at")
@@ -1324,12 +1330,6 @@ def _has_active_replacement(repo: str, check: dict, workflows: list[dict], head_
               and (replacement, workflow["id"]) > (created, producer["id"])):
             return True
     return False
-
-
-def _check_run_order(run: dict) -> int:
-    """GitHub check-run ids are unique and increase, so the highest id is the latest run."""
-    run_id = run.get("id")
-    return run_id if isinstance(run_id, int) else -1
 
 
 def _aggregate_signal(states: list[str]) -> str:
@@ -1499,7 +1499,7 @@ def merge(repo: str, number: int, strategy: str, head_sha: str, base: str) -> st
         _gh(*argv, timeout=timeout if strategy == "queue" and math.isfinite(timeout) else min(timeout, 300))
     except (GhError, ProcTimeout, OSError) as exc:
         if isinstance(exc, ProcTimeout) and strategy == "queue" and math.isfinite(timeout):
-            raise MergeFailed(
+            raise QueueSubmissionTimeout(
                 ("gh", *argv), f"PR #{number} queue submission timed out. Submission state is unknown. Rerun `loopzero merge --wait` to check the queue.",
             ) from exc
         write_error = exc
