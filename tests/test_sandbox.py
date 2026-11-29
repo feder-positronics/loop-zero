@@ -295,15 +295,6 @@ sys.exit(7)
     assert peak - baseline < 4 * 1024 * 1024
 
 
-def test_timeout_is_recorded_with_drained_output(git_repo, bwrap_log):
-    command = "printf '%20000s\\n' ''; echo last diagnostic >&2; exec sleep 30"
-    report = sandbox.run_checks(make_config(checks=(command, "echo after")), git_repo, timeout=1)
-    (result,) = report.results
-    assert result.exit_code == sandbox.TIMEOUT_EXIT and not report.ok
-    assert result.tail.endswith("\nlast diagnostic\n\n[loopzero] timed out after 1s")
-    assert len(result.tail.encode()) == 16 * 1024
-
-
 def test_linked_worktree_binds_common_git_dir(git_repo, bwrap_log, tmp_path):
     linked = tmp_path / "linked"
     git(git_repo, "worktree", "add", "-q", str(linked), "-b", "feature")
@@ -658,22 +649,26 @@ def test_silent_stage_reports_live_metadata_then_completion(
         assert statuses[-1].startswith("stage 2/2: exit 0")
 
 
-@pytest.mark.parametrize("timed_out", [False, True], ids=["early-failure", "timeout"])
-def test_failed_stage_status_and_tail(git_repo, bwrap_log, monkeypatch, request, timed_out):
-    if timed_out:
+@pytest.mark.parametrize("kind,command,exit_code,timeout,tail", [
+    ("early", "echo secret; exit 17", 17, sandbox.DEFAULT_TIMEOUT, "secret"),
+    ("injected", "echo private", sandbox.TIMEOUT_EXIT, 0.2, "private\n\n[loopzero] timed out after 0.2s"),
+    ("drained", "printf '%20000s\\n' ''; echo last diagnostic >&2; exec sleep 30",
+     sandbox.TIMEOUT_EXIT, 1, "\nlast diagnostic\n\n[loopzero] timed out after 1s".rjust(16 * 1024)),
+], ids=["early-failure", "injected-timeout", "drained-timeout"])
+def test_failed_stage_status_and_tail(git_repo, bwrap_log, monkeypatch, request, kind, command, exit_code, timeout, tail):
+    if kind == "injected":
         events, _, status, wait = request.getfixturevalue("heartbeat_log")
         inject_check_timeout(monkeypatch, b"private\n", wait)
-        command, exit_code, tail = "echo private", 124, "private\n\n[loopzero] timed out after 0.2s"
     else:
         events = []
         status = events.append
-        command, exit_code, tail = "echo secret; exit 17", 17, "secret"
     report = sandbox.run_checks(make_config(checks=(command, "echo never")), git_repo,
-                                status=status, **({"timeout": 0.2} if timed_out else {}))
-    assert len(report.results) == 1 and not report.ok
-    assert report.results[0].tail == tail
+                                status=status, timeout=timeout)
+    [result] = report.results
+    assert result.exit_code == exit_code and not report.ok
+    assert result.tail == tail
     assert events[-1].startswith(f"stage 1/2: exit {exit_code} (")
-    if timed_out:
+    if kind == "injected":
         assert any("running" in event for event in events)
         assert all("private" not in event for event in events)
     else:
@@ -807,23 +802,28 @@ def cache_check(git_repo, receipt_path):
 
 @pytest.mark.parametrize("middle", [(), ("*.nomatch",)])
 @pytest.mark.parametrize("scratch", [True, False])
-@pytest.mark.parametrize("target,suffix", [("README.md", ""), ("packages/app", "/expected.txt")])
+@pytest.mark.parametrize("target,suffix", [("README.md", ""), ("packages/app", "/expected.txt"), ("settings.local", "")])
 def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, cache_check, scratch, middle, target, suffix):
     file = git_repo / f"{target}{suffix}"
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text("hello\n")
+    (git_repo / ".gitignore").write_text("settings.local\n")
     (git_repo / "alias").symlink_to(target)
     git(git_repo, "add", "-A")
     git(git_repo, "commit", "-qm", "Add linked input")
     last = f"grep -qx hello alias{suffix}"
     inputs = {"echo one": (".",), last: ("alias",), **({"echo two": middle} if middle else {})}
     cfg = make_config(checks=("echo one", "echo two", last), scratch=(".venv",) if scratch else (), inputs=inputs)
-    passing = cache_check(cfg)
+    passing = cache_check(cfg, clean=True)
     cli._require_receipt(git_repo, cfg, passing.head)
     reused = [bool(r.reused_from) for r in sandbox.run_checks(cfg, git_repo).results]
     assert reused == ([False, False, True] if scratch else [True, False, True])
-    commit_file(git_repo, str(file.relative_to(git_repo)), "invalid\n", "Change linked input")
-    assert sandbox.run_checks(cfg, git_repo).results[-1].exit_code == 1
+    file.write_text("invalid\n")
+    if target != "settings.local":
+        git(git_repo, "commit", "-qam", "Change linked input")
+    report = sandbox.run_checks(cfg, git_repo)
+    assert report.results[-1].exit_code == 1 and not report.dirty
+    assert (report.head == passing.head) is (target == "settings.local")
     assert not sandbox.check_inputs_match(cfg, git_repo, replace(passing, results=passing.results[-1:]), bytes_only=True)
 
 
