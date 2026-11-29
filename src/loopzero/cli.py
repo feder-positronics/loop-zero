@@ -507,7 +507,8 @@ _CHECKS_END = "<!-- loopzero:checks:end -->"
 _EVIDENCE_NAMES = {"Validation", "Review"}
 _RECONCILE_TASK = "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr"
 _UNDERLINE = r" {0,3}(?:=+|-+)[ \t]*(?:\n|\Z)"
-_BLOCK_START = r"#{1,6}(?:[ \t]|$)|[<>]|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$"
+_LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])"
+_BLOCK_START = rf"#{{1,6}}(?:[ \t]|$)|[<>]|{_LIST_MARKER}(?:[ \t]|$)|(?:(?:-[ \t]*){{3,}}|(?:\*[ \t]*){{3,}}|(?:_[ \t]*){{3,}})$"
 _PARAGRAPH_LINE = rf"^ {{0,3}}(?!(?:{_BLOCK_START})|{_UNDERLINE})\S[^\n]*\n"
 _PR_HEADINGS = re.compile(
     rf"(?m)^ {{0,3}}(?:##[ \t]+(?P<atx>[^\n]*)|(?P<boundary>#{{1,2}}(?:[ \t][^\n]*)?))(?:\n|\Z)"
@@ -516,10 +517,19 @@ _PR_HEADINGS = re.compile(
 
 def _visible_pr_markdown(body: str) -> str:
     # Preserve offsets and single-line metadata markers while masking hidden headings.
-    fence = r"^ {0,3}((`|~)\2{2,}+)[^\n]*\n.*?(?:^ {0,3}\1\2*[ \t]*$|\Z)"
+    fence = rf"^ {{0,3}}(?P<item>{_LIST_MARKER} {{1,4}})?(?P<fence>`{{3,}}|~{{3,}})[^\n]*\n"
     comment = r"^ {0,3}<!--(?:(?!-->)[^\n])*\n.*?(?:-->[^\n]*|\Z)"
-    return re.sub(f"{fence}|{comment}", lambda match: re.sub(r"[^\n]", " ", match[0]),
-                  body, flags=re.MULTILINE | re.DOTALL)
+    hidden = re.compile(f"{fence}|{comment}", re.MULTILINE | re.DOTALL)
+    visible, offset = list(body), 0
+    while match := hidden.search(body, offset):
+        offset = match.end()
+        if delimiter := match["fence"]:
+            indent = match.end("item") - match.start() if match["item"] else 0
+            close = rf"^ {{{indent},{indent + 3}}}{delimiter}{delimiter[0]}*[ \t]*$"
+            stop = re.compile(rf"{close}|^(?! {{{indent}}}|[ \t]*$)|\Z", re.MULTILINE)
+            offset = stop.search(body, offset).end()
+        visible[match.start():offset] = re.sub(r"[^\n]", " ", body[match.start():offset])
+    return "".join(visible)
 
 
 def _pr_sections(prose: str, *, evidence: bool = False) -> Iterator[tuple[str | None, int, int, int]]:
@@ -539,9 +549,14 @@ def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
     return next(((start, end) for title, _, start, end in _pr_sections(prose, evidence=True) if title == name), None)
 
 
-def _pr_body(wt: Path, head: str, config: Config, existing: str) -> str:
+def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = "") -> str:
     """Refresh only generated checks; the live body owns existing PR prose."""
     body = existing.replace("\r\n", "\n")
+    if task:
+        present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body))}
+        missing = [task[heading:end].rstrip() for name, heading, _, end in _pr_sections(_visible_pr_markdown(task))
+                   if name in _EVIDENCE_NAMES - present]
+        body = "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
     block = f"{_CHECKS_START}\n{_validation_section(wt, head, config)}\n{_CHECKS_END}"
     prose = _visible_pr_markdown(body)
     if (section := _pr_evidence(prose, "Validation")) is None:
@@ -566,13 +581,6 @@ def _validate_pr_body_size(body: str) -> str:
         raise CliError(f"generated PR body is {len(body)} characters; GitHub allows {limit}. "
                        "Shorten the PR description or validation text and rerun the command.")
     return body
-
-
-def _seed_task_evidence(task: str, body: str) -> str:
-    present = {name for name, *_ in _pr_sections(_visible_pr_markdown(body))}
-    missing = [task[heading:end].rstrip() for name, heading, _, end in _pr_sections(_visible_pr_markdown(task))
-               if name in _EVIDENCE_NAMES - present]
-    return "\n\n".join([body.rstrip(), *missing]) + "\n" if missing else body
 
 
 def _section_order(local, live, baseline, live_only, digest, unordered):
@@ -659,19 +667,6 @@ def _sync_task_narrative(task: str, existing: str) -> str:
     return "\n\n".join(filter(None, content)) + "\n"
 
 
-def _require_pr_details(wt: Path, task: str) -> None:
-    """Report every unfilled PR description field before push."""
-    unfilled = []
-    for name in ("Context", "Problem", "Goal"):
-        match = re.search(rf"^- \*\*{name}:\*\*[ \t]*(.*(?:\n[ \t]+\S.*)*)", task, re.MULTILINE)
-        value = match.group(1).strip() if match else ""
-        if not value or re.fullmatch(r"<[^<>]*>", value):
-            unfilled.append(f"'- **{name}:**'")
-    if unfilled:
-        raise CliError(f"fill {', '.join(unfilled)} in {worktree.task_file(wt)}"
-                       " (Context, Problem and Goal become the PR description)")
-
-
 def _append_review(body: str, result: ReviewResult) -> str:
     """Append one compact review record under Review, replacing its placeholder."""
     line = f"- {result.kind}, {result.family}, {result.head[:12]}, {result.verdict}"
@@ -702,11 +697,6 @@ def _refresh_pr_checks(wt: Path, config: Config) -> None:
                 github.update_body(config.repo, pr.number, body)
     except (LoopZeroError, OSError, ValueError) as exc:
         print(f"warning: could not refresh PR checks: {_one_line(exc)}", file=sys.stderr)
-
-
-def _pr_title(wt: Path, branch: str) -> str:
-    headings = (line[2:].strip() for line in worktree.task_text(wt).splitlines() if line.startswith("# "))
-    return next(filter(None, headings), branch)
 
 
 def cmd_start(args: argparse.Namespace) -> int:
@@ -811,7 +801,15 @@ def cmd_pr(args: argparse.Namespace) -> int:
     _require_task_branch(config, branch)
     _require_clean(wt)
     task = worktree.task_text(wt).replace("\r\n", "\n")
-    _require_pr_details(wt, task)
+    unfilled = [
+        f"'- **{name}:**'"
+        for name in ("Context", "Problem", "Goal")
+        if (match := re.search(rf"^- \*\*{name}:\*\*[ \t]*(.*(?:\n[ \t]+\S.*)*)", task, re.MULTILINE)) is None
+        or re.fullmatch(r"(?:<[^<>]*>)?", match[1].strip())
+    ]
+    if unfilled:
+        raise CliError(f"fill {', '.join(unfilled)} in {worktree.task_file(wt)}"
+                       " (Context, Problem and Goal become the PR description)")
     pr = github.merged_pr_for_branch(config.repo, branch, base=config.base_branch)
     if pr is not None and not (
         pr.head_sha != head and github.remote_branch_sha(config.repo, branch) != pr.head_sha
@@ -824,7 +822,7 @@ def cmd_pr(args: argparse.Namespace) -> int:
     _require_pr_head_and_base(pr, config.base_branch)
     created = pr is None
     existing = _sync_task_narrative(task, pr.body if pr else "")
-    _pr_body(wt, head, config, _seed_task_evidence(task, existing))  # refuse an unusable body before pushing
+    _pr_body(wt, head, config, existing, task=task)  # refuse an unusable body before pushing
     force_lease = False
     git_branch = os.fsdecode(branch.encode("utf-8", "surrogateescape"))
     push = ["push", "--no-follow-tags", "origin"]
@@ -843,7 +841,9 @@ def cmd_pr(args: argparse.Namespace) -> int:
     _git(wt, "config", f"branch.{git_branch}.remote", "origin")
     _git(wt, "config", f"branch.{git_branch}.merge", f"refs/heads/{git_branch}")
     if pr is None:
-        pr = github.create_draft_pr(config.repo, branch, config.base_branch, _pr_title(wt, branch), existing)
+        headings = (line[2:].strip() for line in task.splitlines() if line.startswith("# "))
+        title = next(filter(None, headings), branch)
+        pr = github.create_draft_pr(config.repo, branch, config.base_branch, title, existing)
     with github.pr_lock(config.repo, pr.number):
         live = github.pr_view(config.repo, pr.number)
         if live.state != "OPEN":
@@ -851,7 +851,7 @@ def cmd_pr(args: argparse.Namespace) -> int:
         _require_pr_head_and_base(live, config.base_branch, head=head)
         live_body = live.body.replace("\r\n", "\n")
         body = live_body if created else _sync_task_narrative(task, live_body)
-        if (body := _pr_body(wt, head, config, _seed_task_evidence(task, body))) != live_body:
+        if (body := _pr_body(wt, head, config, body, task=task)) != live_body:
             github.update_body(config.repo, pr.number, body)
     print(pr.url)
     return 0
