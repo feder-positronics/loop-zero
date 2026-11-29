@@ -224,6 +224,16 @@ def closed_unmerged_in(pull, start, end):
     return any(kind == "closed" and start <= when < end for when, kind in pull["state_changes"] or ())
 
 
+def count_outcome_closures(outcomes, start, end):
+    count = 0
+    for closures in outcomes:
+        reasons = [reason for when, reason in closures if start <= when < end]
+        if None in reasons:
+            return UNKNOWN
+        count += "completed" in reasons
+    return count
+
+
 def window_stats(start, end, pulls, outcomes, accepted, p0, checks):
     def inside(value):
         return value is not None and start <= timestamp(value) < end
@@ -241,7 +251,7 @@ def window_stats(start, end, pulls, outcomes, accepted, p0, checks):
         if histories_complete(pulls, end):
             result["prs_closed_unmerged"] = sum(closed_unmerged_in(pull, start, end) for pull in pulls)
     if outcomes is not None:
-        result["outcomes_closed"] = sum(any(start <= when < end for when in dates) for dates in outcomes)
+        result["outcomes_closed"] = count_outcome_closures(outcomes, start, end)
     if accepted is not None:
         median, p90 = distribution(hours for hours, _ in accepted)
         result.update(orders_accepted=len(accepted), order_to_acceptance_median_hours=median,
@@ -363,6 +373,8 @@ def issue_progress(inputs, repo, issue, end):
             if not match or timestamp(event["created_at"]) >= end:
                 continue
             dates += [timestamp(source["created_at"]), timestamp(event["created_at"])]
+            if pr.get("merged_at"):
+                dates.append(timestamp(pr["merged_at"]))
             pull = f"repos/{match[1]}/pulls/{match[2]}"
             commits = pages(inputs, f"{pull}/commits")
             comments = pages(inputs, f"repos/{match[1]}/issues/{match[2]}/comments")
@@ -435,8 +447,7 @@ def closure_reasons(inputs, repo, issue):
 def outcome_closures(inputs, args, lower):
     for issue in load_issues(inputs, args.repo, args.label_outcome, since=stamp(lower)):
         if timestamp(issue["created_at"]) < args.end:
-            yield [when for when, reason in closure_reasons(inputs, args.repo, issue)
-                   if reason in (None, "completed")]
+            yield closure_reasons(inputs, args.repo, issue)
 
 
 def load_github(inputs, args, lower):

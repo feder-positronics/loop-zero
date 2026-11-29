@@ -21,7 +21,7 @@ def lifecycle(*dates):
 
 
 @pytest.fixture
-def sources(tmp_path, monkeypatch, request):
+def sources(tmp_path, monkeypatch, request, capsys):
     commit_rows, commit_total, commit_date, overrides = getattr(request, "param", (1, 1, RECENT, {}))
     reopened = issue(5, "2026-05-02T12:00:00Z")
     rows = {
@@ -47,7 +47,8 @@ def sources(tmp_path, monkeypatch, request):
         "issues/5/timeline": [*lifecycle("2026-05-10T00:00:00Z", "2026-05-20T00:00:00Z"), {
             "event": "cross-referenced", "created_at": "2026-05-26T01:00:00Z",
             "source": {"issue": {"created_at": "2026-05-26T00:00:00Z",
-                                 "pull_request": {"url": f"https://api.github.com/repos/{REPO}/pulls/3"}}},
+                                 "pull_request": {"url": f"https://api.github.com/repos/{REPO}/pulls/3",
+                                                  "merged_at": overrides.get("merged_at")}}},
         }],
         "pulls/3": {"commits": commit_total},
         "pulls/3/commits": [{"commit": {"committer": {"date": commit_date}}}] * commit_rows,
@@ -87,16 +88,11 @@ def sources(tmp_path, monkeypatch, request):
     outcomes += [("fail", 1, "2026-05-28T01:00:00Z"), ("cancelled", 143, "2026-05-28T02:00:00Z")]
     ledger.write_text("".join(json.dumps(dict(base, outcome=outcome, exit_code=code, end_utc=end)) + "\n"
                               for outcome, code, end in outcomes))
-    return rows, calls, ["--repo", REPO, "--since", SINCE, "--until", END,
-                   "--label-outcome", "outcomes", "--label-order", "orders", "--label-p0", "p0",
-                   "--frozen-inputs", str(tmp_path), "--check-receipts", str(ledger)]
+    args = ["--repo", REPO, "--since", SINCE, "--until", END,
+            "--label-outcome", "outcomes", "--label-order", "orders", "--label-p0", "p0",
+            "--frozen-inputs", str(tmp_path), "--check-receipts", str(ledger)]
 
-
-@pytest.fixture
-def record(sources, capsys):
-    _, calls, args = sources
-
-    def run(*options, host=False):
+    def record(*options, host=False):
         command = [*args, *options]
         adapter = ["--host-command", "host-adapter"] if host else []
         assert retro_metrics.main([*command, "--record", *adapter]) == 0
@@ -105,31 +101,35 @@ def record(sources, capsys):
         assert capsys.readouterr() == live and len(calls) == count
         return json.loads(live.out), live.err
 
-    return run
+    return rows, calls, args, record
 
 
-@pytest.mark.parametrize(("first_close", "reason_fields", "counts", "latency"), [
-    (SINCE, {"state_reason": "completed"}, [0, 0, 0, 1], 24),
-    (SINCE, {"state_reason": "not_planned"}, [0, 0, 0, 0], "UNKNOWN"),
-    (SINCE, {}, [0, 0, 0, "UNKNOWN"], "UNKNOWN"),
-    ("2026-03-10T00:00:00Z", {}, [0, 0, 0, 1], 1920),
-    ("2026-05-15T00:00:00Z", {}, [0, 0, "UNKNOWN", 1], 1920),
+@pytest.mark.parametrize(("first_close", "reason_fields", "counts", "latency", "outcomes"), [
+    (SINCE, {"state_reason": "completed"}, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
+    (SINCE, {"state_reason": "not_planned"}, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
+    (SINCE, {}, [0, 0, 0, "UNKNOWN"], "UNKNOWN", [0, 2, 0, "UNKNOWN"]),
+    ("2026-03-10T00:00:00Z", {}, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
+    ("2026-05-15T00:00:00Z", {}, [0, 0, "UNKNOWN", 1], 1920, [0, 2, "UNKNOWN", 2]),
 ])
-def test_report_and_replay_historical_closures(sources, record, first_close, reason_fields, counts, latency):
-    rows, calls, _ = sources
+def test_report_and_replay_historical_closures(sources, first_close, reason_fields, counts, latency, outcomes):
+    rows, calls, _, record = sources
     created, closed = ("2026-05-27T00:00:00Z", END) if first_close == SINCE else ("2026-03-09T00:00:00Z", SINCE)
     rows["orders"] = [issue(8, created, closed, "completed")]
+    rows["outcomes"].extend(rows["orders"])
+    for number in (5, 7):
+        rows[f"issues/{number}/timeline"][0]["state_reason"] = "completed"
     rows["issues/8/timeline"] = lifecycle(first_close, first_close[:10] + "T23:00:00Z", closed)
     rows["issues/8/timeline"][0].update(reason_fields)
     report, stderr = record("--stall-hours", "12", "--dead-owner", "coordinator", host=True)
     accepted = counts[-1]
-    expected = dict(merges=1, prs_closed_unmerged=0, open_to_merge_median_hours=210, outcomes_closed=1, orders_accepted=accepted,
+    expected = dict(merges=1, prs_closed_unmerged=0, open_to_merge_median_hours=210,
+                    outcomes_closed=outcomes[-1], orders_accepted=accepted,
                     order_to_acceptance_median_hours=latency, order_to_acceptance_p90_hours=latency,
                     checks_passed=1, checks_failed=1, open_p0=2, oldest_open_p0_hours=636,
                     owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
     assert {key: report["custom_window"][key] for key in expected} == expected
     assert [week["prs_closed_unmerged"] for week in report["trend_4_weeks"]] == [0, 0, 1, 0]
-    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == [0, 2, 0, 1]
+    assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == outcomes
     assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 1, 2]
     assert [week["orders_accepted"] for week in report["trend_4_weeks"]] == counts
     assert report["trend_4_weeks"][0]["since"] == "2026-05-01T00:00:00Z"
@@ -139,6 +139,7 @@ def test_report_and_replay_historical_closures(sources, record, first_close, rea
     sample = report["weekly_sample"]
     assert sample["pool_sizes"]["slowest_accepted"] == accepted
     assert all(item["kind"] == "unknown" for item in report["alerts"])
+    assert any(a["source"] == "previous_7_days/outcomes_closed" for a in report["alerts"]) == (outcomes[-2] == "UNKNOWN")
     if accepted == 1:
         assert [(item["kind"], item["number"]) for item in sample["items"]] == [
             ("merged_control", 1), ("slowest_accepted", 8), ("stalled_p0", 4), ("oldest_open_order", 5)]
@@ -159,26 +160,14 @@ def test_weekly_sample_reserves_controls_and_deduplicates_stalled_order():
     assert [item["number"] for item in sample["items"][2:]] == [8, 7, 1, 2, 3, 4]
 
 
-def test_stall_and_dead_owner_alerts_record_and_replay(record, capsys):
-    report, stderr = record(
-        "--stall-hours", "12", "--alerts", "--owner", "coordinator", "--band", "merges", "2", "3", host=True)
-    findings = [item for item in report["alerts"] if item["kind"] != "unknown"]
-    assert stderr == "" and findings == [
-        {"kind": "outside_band", "metric": "merges", "value": 1, "min": 2, "max": 3},
-        {"kind": "stalled_p0", "issue": 4, "last_activity": "2026-05-28T06:00:00Z", "hours": 18},
-        {"kind": "dead_owner", "owner": "coordinator"},
-    ]
-    with pytest.raises(SystemExit) as exc:
-        retro_metrics.main(["--repo", REPO, "--until", END, "--band", "merges", "3", "2"])
-    assert exc.value.code == 2
-    assert "ordered limits" in capsys.readouterr().err
-
-
 @pytest.mark.parametrize("sources", [(0, None, SINCE, {
     "p0": [issue(1, SINCE)], "orders_open": [], "orders": None, "issues/1/timeline": None,
 })], indirect=True)
-def test_missing_and_failed_sources_do_not_report_zero(sources, record, capsys, tmp_path):
-    _, calls, args = sources
+def test_command_failures_and_missing_sources_do_not_report_zero(sources, capsys, tmp_path):
+    _, calls, args, record = sources
+    with pytest.raises(SystemExit, check=lambda error: error.code == 2):
+        retro_metrics.main([*args, "--band", "merges", "3", "2"])
+    assert "ordered limits" in capsys.readouterr().err
     assert retro_metrics.main(args) == 1 and calls == []
     assert not (missing := capsys.readouterr()).out and "no readable snapshot" in missing.err and "--record" in missing.err
     report, _ = record("--stall-hours", "1", "--check-receipts", "/no-such-receipt-test-file")
@@ -200,11 +189,22 @@ def test_missing_and_failed_sources_do_not_report_zero(sources, record, capsys, 
     ((1, 1, SINCE, {"pulls/3/comments": [{"created_at": RECENT}]}), 0, "active"),
     ((1, 1, SINCE, {"pulls/3/reviews": None}), 0, "unknown"),
     ((1, 1, SINCE, {"pulls/3/comments": None}), 0, "unknown"),
+    ((1, 1, SINCE, {"merged_at": RECENT}), 0, "active"),
+    ((1, 1, SINCE, {"merged_at": "2026-05-29T01:00:00Z"}), 0, "stalled"),
 ], indirect=["sources"])
-def test_stalled_issue_checks_linked_pr_activity(sources, detail_reads, verdict, record):
-    _, calls, _ = sources
-    report, _ = record("--alerts", "--stall-hours", "24")
+def test_stalled_issue_checks_linked_pr_activity(sources, detail_reads, verdict):
+    _, calls, _, record = sources
+    report, stderr = record(
+        "--stall-hours", "12", "--alerts", "--owner", "coordinator", "--band", "merges", "2", "3", host=True)
     alerts = report["alerts"]
+    assert stderr == "" and [a for a in alerts if a["kind"] != "unknown" and a.get("issue") != 5] == [
+        {"kind": "outside_band", "metric": "merges", "value": 1, "min": 2, "max": 3},
+        {"kind": "stalled_p0", "issue": 4, "last_activity": "2026-05-28T06:00:00Z", "hours": 18},
+        {"kind": "dead_owner", "owner": "coordinator"},
+    ]
     assert any(a["kind"] == "stalled_p0" and a["issue"] == 5 for a in alerts) == (verdict == "stalled")
     assert any(a.get("source") == "p0/#5/activity" for a in alerts) == (verdict == "unknown")
     assert sum(call[-1] == f"repos/{REPO}/pulls/3" for call in calls) == detail_reads
+    weekly, _ = record("--stall-hours", "24")
+    pool = weekly["weekly_sample"]["pool_sizes"]["stalled_p0"]
+    assert pool == {"active": 0, "stalled": 1, "unknown": "UNKNOWN"}[verdict]
