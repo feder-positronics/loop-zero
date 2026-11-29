@@ -28,9 +28,8 @@ defects. For security defects, follow [security-review](../security-review/SKILL
 and send evidence and any follow-up privately to the requester.
 
 Before requesting the delta, compare the full repair with the primary-reviewed
-head. Identify affected callers and guarantees for each repaired behavior. Use
-existing test seams to exercise the failing case and any success, failure or
-timing behavior the repair can change. Apply [security-review](../security-review/SKILL.md)
+head. Identify affected callers and guarantees for each repaired behavior. Follow
+[write-tests](../write-tests/SKILL.md) for regression proof. Apply [security-review](../security-review/SKILL.md)
 to changed trust boundaries. Record the evidence with the repair, run the
 existing checks and follow the contract's [review budget](../../CONTRACT.md#review-budget)
 through delivery or handoff of remaining acceptance.
