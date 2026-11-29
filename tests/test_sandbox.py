@@ -497,12 +497,6 @@ class TestRealSandbox:
         if escaped:
             assert not (git_repo / escaped).exists()
 
-    def test_real_sandbox_private_home_and_environment(self, git_repo):
-        checks = ('echo x > "$HOME/ok" && cat "$HOME/ok" && test ! -e /tmp/repo',
-                  'test "$(pwd)" = "$PWD" && env | grep -c "^LZ_" ; true')
-        report = sandbox.run_checks(make_config(checks=checks), git_repo)
-        assert [r.exit_code for r in report.results] == [0, 0], report
-
     @pytest.mark.parametrize("network", [False, True], ids=["isolated", "localhost"])
     def test_real_sandbox_system_visibility(self, git_repo, tmp_path, network):
         toolchain = tmp_path / "toolchain"
@@ -521,15 +515,17 @@ class TestRealSandbox:
         report = sandbox.run_checks(cfg, git_repo)
         assert [r.exit_code for r in report.results] == [0] * len(cfg.checks), report
 
-    def test_real_sandbox_scratch_cannot_rebind_git_between_checks(self, git_repo):
+    def test_real_sandbox_private_home_and_scratch_isolate_git(self, git_repo):
         sentinel = git_repo / ".git" / "external-sentinel"
         sentinel.write_text("safe\n")
         checks = (
+            'echo x > "$HOME/ok" && cat "$HOME/ok" && test ! -e /tmp/repo',
+            'test "$(pwd)" = "$PWD" && env | grep -c "^LZ_" ; true',
             'mkdir -p "$HOME/scratch"; ln -s "$PWD/.git" "$HOME/scratch/.venv"',
             "echo escaped > .venv/external-sentinel",
         )
         report = sandbox.run_checks(make_config(checks=checks), git_repo)
-        assert [r.exit_code for r in report.results] == [0, 0]
+        assert [r.exit_code for r in report.results] == [0, 0, 0, 0], report
         assert sentinel.read_text() == "safe\n"
 
     @pytest.mark.skipif(shutil.which("uv") is None, reason="needs uv")
@@ -798,37 +794,41 @@ def cache_check(git_repo, receipt_path):
 
 @pytest.mark.parametrize("middle", [{}, {"echo two": ("*.nomatch",)}])
 @pytest.mark.parametrize("scratch", [True, False])
-@pytest.mark.parametrize("target,suffix,paths", [
-    ("README.md", "", ("alias",)),
-    ("packages/app", "/expected.txt", ("alias", "packages/app")),
-    ("settings.local", "", ("alias",)),
-    ("settings.local", None, ("README.md", "settings.local")),
-    ("settings.local", None, ("settings.local",)),
+@pytest.mark.parametrize("target,suffix,paths,last", [
+    ("README.md", "", ("alias",), "grep -qx hello alias"),
+    ("packages/app", "/expected.txt", ("alias", "packages/app"), "grep -qx hello alias/expected.txt"),
+    ("settings.local", "", ("alias",), "grep -qx hello alias"),
+    ("settings.local", None, ("README.md", "settings.local"), "cmp README.md settings.local"),
+    ("settings.local", None, ("settings.local",), "cmp README.md settings.local"),
+    ("settings.local", None, ("settings.local",), "./settings.local"),
 ])
 def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, cache_check,
-                                          scratch, middle, target, suffix, paths):
+                                          scratch, middle, target, suffix, paths, last):
     file = git_repo / f"{target}{suffix or ''}"
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text("hello\n")
+    executable = last.startswith("./")
+    file.write_text("#!/bin/sh\n" if executable else "hello\n")
+    file.chmod(0o755 if executable else 0o644)
     (git_repo / ".gitignore").write_text("settings.local\nunrelated.local\n")
     if suffix is not None:
         (git_repo / "alias").symlink_to(target)
     git(git_repo, "add", "-A")
     git(git_repo, "commit", "-qm", "Add linked input")
-    last = f"cmp README.md {target}" if suffix is None else f"grep -qx hello alias{suffix}"
     inputs = {"echo one": (".",), **middle, last: paths}
     cfg = make_config(checks=("echo one", "echo two", last), scratch=(".venv",) if scratch else (), inputs=inputs)
     passing = cache_check(cfg)
     (file.parent / "unrelated.local").symlink_to("absent")
     cli._require_receipt(git_repo, cfg, passing.head)
-    reused = [bool(r.reused_from) for r in sandbox.run_checks(cfg, git_repo).results]
-    file.write_text("invalid\n")
+    assert [bool(r.reused_from) for r in sandbox.run_checks(cfg, git_repo).results] == [not scratch, False, True]
+    if executable:
+        file.chmod(0o644)
+    else:
+        file.write_text("invalid\n")
     if target != "settings.local":
         git(git_repo, "commit", "-qam", "Change linked input")
     assert not sandbox.check_inputs_match(cfg, git_repo, replace(passing, results=passing.results[-1:]), bytes_only=True)
-    assert reused == ([False, False, True] if scratch else [True, False, True])
     report = sandbox.run_checks(cfg, git_repo)
-    assert report.results[-1].exit_code == 1 and not report.dirty
+    assert report.results[-1].exit_code == (126 if executable else 1) and not report.dirty
     assert (report.head == passing.head) is (target == "settings.local")
 
 

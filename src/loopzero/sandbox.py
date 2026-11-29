@@ -342,15 +342,14 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
             path = root / (os.fsdecode(ast.literal_eval("b" + name)) if metadata and name.startswith('"') else name)
             if path.parent.resolve(strict=True) != path.parent:
                 return None
-            mode, file_type = metadata.split()[1] if metadata else None, path.lstat().st_mode
-            if (mode == "160000" and stat.S_ISDIR(file_type) and (path / ".git").exists()
+            mode, file_mode = metadata.split()[1] if metadata else None, path.lstat().st_mode
+            if (mode == "160000" and stat.S_ISDIR(file_mode) and (path / ".git").exists()
                     and _git(config, path, "rev-parse", "HEAD").strip() == metadata.split()[3]
                     and not _git(config, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
                 continue
-            if mode == "160000" and stat.S_ISDIR(file_type) and not any(path.iterdir()):
+            if mode == "160000" and stat.S_ISDIR(file_mode) and not any(path.iterdir()):
                 contents.append(("uninitialized submodule", name))
-                continue
-            if mode == "120000" and stat.S_ISLNK(file_type):
+            elif mode == "120000" and stat.S_ISLNK(file_mode):
                 contents.append(hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
                 path = path.resolve()
                 if not path.is_relative_to(root) or path in expanded:
@@ -364,11 +363,12 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                 # Git may omit a generated target that the check still reads.
                 if not linked and path.is_file(follow_symlinks=False):
                     pending.append((None, str(path.relative_to(root))))
-                continue
-            if mode not in {None, "100644", "100755"} or not stat.S_ISREG(file_type):
+            elif mode not in {None, "100644", "100755"} or not stat.S_ISREG(file_mode):
                 return None
-            with path.open("rb") as stream:
-                contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
+            else:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                contents.append((file_mode & 0o111, digest) if mode is None else digest)
     except (OSError, ValueError, SyntaxError, RuntimeError, SandboxUnavailable, _proc.ProcTimeout):
         return None
     # An empty key certifies that the lookup found no input files.
