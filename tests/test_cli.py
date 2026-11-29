@@ -352,13 +352,9 @@ def test_config_help_identifies_explicit_policy_override():
 
 
 @pytest.mark.parametrize("command", ["ready", "merge"])
-def test_wait_defaults_to_the_documented_budget(command):
-    """CONTRACT step 5: bare `--wait` is 5400 s; `--wait=N` and `--wait N` set it."""
-    parse = cli.build_parser().parse_args
-    assert parse([command]).wait is None
-    assert parse([command, "--wait"]).wait == 5400.0
-    assert parse([command, "--wait=0"]).wait == 0.0
-    assert parse([command, "--wait", "30"]).wait == 30.0
+@pytest.mark.parametrize("flags,wait", [((), None), (("--wait",), 5400.0), (("--wait=0",), 0.0), (("--wait", "30"), 30.0)])
+def test_wait_defaults_to_the_documented_budget(command, flags, wait):
+    assert cli.build_parser().parse_args([command, *flags]).wait == wait
 
 
 def run(capsys, *argv: str) -> tuple[int, str, str]:
@@ -658,6 +654,7 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
                                   "renamed-acceptance", "independent-renames", "preserved-live-heading", "overview")),
     ("setext", "Deployment\n----------\n"),
     ("setext", "Deployment\nplan\n==========\n"),
+    *(("rollout", heading) for heading in ("# Rollout\n", "## Rollout\n", "Rollout\n=\n", "Rollout\n-\n")),
 ])
 def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, deployment):
     task = cli.worktree.task_file(wt)
@@ -668,17 +665,23 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
     if change == "independent-renames":
         notes = "## Notes\nRelease steps.\n"
     original = task.read_text().replace("## Notes\n", notes).replace("## Context and goal", preamble + "## Context and goal")
+    rollout = f"{deployment}Verify staging first." if change == "rollout" else ""
+    original += f"\n{rollout}\n" if rollout else ""
     legacy = "## Legacy rollout\nRelease checklist.\n\n"
     if change == "preserved-live-heading":
         original = original.replace("## Acceptance", legacy + "## Acceptance")
     task.write_text(original)
     arm_new_draft(gh, head, body=cli._sync_task_narrative(original, ""))
     expect_cli(capsys, 0, "pr")
-    published = json.loads(gh.calls[-1]["--input"])["body"]
+    published = live = json.loads(gh.calls[-1]["--input"])["body"]
     edited = original.replace("The feature prints its greeting.", "The feature prints a new greeting.")
     overview = "## Overview\n\nSummary from GitHub."
-    live = published
-    if independent:
+    if rollout:
+        assert rollout in published
+        edited = edited.replace("Verify staging first.", "Verify staging and production.")
+        reviewed = published.replace(rollout, "").replace("(filled by `loopzero review`)", "Live review evidence.")
+        live = f"{reviewed.rstrip()}\n\n{rollout}\n"
+    elif independent:
         edited = edited.replace("Original notes.", "Updated notes.")
         live = live.replace("Original deployment.", "Updated deployment.") if deployment else live.replace(
             "<!-- loopzero:task-sync ", overview + "\n\n<!-- loopzero:task-sync ", 1)
@@ -711,7 +714,10 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
         synced = sync_test_draft(gh, capsys, head, live)
         assert "The feature prints a new greeting." in synced
         assert synced.count("<!-- loopzero:task-sync ") == 1
-        if independent:
+        if change == "rollout":
+            assert_contains(synced, f"{deployment}Verify staging and production.", "## Review\nLive review evidence.")
+            assert "Verify staging first." not in synced
+        elif independent:
             assert_contains(synced, "Updated notes." + example, deployment + "Updated deployment." if deployment else overview)
             assert "Original notes." not in synced
             assert sync_test_draft(gh, capsys, head, synced) is None
@@ -1464,15 +1470,16 @@ def test_pr_updates_existing_open_pr(wt, gh, capsys, corrupt_report, git_calls):
 
 
 @pytest.mark.parametrize("probe,diagnostic", [
-    (None, "fetch and integrate it first"),
+    (None, "is not in this worktree; fetch and integrate it first"),
     ("kill -TERM $$", "exit -15"),
     ("echo 'fatal: unable to read commit' >&2; exit 128", "unable to read commit"),
 ], ids=["missing-remote-head", "interrupted-probe", "failed-probe"])
-def test_pr_aborts_when_ancestry_cannot_be_verified(wt, gh, fake_tool, tmp_path, capsys, probe, diagnostic):
+def test_pr_aborts_when_ancestry_cannot_be_verified(wt, repo, gh, fake_tool, tmp_path, capsys, head, probe, diagnostic):
+    git(wt, "push", "-q", "-u", "origin", "lz/t1")
     if probe is None:
         gh.respond_pr_list([pr_json(headRefOid="a" * 40)])
     else:
-        arm_pr_body_patch(gh, head_of(wt))
+        arm_pr_body_patch(gh, head)
         git(wt, "commit", "--allow-empty", "-m", "Advance local head")
     pushes = trace_pushes(fake_tool, tmp_path, ancestry_probe=probe)
 
@@ -1482,6 +1489,7 @@ def test_pr_aborts_when_ancestry_cannot_be_verified(wt, gh, fake_tool, tmp_path,
         assert "git merge-base --is-ancestor" in err
     assert not pushes.exists()
     assert not any(map(wrote, gh.calls))
+    assert git(repo.parent / "origin.git", "rev-parse", "refs/heads/lz/t1").strip() == head
 
 
 @pytest.fixture
@@ -1581,18 +1589,6 @@ worktree.cleanup(wt, head)
     assert any(pr_list_key(branch).removeprefix("api ") in call["argv"] for call in gh.calls)
     assert git(origin, "rev-parse", ref).strip() == head
     assert not wt.exists() and not git(repo, "branch", "-a", "--list", f"*{branch}")
-
-
-def test_pr_refuses_to_overwrite_a_pr_head_it_has_never_seen(
-    wt: Path, repo: Path, gh: FakeGh, capsys
-) -> None:
-    origin = repo.parent / "origin.git"
-    git(wt, "push", "-q", "-u", "origin", "lz/t1")
-    pushed = git(origin, "rev-parse", "refs/heads/lz/t1").strip()
-    gh.respond_pr_list([pr_json(headRefOid="f" * 40)])  # head pushed by someone else
-
-    expect_cli(capsys, 1, "pr", stdout="", stderr_contains=("is not in this worktree",))
-    assert git(origin, "rev-parse", "refs/heads/lz/t1").strip() == pushed
 
 
 @pytest.mark.parametrize("args,pattern", [
@@ -1908,9 +1904,13 @@ def test_review_summary_preserves_live_body(wt, gh, fake_bin, capsys, monkeypatc
             assert updated.partition("\n## Validation\n")[0] == f"# T1\n\n## Review  \n{prior}\n{line}\n\n{following}"
 
 
-@pytest.mark.parametrize("source", ["task", "base", "override", "missing_ref", "bootstrap"])
-def test_review_runtime_paths_use_only_verified_base(
-    wt: Path, gh: FakeGh, fake_bin: Path, capsys, tmp_path: Path, source: str,
+@pytest.mark.parametrize("command,source", [
+    *(("review", source) for source in ("task", "base", "override")),
+    *((command, source) for command in ("check", "review", "ready", "merge", "status")
+      for source in ("missing_default", "missing_ref", "bootstrap")),
+])
+def test_runtime_pinning_uses_only_verified_workflow(
+    wt: Path, gh: FakeGh, fake_bin: Path, capsys, tmp_path: Path, command: str, source: str,
 ) -> None:
     workflow = wt / "workflow.toml"
     exposed = tmp_path / "host-state"
@@ -1919,45 +1919,30 @@ def test_review_runtime_paths_use_only_verified_base(
     directive = f'reviewer_ro_paths = ["{exposed}"]\n'
     workflow.write_text(workflow.read_text().replace('[delivery]\n', '[delivery]\n' + directive))
     git(wt, "commit", "-qam", "change task runtime paths")
+    missing = source in {"missing_default", "missing_ref", "bootstrap"}
     if source == "base":
         git(wt, "update-ref", "refs/remotes/origin/main", head_of(wt))
-    elif source == "missing_ref":
-        git(wt, "update-ref", "-d", "refs/remotes/origin/main")
-    elif source == "bootstrap":
-        git(wt, "update-ref", "refs/remotes/origin/main",
-            git(wt, "rev-list", "--max-parents=0", "HEAD").strip())
-    prepare_review(wt, gh, fake_bin, receipt=source not in {"missing_ref", "bootstrap"},
+    elif source == "missing_default":
+        git(wt, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    elif missing:
+        origin = Path(git(wt, "remote", "get-url", "origin").strip())
+        options = ("-d",) if source == "missing_ref" else ()
+        revision = () if options else (git(wt, "rev-list", "--max-parents=0", "HEAD").strip(),)
+        git(wt, "update-ref", *options, "refs/remotes/origin/main", *revision)
+        if command in {"ready", "merge"}:
+            git(origin, "update-ref", *options, "refs/heads/main", *revision)
+    prepare_review(wt, gh, fake_bin, receipt=not missing,
                    config_path=workflow if source == "override" else None)
-    code, out, err = run(capsys, *(["--config", str(workflow)] if source == "override" else []),
-                         "review")
-    if source in {"missing_ref", "bootstrap"}:
-        assert code == 1 and "--config" in err
+    out, err = expect_cli(capsys, int(missing), *(["--config", str(workflow)] if source == "override" else []), command)
+    if missing:
+        assert "--config" in err and "reviewer paths" not in out + err
         assert not (fake_bin / "claude.stdin").exists()
-        assert not any(map(posted, gh.calls))
+        assert not gh.calls
     else:
-        assert code == 0 and err == ""
+        assert err == ""
         mounts = (tmp_path / "bwrap.argv").read_text().splitlines()
         assert (str(exposed) in mounts) == (source != "task")
         assert "reviewer paths" in out
-
-
-@pytest.mark.parametrize("command", ["check", "review", "ready", "merge", "status"])
-@pytest.mark.parametrize("missing", ["default", "remote", "workflow"])
-def test_runtime_pinning_requires_trusted_workflow(
-    wt: Path, gh: FakeGh, fake_bin: Path, capsys, command: str, missing: str,
-) -> None:
-    origin = Path(git(wt, "remote", "get-url", "origin").strip())
-    if missing == "default":
-        git(wt, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
-    else:
-        options = ("-d",) if missing == "remote" else ()
-        revision = () if options else (git(wt, "rev-list", "--max-parents=0", "HEAD").strip(),)
-        for checkout, ref in ((wt, "refs/remotes/origin/main"), (origin, "refs/heads/main")):
-            git(checkout, "update-ref", *options, ref, *revision)
-    prepare_review(wt, gh, fake_bin, receipt=False)
-    out, err = expect_cli(capsys, 1, command, stderr_contains=("--config",))
-    assert "reviewer paths" not in out + err
-    assert not gh.calls
 
 
 @pytest.mark.parametrize("family,options,configured,expected", [
@@ -3241,24 +3226,39 @@ def test_ready_recovers_ambiguous_activation(wt, gh, capsys, monkeypatch, head, 
     assert (code != 2 or "Run `loopzero ready --wait`" in err) and (code != 0 or f"ready: {URL}" in out)
 
 
-@pytest.mark.parametrize("command,budget,activation", [
-    ("ready", 0, False), ("ready", 1, False), ("ready", 1, True), ("merge", 1, False),
+@pytest.mark.parametrize("command,budget,phase", [
+    ("ready", 0, "lookup"), ("ready", 10, "lookup"), ("ready", 10, "activation"), ("merge", 10, "lookup"),
+    ("ready", 10, "fetch"), ("merge", 10, "fetch"),
 ])
-def test_wait_bounds_initial_reads(wt, gh, capsys, monkeypatch, head, budget, activation, command):
-    arm_approved_pr(gh, head, wt, isDraft=bool(budget))
+def test_wait_bounds_initial_reads(wt, gh, capsys, monkeypatch, head, budget, phase, command):
+    if command == "merge" and phase == "fetch":
+        arm_squash_merge(gh, head, wt, landed_snapshot(head))
+    else:
+        arm_approved_pr(gh, head, wt, isDraft=bool(budget))
     clock = poll_clock(monkeypatch)
-    read = github.pr_view if activation else github.pr_for_branch
+    read = github.pr_view if phase == "activation" else github.pr_for_branch
+    run_git = config.run_git
     limits = []
+    def slow_fetch(path, *args, timeout=60):
+        if args[0] == "fetch":
+            duration = 20 if phase == "fetch" else 4
+            clock.now += min(timeout, duration)
+            if timeout < duration:
+                raise cli._proc.ProcTimeout("origin fetch timed out")
+        return run_git(path, *args, timeout=timeout)
     def slow_read(*args, **kwargs):
         limits.append(github.read_timeout(120))
         pr = read(*args, **kwargs)
-        clock.now = 1.0
+        clock.now += budget or 1
         return pr
-    monkeypatch.setattr(github, read.__name__, slow_read)
+    monkeypatch.setattr(config, "run_git", slow_fetch)
+    if phase != "fetch":
+        monkeypatch.setattr(github, read.__name__, slow_read)
     out, _ = expect_cli(capsys, 3 if budget else 0, command, f"--wait={budget}", stderr="")
-    assert limits == [budget or 120]
+    assert limits == ([] if phase == "fetch" else [budget - 4 if budget else 120])
+    assert phase != "fetch" or (clock.now == budget and not gh.calls)
     assert ("timed out" in out) is bool(budget)
-    assert not any(is_ready_call(call) for call in gh.calls)
+    assert not any(is_ready_call(call) or call["argv"][:2] == ["pr", "merge"] for call in gh.calls)
 
 
 @pytest.mark.parametrize("replacement,expected", [("success", 0), ("failure", 1), ("pending", 3)])
