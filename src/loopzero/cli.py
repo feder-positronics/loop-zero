@@ -2159,7 +2159,7 @@ def _run(args: argparse.Namespace) -> int:
             where = traceback.extract_tb(exc.__traceback__)[-1]
             prefix = f"unexpected error ({type(exc).__name__} at {Path(where.filename).name}:{where.lineno}): "
         print(f"loopzero {args.command}: {prefix}{_one_line(exc)}", file=sys.stderr)
-        return 1
+        return 3 if isinstance(exc, github.QueueSubmissionTimeout) else 1
     except KeyboardInterrupt:
         print(f"loopzero {args.command}: interrupted. Run `loopzero status` before resuming delivery.", file=sys.stderr)
         return 130
