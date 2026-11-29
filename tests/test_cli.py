@@ -3648,9 +3648,11 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
     assert run(capsys, "ready", "--wait=60")[0] == exit_code and clock.fetch_timeout == 60 - clock.sleeps[0]
 
 
-@pytest.mark.parametrize("paths", ['"*" = ["."]', '"grep -qx clean alias/value" = ["alias"]'])
-def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, paths):
-    policy = WORKFLOW.replace("test -f README.md", "grep -qx clean alias/value")
+@pytest.mark.parametrize("selection", ["whole-tree", "symlink", "uninitialized"])
+def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, selection):
+    command = "grep -qx clean alias/value"
+    paths = f'"{command}" = ["alias"]' if selection == "symlink" else '"*" = ["."]'
+    policy = WORKFLOW if selection == "uninitialized" else WORKFLOW.replace("test -f README.md", command)
     publish_workflow(wt, policy.replace("[delivery]", f'[checks.inputs]\n{paths}\n\n[delivery]'))
     (repo / "nested").mkdir()
     commit_file(repo, "nested/value", "clean", "add nested input")
@@ -3659,6 +3661,12 @@ def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, paths):
     git(wt, "add", "alias")
     git(wt, "commit", "-qm", "add submodule")
     arm_approved_pr(gh, head_of(wt), wt, isDraft=False, readiness={"local_exit": None})
+    if selection == "uninitialized":
+        git(wt, "submodule", "deinit", "--", "dep")
+        expect_cli(capsys, 0, "check")
+        expect_cli(capsys, 0, "ready")
+        git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--", "dep")
+        expect_cli(capsys, 1, "ready")
     expect_cli(capsys, 0, "check")
     expect_cli(capsys, 0, "ready")
     (wt / "dep/nested/value").write_text("dirty")

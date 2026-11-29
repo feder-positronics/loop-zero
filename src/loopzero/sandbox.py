@@ -61,25 +61,22 @@ class SandboxUnavailable(LoopZeroError):
 
 
 @contextmanager
-def _private_directories():
-    with ExitStack() as stack:
+def _private_directories(*prefixes: str) -> Iterator[tuple[Path, ...]]:
+    with _proc.unwind_on_sigterm(), ExitStack() as stack:
         try:
-            yield stack
+            with _proc.defer_sigterm():
+                paths = tuple(Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix))) for prefix in prefixes)
+            yield paths
         finally:
             # Keep the stack's own exit as a fallback if SIGTERM arrives before deferral.
             with _proc.defer_sigterm():
                 stack.close()
 
 
-def _enter_private_directory(stack: ExitStack, prefix: str) -> Path:
-    with _proc.defer_sigterm():
-        return Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=prefix)))
-
-
 @contextmanager
 def private_review_home():
-    with _proc.unwind_on_sigterm(), _private_directories() as stack:
-        yield _enter_private_directory(stack, "loopzero-review-home-")
+    with _private_directories("loopzero-review-home-") as (home,):
+        yield home
 
 
 def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEOUT,  # noqa: C901 - runner, reuse and cleanup paths
@@ -102,9 +99,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                            for flag in ("--git-common-dir", "--git-dir"))
 
     _validate_scratch(config.scratch, worktree, common_dir, git_dir)
-    with _proc.unwind_on_sigterm(), _private_directories() as stack:
-        home = _enter_private_directory(stack, "loopzero-home-")
-        scratch_root = _enter_private_directory(stack, "loopzero-scratch-")
+    with _private_directories("loopzero-home-", "loopzero-scratch-") as (home, scratch_root):
         private_parent = Path(commonpath((home, scratch_root)))
         for exposed in (*config.sandbox_ro, *config.writable):
             if private_parent.is_relative_to(Path(exposed).resolve()):
@@ -312,8 +307,9 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
     if not _has_inputs(config, command) or (base == "" and status is None):
         return None
     entries = {key: config.inputs[key] for key in (command, "*") if key in config.inputs}
+    paths = tuple(path for group in entries.values() for path in group)
     try:
-        blobs = _input_blobs(config, worktree, tuple(path for paths in entries.values() for path in paths))
+        blobs = _input_blobs(config, worktree, paths)
     except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError) as exc:
         if not base or (isinstance(exc, OSError) and exc.errno == errno.E2BIG):
             return None
@@ -323,24 +319,38 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
             status(f"{workflow}: checks.inputs for {command!r} matches no files in HEAD. "
                    f"Running the check fresh with entries {entries!r}.")
         return "" if base is None else None  # Verifiable for readiness, unkeyed for reuse.
-    return _hash_inputs(config, worktree, command, base, blobs) if base != "" else None
+    return _hash_inputs(config, worktree, command, base, blobs, paths) if base != "" else None
 
 
-def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None, blobs: str) -> str | None:
-    contents = []
-    pending = list(reversed(blobs.splitlines()))
+def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
+                 blobs: str, paths: tuple[str, ...]) -> str | None:
     expanded = set()
     try:
         root = worktree.resolve()
+        excluded = [path for path in paths if re.match(r":(?:/?[!^]|\((?:[^),]+,)*exclude[,)])", path)]
+        names = {os.path.relpath(root / re.sub(r"^:(?:/|\((?:top|literal)(?:,(?:top|literal))*\))", "", path), root)
+                 for path in paths if path not in excluded}
+        explicit_files = sorted(f":(literal){name}" for name in names
+                                if (root / name).exists(follow_symlinks=False)
+                                and not (root / name).is_dir(follow_symlinks=False))
+        excluded.extend(f":(exclude,literal){path}" for path in (".loopzero", *config.scratch))
+        ignored = (_git(config, root, "ls-files", "-z", "--others", "--ignored", "--exclude-standard",
+                        "--", *explicit_files, *excluded) if explicit_files else "")
+        pending = [(None, name) for name in ignored.split("\0")[:-1] if name in names]
+        contents = [[name for _, name in pending]] if pending else []
+        pending.extend(line.split("\t", 1) for line in reversed(blobs.splitlines()))
         while pending:
-            metadata, name = pending.pop().split("\t", 1)
-            path = root / (os.fsdecode(ast.literal_eval("b" + name)) if name.startswith('"') else name)
+            metadata, name = pending.pop()
+            path = root / (os.fsdecode(ast.literal_eval("b" + name)) if metadata and name.startswith('"') else name)
             if path.parent.resolve(strict=True) != path.parent:
                 return None
-            mode, file_type = metadata.split()[1], path.lstat().st_mode
+            mode, file_type = metadata.split()[1] if metadata else None, path.lstat().st_mode
             if (mode == "160000" and stat.S_ISDIR(file_type) and (path / ".git").exists()
                     and _git(config, path, "rev-parse", "HEAD").strip() == metadata.split()[3]
                     and not _git(config, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
+                continue
+            if mode == "160000" and stat.S_ISDIR(file_type) and not any(path.iterdir()):
+                contents.append(("uninitialized submodule", name))
                 continue
             if mode == "120000" and stat.S_ISLNK(file_type):
                 contents.append(hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
@@ -352,13 +362,12 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                                  if p.is_relative_to(root) and p != root and (p / ".git").exists()), path)
                 linked = _input_blobs(config, root, (f":(literal){checkout.relative_to(root)}",))
                 contents.append(linked)
-                pending.extend(reversed(linked.splitlines()))
+                pending.extend(line.split("\t", 1) for line in reversed(linked.splitlines()))
                 # Git may omit a generated target that the check still reads.
-                if linked or not path.is_file(follow_symlinks=False):
-                    continue
-                if path.parent.resolve(strict=True) != path.parent:
-                    return None
-            elif mode not in {"100644", "100755"} or not stat.S_ISREG(file_type):
+                if not linked and path.is_file(follow_symlinks=False):
+                    pending.append((None, str(path.relative_to(root))))
+                continue
+            if mode not in {None, "100644", "100755"} or not stat.S_ISREG(file_type):
                 return None
             with path.open("rb") as stream:
                 contents.append(hashlib.file_digest(stream, "sha256").hexdigest())
@@ -462,11 +471,9 @@ def _validate_scratch(
         destination = worktree.joinpath(*parts)
         if parts[0] == ".git" or any(destination.is_relative_to(path) for path in (common_dir, git_dir)):
             raise SandboxUnavailable(f"scratch destination touches Git metadata: {entry!r}. Choose a scratch path outside Git metadata in `checks.scratch`.")
-        current = worktree
-        for part in parts:
-            current /= part
-            if current.is_symlink():
-                raise SandboxUnavailable(f"scratch destination has symlink component: {entry!r}. Choose a path with no symlink components in `checks.scratch`.")
+        components = (destination, *destination.parents[:len(parts) - 1])
+        if any(path.is_symlink() for path in reversed(components)):
+            raise SandboxUnavailable(f"scratch destination has symlink component: {entry!r}. Choose a path with no symlink components in `checks.scratch`.")
 
 
 def _cap_limit(requested: int, resource_limit: int) -> int:
@@ -515,20 +522,15 @@ def probe(config: Config, worktree: Path, prefix: list[str]) -> None:
     try:
         probe = _run_bwrap(config, worktree, prefix, ("true",), timeout=GIT_TIMEOUT)
     except _proc.ToolMissing as exc:
-        if "PATH" not in config.env_allowlist:
-            raise SandboxUnavailable(
-                "bwrap was found but cannot be started: PATH is not in checks.env_allowlist; add PATH to it"
-            ) from exc
-        raise SandboxUnavailable(
-            f"bwrap binary missing while starting the namespace probe: {exc}\n"
-            "sudo apt install bubblewrap"
-        ) from exc
+        message = ("bwrap was found but cannot be started: PATH is not in checks.env_allowlist; add PATH to it"
+                   if "PATH" not in config.env_allowlist else
+                   f"bwrap binary missing while starting the namespace probe: {exc}\nsudo apt install bubblewrap")
+        raise SandboxUnavailable(message) from exc
     except _proc.ProcTimeout:
         raise SandboxUnavailable(f"bwrap namespace creation timed out after {GIT_TIMEOUT:g}s. Retry once, then ask the host operator to check bubblewrap if it still times out.") from None
     if probe.exit_code != 0:
         remedy = "\nAsk the host operator to check bubblewrap before retrying."
-        probe_error = probe.stderr.lower()
-        if any(word in probe_error for word in ("permission", "user namespace", "userns")):
+        if re.search("permission|user namespace|userns", probe.stderr.lower()):
             remedy = ("\nRun outside the enclosing agent sandbox or ask the host operator "
                       "to allow user namespaces for bwrap.")
         detail = _proc.tail(probe.stderr, 1)
@@ -590,11 +592,9 @@ def bwrap_argv(  # noqa: C901 - one bind rule per sandbox mount class
     if config.network:
         resolv_conf = Path("/etc/resolv.conf")
         resolved = resolv_conf.resolve()
-        masked_roots = (Path("/tmp"), Path("/run"))
-        if resolv_conf.is_symlink() and any(resolved.is_relative_to(root) for root in masked_roots):
+        source, destination = resolved, resolv_conf
+        if resolv_conf.is_symlink() and (resolved.is_relative_to("/tmp") or resolved.is_relative_to("/run")):
             source = destination = resolved.parent
-        else:
-            source, destination = resolved, resolv_conf
         argv += ["--ro-bind", str(source), str(destination)]
     for flag, paths in (("--ro-bind-try", config.sandbox_ro), ("--bind-try", config.writable)):
         for path in paths:
