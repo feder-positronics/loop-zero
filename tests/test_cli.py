@@ -498,12 +498,10 @@ def test_check_skips_closed_pr_history(wt, gh, capsys, head, state):
         [dict(rest_pr_json(pr_json(headRefOid=head, state=state)),
               created_at="2026-11-25T00:00:00Z")] if state else []
     )
-    commit_read = f"api repos/{REPO}/commits/{head}/pulls --method GET"
-    gh.respond(commit_read, associated)
+    gh.respond(" ".join(commit_pr_read(head)), associated)
     gh.respond_pr_list([pr_json(headRefOid=head, state=state)] if state else [])
 
-    out, _ = expect_cli(capsys, 0, "check", stderr="")
-    assert out.endswith("PASS\n")
+    expect_cli(capsys, 0, "check", stdout_endswith="PASS\n", stderr="")
     assert [c["argv"][:2] for c in gh.calls] == [
         commit_pr_read(head), PR_LIST_READ,
     ]
@@ -514,6 +512,8 @@ def test_check_skips_closed_pr_history(wt, gh, capsys, head, state):
 ])
 def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_path, pushed, refresh_timeout, stage_exit):
     git(wt, "push", "-q", "-u", "origin", "lz/t1")
+    git(wt, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    assert config.run_git(wt, "rev-parse", "@{upstream}").exit_code != 0
     head = head_of(wt)
     arm_pr(gh, head)
     gh.respond(" ".join([*commit_pr_read(head), "--method", "GET"]),

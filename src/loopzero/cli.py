@@ -676,12 +676,12 @@ def _append_review(body: str, result: ReviewResult) -> str:
 
 
 def _refresh_pr_checks(wt: Path, config: Config) -> None:
-    """Best-effort refresh only when local HEAD is the existing PR head."""
+    """Best-effort refresh for a published branch at the existing PR head."""
     try:
-        upstream = config_mod.run_git(wt, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-        if upstream.exit_code != 0:
+        branch = _git(wt, "branch", "--show-current", paths=True)
+        if not branch or config_mod.run_git(wt, "config", "--get", f"branch.{branch}.merge").exit_code != 0:
             return
-        branch, head = worktree.branch(wt), worktree.head(wt)
+        branch, head = os.fsencode(branch).decode("utf-8", "surrogateescape"), worktree.head(wt)
         pr = github.pr_for_branch(config.repo, branch, open_only=True, head_sha=head)
         if pr is None or pr.head_sha != head:
             return
