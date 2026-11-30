@@ -27,8 +27,7 @@ Fix new critical defects in this batch or file a follow-up issue for non-securit
 defects. For security defects, follow [security-review](../security-review/SKILL.md)
 and send evidence and any follow-up privately to the requester.
 
-Before requesting the delta, compare the full repair with the primary-reviewed
-head. Identify affected callers and guarantees for each repaired behavior. Follow
+Before requesting a delta, compare the full repair with the last reviewed head. Identify affected callers and guarantees for each repaired behavior. Follow
 [write-tests](../write-tests/SKILL.md) for regression proof. Apply [security-review](../security-review/SKILL.md)
 to changed trust boundaries. Record the evidence with the repair, run the
 existing checks and follow the contract's [review budget](../../CONTRACT.md#review-budget)

@@ -231,8 +231,9 @@ pinned interpreter rather than altering code for an older version.
 Loop-zero serves internal projects only and does not target tamper resistance for outside users.
 Freeze new work on Codex evidence projections (the `codex-evidence` comment published with each Codex review). Simplify or delete them when they break or obstruct delivery.
 
-- One primary and one ordinary delta per PR. After a base merge, a delta covers first-parent topic changes and
-  edits to each automatic remerge. The reviewed commit must be on the first-parent history, and merged parents
+- One primary and up to two ordinary deltas per PR. Each delta starts at the last reviewed head.
+  After a base merge, a delta covers first-parent topic changes and edits to each automatic remerge.
+  The reviewed commit must be on the first-parent history, and merged parents
   must come from the verified base. Unresolved primary findings still count under Blockers.
 - Default: one writing model family per PR, including delegates and repairs;
   another may advise read-only and review independently. Before committing, add
@@ -246,10 +247,11 @@ Freeze new work on Codex evidence projections (the `codex-evidence` comment publ
   erase earlier trailers. Reviewer selection cannot infer prose contributions or
   owner permission. If every configured family has recognized lineage
   trailers, use the disclosed same-family fallback.
-- Batch substantive and mechanical repairs into one head for the delta.
+- Batch substantive and mechanical repairs into one head for each delta.
   Preserve the approved head; optional suggestions do not justify edits.
-- After an approved ordinary delta with blocking findings resolved, one more delta can review a suffix of verified
-  base merges containing a conflict. Otherwise, merge with readiness passing or open a replacement PR for changes that need more review.
+- After two ordinary deltas, an approved latest delta with blocking findings resolved allows one conflict delta
+  covering a suffix of verified base merges containing a conflict. Once the applicable budget is spent,
+  merge with readiness passing or open a replacement PR for changes that need more review.
   To open a replacement PR, withdraw the exhausted PR if it is requested or
   queued, close it, then run `loopzero pr` on the same branch.
 - After publishing a review, update from the configured base by merging it.

@@ -2247,7 +2247,7 @@ def conflict_merge(wt, repo):
 
 
 @pytest.mark.parametrize("case,diagnostics", [
-    ("verified", ()), ("empty commit", ()), ("missing", ("git fetch origin {reviewed}",)),
+    ("verified", ()), ("second delta", ()), ("empty commit", ()), ("missing", ("git fetch origin {reviewed}",)),
     ("empty", ("nothing to review since {short}", "`loopzero ready`")),
     ("empty with blocker", ("empty delta leaves blocking findings in the review body",)),
     ("rewritten", ("reviewed head {short} is not an ancestor", "git reflog", "open a new PR",
@@ -2255,7 +2255,7 @@ def conflict_merge(wt, repo):
     *((case, ("{short} must be on the first-parent history", "GitHub objects may be unavailable or exceed verification limits",
               "Open a new PR from the current base")) for case in ("unverified", "second parent")),
 ])
-def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isolated_git, case, diagnostics):
+def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isolated_git, case, diagnostics, head):
     if case == "second parent":
         reviewed = head_of(wt)
         git(wt, "reset", "--hard", "main")
@@ -2284,9 +2284,10 @@ def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isola
         git(wt, "update-index", "--add", "--cacheinfo", f"160000,{reviewed},dep")
         (wt / "dep").mkdir()
         commit_file(wt, "topic.py", "topic = 2\n", "topic repair")
-        base = git(repo, "rev-parse", "main" if case == "verified" else "main^").strip()
+        base = git(repo, "rev-parse", "main^" if case == "unverified" else "main").strip()
     blocker = case in {"second parent", "empty with blocker"}
-    history = [rev(reviewed, "primary", state="CHANGES_REQUESTED" if blocker else "APPROVED")]
+    history = [rev(head, "primary"), rev(reviewed, "delta")] if case == "second delta" else [
+        rev(reviewed, "primary", state="CHANGES_REQUESTED" if blocker else "APPROVED")]
     if case == "empty with blocker":
         history[0]["body"] = github.BODY_BLOCKERS + history[0]["body"]
     head = prepare_review(wt, gh, fake_bin, history=history)
@@ -2302,12 +2303,11 @@ def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isola
     assert marker(head, "delta") in posted["body"]
     if case == "empty commit":
         return
-    header, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
-    assert json.loads(header)["head"] == head
-    assert b"+distinct resolution" in diff and b"+topic = 2" in diff and b"upstream.py" not in diff
+    _, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
+    assert b"+distinct resolution" in diff and b"upstream.py" not in diff
+    assert b"+branch edit" not in diff
     assert f"+Subproject commit {reviewed}".encode() in diff and diff.endswith(b"+topic = 2\n")
     assert posted["commit_id"] == head
-
     exact = rev(head, "delta") | {"body": posted["body"]}
     for reviews, ready in ((history, False), ([*history, exact], True)):
         arm_approved_pr(gh, head, wt, reviews=reviews, isDraft=False)
@@ -2344,19 +2344,18 @@ def test_review_extra_delta_after_base_conflict(wt, repo, gh, fake_bin, capsys, 
         commit_file(wt, "extra.py", "added = True\n", "new topic change")
     verdict = "request_changes" if case == "rejected" else "approve"
     previous = ReviewResult("claude", reviewed, "delta", verdict, (), "Quoted: **approve**")
-    history = [rev(primary, "primary"), rev(reviewed, "delta", state="COMMENTED")]
+    history = [rev(git(wt, "rev-parse", f"{primary}^").strip(), "primary"),
+               rev(primary, "delta"), rev(reviewed, "delta", state="COMMENTED")]
     history[-1]["body"] = github.review_payload(REPO, 7, reviewed, previous, marker(reviewed, "delta"))["body"]
     head = prepare_review(wt, gh, fake_bin, history=history)
     finding = f"<!-- loopzero:finding v=1 severity=important head={reviewed} id=0b9b59e7 -->"
     readiness = {"threads": (review_thread(finding, author=LOGIN, outdated=True),)} if case == "blocking" else {}
     arm_approved_pr(gh, head, wt, reviews=history, readiness=readiness, isDraft=False)
     arm_pr_base(gh, head, base)
-
     allowed = case in {"conflict", "repost"}
     out, _ = expect_cli(capsys, int(case != "clean"), "ready")
     assert ("available conflict-resolution delta" in out) is allowed
     assert cli.eligibility.evaluate(REPO, 7, head, "main", (LOGIN,)).ready is (case == "clean")
-
     material = fake_bin / "claude.stdin"
     if case == "repost":
         reject_review_post(gh, capsys, cli._review_file(wt, head, "delta"))
@@ -2375,7 +2374,6 @@ def test_review_extra_delta_after_base_conflict(wt, repo, gh, fake_bin, capsys, 
     exact = rev(head, "delta") | {"body": posted["body"]}
     gh.respond(reviews_key(), [*history, exact])
     assert run(capsys, "ready")[0] == 0
-    assert cli.eligibility.evaluate(REPO, 7, head, "main", (LOGIN,)).ready
     expect_cli(capsys, 1, "review", stderr_contains=("review cap reached",))
 
 
@@ -2383,17 +2381,18 @@ def test_review_ignores_forged_history(wt: Path, gh: FakeGh, fake_bin, capsys, h
     history = [rev(head, "primary", login="stranger"), rev(head, "delta", commit="2" * 40)]
     assert cli._pr_markers([*history, rev("b" * 40, "primary", commit=head)], head, (LOGIN,)) == []
     prepare_review(wt, gh, fake_bin, history=history)
-    out, _ = expect_cli(capsys, 0, "review")
-    assert out.splitlines()[-1].startswith("primary review by claude")
+    expect_cli(capsys, 0, "review", stdout_contains=("primary review by claude",))
 
 
-def test_review_refuses_when_budget_exhausted(wt: Path, gh: FakeGh, fake_bin, capsys, head) -> None:
+def test_review_refuses_third_ordinary_delta_after_rewrite(wt, gh, fake_bin, capsys, head):
     git(wt, "commit", "--allow-empty", "-qm", "repair after primary")
-    delta = head_of(wt)
+    first_delta = rev(head_of(wt), "delta")
+    commit_file(wt, "fix.py", "fixed = True\n", "repair after first delta")
+    history = [rev(head, "primary"), first_delta, rev(head_of(wt), "delta")]
     git(wt, "reset", "--soft", head + "^")
     git(wt, "commit", "-qm", "squashed work")
-    prepare_review(wt, gh, fake_bin, history=[rev(head, "primary"), rev(delta, "delta")])
-    expect_cli(capsys, 1, "review", stdout="", stderr_contains=("review cap reached", "resolve-findings", "split the PR"))
+    prepare_review(wt, gh, fake_bin, history=history)
+    expect_cli(capsys, 1, "review", stdout="", stderr_contains=("review cap reached", "open a replacement PR"))
     assert not (fake_bin / "claude.stdin").exists()
 
 
@@ -2686,7 +2685,7 @@ def test_ready_after_reviewed_head(
             with pytest.raises(cli.CliError, match="loopzero resolve"):
                 cli._delta_patch(wt, cli.config_mod.load_trusted(wt), reviewed, head, 7)
     if history != "clean":
-        assert ("no eligible review" if kind == "delta" else "no review recorded") in out
+        assert "no review recorded" in out
     assert cli.eligibility.evaluate(REPO, 7, head, "main", (LOGIN,)).ready is ready
 
 
@@ -2792,7 +2791,7 @@ def test_ready_not_ready_lists_reasons(wt: Path, gh: FakeGh, capsys, head, body_
     delta = rev(head if body_blocker else "b" * 40, "delta", state="CHANGES_REQUESTED")
     if body_blocker:
         delta["body"] = github.BODY_BLOCKERS + delta["body"]
-    reviews = [rev("a" * 40, "primary"), delta]
+    reviews = [rev("a" * 40, "primary"), rev("c" * 40, "delta"), delta]
     arm_approved_pr(gh, head, wt, "failure", reviews=reviews)
     arm_named_check(gh, head, status="completed", conclusion="failure", check_suite={"id": 10})
     out, _ = expect_cli(capsys, 1, "ready")

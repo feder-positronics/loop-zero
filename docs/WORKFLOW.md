@@ -16,7 +16,7 @@ flowchart TD
     C -->|checks pass| F["Get a review of the exact version<br/><sub>loopzero review</sub>"]
     F -->|changes requested, review budget left| G["Fix the findings, commit and push"]
     G --> C
-    F -->|changes requested after the delta| R["Resolve or reject findings with reasons<br/>or fix in a replacement PR"]
+    F -->|changes requested with review budget spent| R["Resolve or reject findings with reasons<br/>or fix in a replacement PR"]
     R -->|current head still has eligible review coverage| H
     F -->|approved| H["Take the PR out of draft and check readiness<br/><sub>loopzero ready --wait</sub>"]
     H -->|review coverage lost and budget allows another review| F
@@ -40,14 +40,15 @@ adopts it ([The six steps](../core/CONTRACT.md#the-six-steps)).
 flowchart TD
     A["Primary review"] -->|approved| Z["Done: continue to ready"]
     A -->|fixes needed| B["Make all fixes in one batch"]
-    B --> C["One review of only the new changes<br/><sub>delta</sub>"]
+    B --> C["Review only changes since the last reviewed head<br/><sub>up to two ordinary deltas</sub>"]
+    C -->|another reviewed fix needed and an ordinary delta remains| B
     C -->|approved| Z
-    C -->|approved, blockers resolved, then a verified base merge conflicts| M["One extra review of verified base merges<br/><sub>conflict delta</sub>"]
+    C -->|second delta approved, blockers resolved, verified base merge conflicts| M["One extra review of verified base merges<br/><sub>conflict delta</sub>"]
     M -->|approved| Z
     M -->|findings require another change| E
     C -->|threads remain and this head has review coverage| D["PR owner resolves threads or rejects findings with reasons"]
     D -->|all blockers cleared| Z
-    C -->|another reviewed fix needed| E["PR owner opens a replacement PR"]
+    C -->|another reviewed fix needed and ordinary budget spent| E["PR owner opens a replacement PR"]
     G["Reviewer gives no verdict:<br/>tool or login failure"] --> H["Costs nothing: try the next<br/>eligible model family"]
     H -->|none can run| J["Same-family review in a fresh session,<br/>disclosed on the PR"]
     J -->|none can run| I["PR owner restores a configured reviewer and retries the review,<br/>or reports the blocker to whoever commissioned the PR"]
