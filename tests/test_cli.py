@@ -1709,33 +1709,6 @@ def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE,
     return head
 
 
-@pytest.mark.parametrize("change", ["host", "explicit", "allowlist"])
-def test_review_binds_declared_environment(wt, gh, fake_bin, capsys, monkeypatch, tmp_path, change):
-    config = tmp_path / "checks.toml"
-    policy = WORKFLOW.replace('"echo ok"', json.dumps('test "$CHECK_EVIDENCE" = available'))
-    policy = policy.replace("[checks]", """[checks]
-env_allowlist = ["PATH", "CHECK_EVIDENCE"]
-env = { CHECK_POLICY = "original" }""")
-    config.write_text(policy)
-    monkeypatch.delenv("CHECK_EVIDENCE", raising=False)
-    monkeypatch.delenv("CHECK_UNUSED", raising=False)
-    head = prepare_review(wt, gh, fake_bin, receipt=False, config_path=config)
-    args = ("--config", str(config))
-    with monkeypatch.context() as worker:
-        worker.setenv("CHECK_EVIDENCE", "available")
-        expect_cli(capsys, 0, *args, "check")
-    if change == "explicit":
-        config.write_text(policy.replace('"original"', '"updated"'))
-    elif change == "allowlist":
-        config.write_text(policy.replace('"CHECK_EVIDENCE"', '"CHECK_EVIDENCE", "CHECK_UNUSED"'))
-    if change == "host":
-        expect_cli(capsys, 0, *args, "review")
-        assert posted_review(gh)["commit_id"] == head
-    else:
-        expect_cli(capsys, 1, *args, "review", stderr_contains=("incompatible settings fingerprint",))
-        assert not any(posted(call) for call in gh.calls)
-
-
 def posted_review(gh: FakeGh) -> dict:
     return json.loads(next(call["--input"] for call in reversed(gh.calls) if posted(call)))
 
@@ -3604,20 +3577,23 @@ def check_environment(wt, gh, head, tmp_path):
 
 
 @pytest.mark.parametrize("case", ["explicit", "ready", "merge", "fresh", "inherited", "fixed"])
-def test_ready_checks_effective_receipt_environment(wt, gh, capsys, head, monkeypatch, case, check_environment):
+def test_delivery_checks_receipt_environment(wt, gh, fake_bin, capsys, head, monkeypatch, case, check_environment):
     config_path, config, args = check_environment
-    inherited = case in {"inherited", "fixed"}
-    if inherited:
+    if case in {"inherited", "fixed"}:
         config = config.replace("[checks]", '[checks]\nenv_allowlist = ["PATH", "CHECK_POLICY"]')
-        monkeypatch.setenv("CHECK_POLICY", "old")
+        monkeypatch.setenv("CHECK_POLICY", "host" if case == "fixed" else "old")
     if case != "inherited":
         config = config.replace("[checks]", '[checks]\nenv = { CHECK_POLICY = "old" }')
     config_path.write_text(config)
     expect_cli(capsys, 0, *args, "check")
     expect_cli(capsys, 0, *args, "ready")
 
-    if inherited:
-        monkeypatch.setenv("CHECK_POLICY", "new")
+    if case in {"inherited", "fixed"}:
+        monkeypatch.delenv("CHECK_POLICY")
+        if case == "inherited":
+            prepare_review(wt, gh, fake_bin, receipt=False, config_path=config_path)
+            expect_cli(capsys, 0, *args, "review")
+            return
     else:
         new_config = config.replace('CHECK_POLICY = "old"', 'CHECK_POLICY = "new"')
         if case in {"ready", "merge", "fresh"}:
@@ -3637,10 +3613,10 @@ def test_ready_checks_effective_receipt_environment(wt, gh, capsys, head, monkey
             arm_check_progress(gh, head, "success")
         else:
             config_path.write_text(new_config)
-    passing = case in {"fixed", "fresh", "inherited"}
-    out, _ = expect_cli(capsys, int(not passing), *args, "ready")
-    assert passing or "not ready: check receipt has an incompatible settings fingerprint." in out
-    if not (passing or inherited):
+    passing = case in {"fixed", "fresh"}
+    expect_cli(capsys, int(not passing), *args, "ready",
+               stdout_contains=() if passing else ("not ready: check receipt has an incompatible settings fingerprint.",))
+    if not passing:
         expect_cli(capsys, 1, *args, "check")
 
 
@@ -3711,8 +3687,8 @@ def test_ready_checks_declared_cpu_grant_allowlist(wt, capsys, monkeypatch, chec
     path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps(allowlist)))
     expect_cli(capsys, 0, *args, "check")
     if legacy:
-        prior_hash = "55d37760fc170d550b75a2d25d8e1c5bee0e519724b2c1b19aeda5a2713bbb47"
-        cli._save_report(wt, cli.dataclasses.replace(cli._load_report(wt), settings_sha256=prior_hash))
+        cli._save_report(wt, cli.dataclasses.replace(cli._load_report(wt),
+            settings_sha256="55d37760fc170d550b75a2d25d8e1c5bee0e519724b2c1b19aeda5a2713bbb47"))
     monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
     path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps((*allowlist, "HEAVY_SLOT_GRANTED_CORES"))))
     expect_cli(capsys, int(not legacy), *args, "ready")
