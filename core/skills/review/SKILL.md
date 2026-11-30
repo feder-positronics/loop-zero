@@ -21,7 +21,8 @@ consequence, and a concrete direction.
 
 Use a concise opinion pass for directional requests: assessment, highest-value
 concerns, recommended direction. Use findings for requested audits or exhaustive
-assessment.
+assessment. For each audit subject, stop after the first round with no
+behaviour-changing finding. Run at most three rounds per subject per week.
 
 Select relevant lenses:
 
