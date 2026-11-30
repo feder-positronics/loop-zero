@@ -973,8 +973,11 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
             raise CliError(problem)
         if not report.ok:
             required = tuple(name for name in config.required_ci if name != eligibility.CONTEXT)
-            checks = github._check_signals(config.repo, head, required_ci=required)[0] if required else {}
-            blocked = [f"{name} ({checks.get(name, 'missing')})" for name in sorted(required) if checks.get(name) != "success"]
+            checks, _, _, capped = (github._check_signals(config.repo, head, required_ci=required)
+                                    if required else ({}, (), (), False))
+            allowed = {"success", "skipped", "missing"} if pr.is_draft else {"success"}
+            blocked = [f"{name} ({state})" for name in sorted(required)
+                       if (state := checks.get(name, "capped" if capped else "missing")) not in allowed]
             if blocked or not required:
                 raise CliError(f"hosted checks must pass on this head or rerun `loopzero check`: {', '.join(blocked) or 'no required hosted checks before review'}")
         result = _run_review(wt, config, head, kind, reviewed, args.model, args.effort,

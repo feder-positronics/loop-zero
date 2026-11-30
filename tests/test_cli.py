@@ -1700,6 +1700,32 @@ def test_review_uses_hosted_checks_with_valid_failed_receipt(wt, gh, fake_bin, f
         assert posted_review(gh)["commit_id"] == head
 
 
+@pytest.mark.parametrize(("draft", "policy", "expected"), [
+    (True, None, 0),
+    (True, "skipped", 0),
+    (True, "failure", 1),
+    (True, "pending", 1),
+    (False, None, 1),
+])
+def test_review_with_failed_receipt_and_draft_check(wt, gh, fake_bin, capsys, draft, policy, expected):
+    publish_workflow(wt, WORKFLOW.replace('["checks"]', '["checks", "PR Policy"]'))
+    head = prepare_review(wt, gh, fake_bin, post_id=1, receipt=False)
+    gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, isDraft=draft)))
+    arm_readiness(gh, head, wt, local_exit=1)
+    runs = [check_run("success")]
+    if policy is not None:
+        status = "in_progress" if policy == "pending" else "completed"
+        runs.append(check_run(policy, name="PR Policy", status=status))
+    arm_check_runs(gh, head, runs)
+
+    if expected == 0:
+        expect_cli(capsys, 0, "review")
+        assert posted_review(gh)["commit_id"] == head
+    else:
+        expect_cli(capsys, 1, "review", stderr_contains=(f"PR Policy ({policy or 'missing'})",))
+        assert not any(posted(call) for call in gh.calls)
+
+
 def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE,
                    history=(), post_id: int = 1, branch="lz/t1", receipt=True, config_path=None) -> str:
     head = head_of(wt)

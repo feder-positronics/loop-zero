@@ -29,7 +29,9 @@ own delivery state; `.loopzero/` holds task text and local receipts.
 4. `loopzero review` requires an exact-head check receipt before launching a
    native review and posting its inline findings to GitHub. A failed receipt
    matching the trusted plan requires green required hosted checks on that head,
-   excluding the review eligibility status. The [owner queue route](#blockers)
+   excluding the review eligibility status. On a draft, review also accepts
+   skipped checks and checks missing from an uncapped listing. The
+   [owner queue route](#blockers)
    still governs queue admission.
    Blocking findings without commentable lines go in the review body and need
    a reviewed fix. Approval exits 0. Follow the [review budget](#review-budget).
