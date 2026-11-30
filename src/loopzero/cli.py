@@ -410,11 +410,11 @@ def _check_report_problem(
         return "check receipt's plan differs from the trusted workflow. Run `loopzero check` with the current workflow."
     if report.settings_sha256 is None or all(
         report.settings_sha256 != sandbox.settings_fingerprint(config, legacy_allowlist=names)
-        for names in (None, config.env_allowlist, tuple(n for n in config.env_allowlist if n != sandbox.CPU_GRANT_ENV))
+        for names in (None, (), config.env_allowlist, tuple(n for n in config.env_allowlist if n != sandbox.CPU_GRANT_ENV))
     ):
         problem = "is missing its" if report.settings_sha256 is None else "has an incompatible"
-        return (f"check receipt {problem} settings fingerprint. Rerun `loopzero check` in this worktree at this head "
-                "with the same CLI version, environment and `--config` (if supplied) as the blocked command, then retry it.")
+        return (f"check receipt {problem} settings fingerprint. Rerun `loopzero check` "
+                "with the current CLI and the same `--config` (if supplied), then retry.")
     if report.ok and not sandbox.check_inputs_match(config, wt, report, bytes_only=True):
         return "check receipt input bytes changed or could not be verified. Rerun `loopzero check` with `checks.inputs` that match readable, regular worktree files."
     return None
@@ -1615,11 +1615,8 @@ def _verify_wait_snapshot(
     if current_head != head:
         raise CliError(f"PR head changed while waiting: {head[:12]} to {current_head[:12]}; sync the branch and run loopzero ready")
     latest = _load_config(args, wt, previous=previous, refresh=True)
-    if latest == config or (
-        dataclasses.replace(latest, env_allowlist=config.env_allowlist) == config
-        and (set(latest.env_allowlist) == set(config.env_allowlist)
-             or sandbox.settings_fingerprint(latest) == sandbox.settings_fingerprint(config))
-    ):
+    if (set(latest.env_allowlist) == set(config.env_allowlist)
+            and dataclasses.replace(latest, env_allowlist=config.env_allowlist) == config):
         return latest
     retry = "retry with the current settings" if _current_check_report(wt, latest, head) else "run loopzero check and retry"
     raise CliError(f"workflow settings changed while waiting; {retry}")

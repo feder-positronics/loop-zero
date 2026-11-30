@@ -34,6 +34,7 @@ FIRST_HEARTBEAT_DELAY = 30.0
 HEARTBEAT_INTERVAL = 300.0
 SANDBOX_HOME = "/tmp/home"
 CPU_GRANT_ENV = "HEAVY_SLOT_GRANTED_CORES"
+_LEGACY_VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
 # Only these system directories are exposed read-only by default; home tool paths
 # require explicit `[checks] ro_paths`. Host homes, sockets and processes stay hidden.
 SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt")
@@ -144,8 +145,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                 if checkpoint is not None and (result.exit_code or result.input_key):
                     saved = tuple(results)
                     if not result.exit_code:
-                        # Scratch writers must run again. The marker keeps this receipt nonpassing.
-                        # Keep unkeyed slots so a cached suffix retains its check positions.
+                        # Preserve positions for the cached suffix, leaving scratch writers unkeyed.
                         remaining = enumerate(config.checks[check_ordinal:], check_ordinal + 1)
                         unvisited = (
                             (previous.get((i, c)) if i + len(preparations) > last_run else None)
@@ -156,8 +156,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                         saved += (INCOMPLETE_CHECK,)
                     checkpoint(CheckReport(head, dirty, saved, settings_sha256))
             if status:
-                status(f"stage {ordinal}/{len(commands)}: exit {result.exit_code} "
-                       f"({result.duration_s:.1f}s)")
+                status(f"stage {ordinal}/{len(commands)}: exit {result.exit_code} ({result.duration_s:.1f}s)")
             if result.exit_code != 0:
                 break
     final_head = _git(config, worktree, "rev-parse", "HEAD").strip()
@@ -238,14 +237,13 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
         for ordinal, result in enumerate(data["results"], 1):
             command, key = result.get("command"), result.get("input_key")
             code, tail = result.get("exit_code"), result.get("tail", "")
-            if command == INCOMPLETE_CHECK_COMMAND and code == 1:
-                resuming = data["head"] == head
+            resuming |= command == INCOMPLETE_CHECK_COMMAND and code == 1 and data["head"] == head
             if (isinstance(command, str) and isinstance(key, str) and key
                     and is_check_exit_code(code) and code == 0 and isinstance(tail, str)):
                 source = result.get("reused_from")
-                reused_from = source if isinstance(source, str) else data["head"]
                 tail = _proc.redact(tail, _check_secrets(config), *_proc.SECRET_PATTERNS)
-                previous[ordinal, command] = CheckResult(command, 0, 0.0, _check_tail(tail), key, reused_from)
+                previous[ordinal, command] = CheckResult(
+                    command, 0, 0.0, _check_tail(tail), key, source if isinstance(source, str) else data["head"])
         return previous, resuming
     except (OSError, WorktreeError, ValueError, KeyError, TypeError, AttributeError):
         return {}, False
@@ -272,11 +270,14 @@ def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | 
     settings = _execution_settings(config, config.base_branch)
     if config.inputs and len(config.checks) != len(set(config.checks)):
         settings["check_runner"].append("stage-occurrences-v1")
-    # Inherited host settings can differ at readiness. Stage reuse still binds them.
-    settings["env_allowlist"] = (legacy_allowlist if legacy_allowlist is not None else
-                                 [name for name in settings["env_allowlist"] if name != CPU_GRANT_ENV])
-    for name in {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV} - dict(config.env).keys():
-        settings["environment"].pop(name, None)
+    if legacy_allowlist is None:
+        settings["env_allowlist"] = sorted(set(config.env_allowlist))
+        settings["environment"] = SANDBOX_ENV | dict(config.env) | {"HOME": SANDBOX_HOME}
+        settings["check_runner"].append("declared-environment-v1")
+    else:  # An empty tuple selects the legacy effective allowlist.
+        settings["env_allowlist"] = legacy_allowlist or [n for n in settings["env_allowlist"] if n != CPU_GRANT_ENV]
+        for name in _LEGACY_VOLATILE_ENV - dict(config.env).keys():
+            settings["environment"].pop(name, None)
     return hashlib.sha256(json.dumps([settings, config.inputs], sort_keys=True).encode()).hexdigest()
 
 
@@ -290,10 +291,12 @@ def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str:
 
 
 def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, bytes_only: bool = False) -> bool:
+    # Concurrent reuse needs stage keys when additional host values might differ.
+    inherited = set(config.env_allowlist).difference(_LEGACY_VOLATILE_ENV, dict(config.env), {"HOME"})
     base = None if bytes_only else _check_base(config, worktree)
     return all((not r.input_key if bytes_only and key == "" else
                 r.input_key and key and (r.input_key.startswith(key) if bytes_only else r.input_key == key))
-               for r in report.results if _has_inputs(config, r.command)
+               for r in report.results if (not bytes_only and inherited) or _has_inputs(config, r.command)
                for key in (_input_key(config, worktree, r.command, base),))
 
 
