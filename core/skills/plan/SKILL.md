@@ -10,8 +10,9 @@ relevant code. Use [delegation guidance](../../../docs/DELEGATION.md) for execut
 
 Restate the ask in one precise sentence and check it against the issue or request. Size work to one
 independently acceptable outcome or failure family in one PR by default. Keep tests, generated files, docs and related
-cleanup with their change to amortize checks, review and queueing. Batch non-urgent queued chores in
-the same area and risk class, away from risky changes and behind urgent fixes. Split only at a named seam:
+cleanup with their change to amortize checks, review and queueing. Batch non-urgent queued chores and small
+fixes (such as QA findings) in the same area and risk class into one PR, one commit per fix, away from risky
+changes and behind urgent fixes. Split only at a named seam:
 separate rollout or rollback, a design-changing measurement, higher risk (such as destructive migration
 or a trust boundary), separate ownership or a diff too wide for reliable review.
 Match planning depth to the cost of reversal. For persisted state, CLI/config interfaces, trust
