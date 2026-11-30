@@ -300,19 +300,19 @@ def arm_named_check(gh, head, **fields):
     arm_check_runs(gh, head, [{"name": "checks", **fields}])
 
 
-def arm_check_progress(gh: FakeGh, head: str, *conclusions: str) -> None:
+def arm_check_progress(gh: FakeGh, head: str, *conclusions: str | None) -> None:
     arm_check_runs(gh, head, *(
-        [{"name": "checks", "status": "in_progress"}] if value == "pending" else [check_run(value)]
+        [check_run(value, status="in_progress" if value == "pending" else "completed")] if value is not None else []
         for value in conclusions
     ))
 
 
 def arm_readiness(
-    gh: FakeGh, head: str, wt: Path, *, threads=(), conclusion: str = "success",
+    gh: FakeGh, head: str, wt: Path, *, threads=(), conclusion: str | None = "success",
     local_exit: int | None = 0, dirty: bool = False,
 ) -> None:
     gh.respond("api graphql", threads_json(*threads))
-    arm_named_check(gh, head, status="completed", conclusion=conclusion)
+    arm_check_progress(gh, head, conclusion)
     gh.respond(f"api repos/{REPO}/commits/{head}/statuses", [])
     if local_exit is not None:
         save_check_receipt(wt, head, local_exit, dirty)
@@ -1641,10 +1641,10 @@ def arm_pr_base(gh, head, base):
     gh.respond(f"api repos/{REPO}/pulls/7", detail)
 
 
-def arm_review_pr(wt, gh, head, *, branch="lz/t1", history=(), post_id=None, receipt=True, config_path=None):
+def arm_review_pr(wt, gh, head, *, branch="lz/t1", history=(), post_id=None, receipt=True, config_path=None, draft=True):
     if receipt:
         save_check_receipt(wt, head, config_path=config_path)
-    arm_pr(gh, head, branch=branch)
+    arm_pr(gh, head, branch=branch, isDraft=draft)
     gh.respond(reviews_key(), list(history))
     if post_id is not None:
         gh.respond(post_key(), {"id": post_id})
@@ -1659,15 +1659,16 @@ def test_review_context_mismatch_names_the_recovery(wt, gh, capsys, head, monkey
     assert not any(posted(call) for call in gh.calls)
 
 
-@pytest.mark.parametrize(("local_exit", "hosted"), [(None, "success"), (1, "failure"), (1, None)])
-def test_review_blocks_without_passing_checks(wt, gh, capsys, head, monkeypatch, local_exit, hosted):
-    arm_review_pr(wt, gh, head, receipt=False)
-    arm_readiness(gh, head, wt, local_exit=local_exit)
-    arm_check_runs(gh, head, [check_run(hosted)] if hosted else [])
-    launch = Mock(side_effect=AssertionError("review launched before checks passed"))
-    monkeypatch.setattr(cli, "_run_review", launch)
-    expect_cli(capsys, 1, "review", stderr_contains=("loopzero check",))
-    launch.assert_not_called()
+@pytest.mark.parametrize(("local_exit", "hosted", "draft", "expected"), [
+    (None, "success", True, 1), (1, "failure", True, 1), (1, None, False, 1),
+    (1, "pending", True, 1), (1, None, True, 0), (1, "skipped", True, 0),
+])
+def test_review_check_gate(wt, gh, fake_bin, capsys, local_exit, hosted, draft, expected):
+    head = prepare_review(wt, gh, fake_bin, receipt=False, draft=draft)
+    arm_readiness(gh, head, wt, conclusion=hosted, local_exit=local_exit)
+    expect_cli(capsys, expected, "review", stderr_contains=("loopzero check",) if expected else ())
+    assert (fake_bin / "claude.stdin").exists() == (expected == 0)
+    assert [json.loads(call["--input"])["commit_id"] for call in gh.calls if posted(call)] == ([] if expected else [head])
 
 
 @pytest.mark.parametrize("failure", ["check", "preflight", "preparation", "other plan"])
@@ -1700,37 +1701,10 @@ def test_review_uses_hosted_checks_with_valid_failed_receipt(wt, gh, fake_bin, f
         assert posted_review(gh)["commit_id"] == head
 
 
-@pytest.mark.parametrize(("draft", "policy", "expected"), [
-    (True, None, 0),
-    (True, "skipped", 0),
-    (True, "failure", 1),
-    (True, "pending", 1),
-    (False, None, 1),
-])
-def test_review_with_failed_receipt_and_draft_check(wt, gh, fake_bin, capsys, draft, policy, expected):
-    publish_workflow(wt, WORKFLOW.replace('["checks"]', '["checks", "PR Policy"]'))
-    head = prepare_review(wt, gh, fake_bin, post_id=1, receipt=False)
-    gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, isDraft=draft)))
-    arm_readiness(gh, head, wt, local_exit=1)
-    runs = [check_run("success")]
-    if policy is not None:
-        status = "in_progress" if policy == "pending" else "completed"
-        runs.append(check_run(policy, name="PR Policy", status=status))
-    arm_check_runs(gh, head, runs)
-
-    if expected == 0:
-        expect_cli(capsys, 0, "review")
-        assert posted_review(gh)["commit_id"] == head
-    else:
-        expect_cli(capsys, 1, "review", stderr_contains=(f"PR Policy ({policy or 'missing'})",))
-        assert not any(posted(call) for call in gh.calls)
-
-
 def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE,
-                   history=(), post_id: int = 1, branch="lz/t1", receipt=True, config_path=None) -> str:
+                   history=(), post_id: int = 1, branch="lz/t1", receipt=True, config_path=None, draft=True) -> str:
     head = head_of(wt)
-    arm_review_pr(wt, gh, head, branch=branch, history=history, post_id=post_id,
-                  receipt=receipt, config_path=config_path)
+    arm_review_pr(wt, gh, head, branch=branch, history=history, post_id=post_id, receipt=receipt, config_path=config_path, draft=draft)
     _fake_claude(fake_bin, _claude_envelope(payload))
     return head
 

@@ -916,9 +916,8 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
     branch, head = worktree.branch(wt), worktree.head(wt)
     _require_task_branch(config, branch)
     kinds = ("primary", "delta")
-    _, *saved_files = worktree.local_state_files(
-        wt, "task.md", *(_review_file(wt, head, kind).name for kind in kinds)
-    )
+    files = ("task.md", *(_review_file(wt, head, kind).name for kind in kinds))
+    _, *saved_files = worktree.local_state_files(wt, *files)
     _require_clean(wt)
     pr = _require_review_pr(config, branch, head, repost=args.repost)
     _require_pushed(pr, head)
@@ -965,16 +964,14 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
             raise CliError("saved review kind differs from the remaining review budget. Run `loopzero review` without `--repost`.")
         _delta_patch(wt, config, reviewed, head, pr.number)
     else:
-        if args.model is None and args.effort is None and _has_recoverable_review(
-            wt, config, head, kind, publication_context,
-        ):
+        default_reviewer = args.model is None and args.effort is None
+        if default_reviewer and _has_recoverable_review(wt, config, head, kind, publication_context):
             raise CliError(f"saved {kind} review for {head[:12]}; run `loopzero review --repost`")
         if problem := _check_report_problem(wt, report := _load_report(wt), config, head, require_pass=False):
             raise CliError(problem)
         if not report.ok:
             required = tuple(name for name in config.required_ci if name != eligibility.CONTEXT)
-            checks, _, _, capped = (github._check_signals(config.repo, head, required_ci=required)
-                                    if required else ({}, (), (), False))
+            checks, _, _, capped = github._check_signals(config.repo, head, required_ci=required) if required else ({}, (), (), False)
             allowed = {"success", "skipped", "missing"} if pr.is_draft else {"success"}
             blocked = [f"{name} ({state})" for name in sorted(required)
                        if (state := checks.get(name, "capped" if capped else "missing")) not in allowed]
