@@ -2,6 +2,8 @@
 
 - Follow the [delivery contract](core/CONTRACT.md).
 - Use the relevant [delivery skill](core/skills/README.md).
+  Reuse skill text already visible in the current context and read only missing
+  sections.
 - Before delegating, follow [model selection](docs/DELEGATION.md#resolve-the-model-before-delegation)
   and [briefs](docs/DELEGATION.md#briefs-and-ownership).
 - Before committing changes to delivery interfaces (including commands, their
