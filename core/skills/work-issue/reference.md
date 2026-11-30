@@ -23,9 +23,8 @@ approval and ask again.
 Before continuing an existing branch or PR, identify which acceptance remains
 unmet. Inspect relevant base changes since divergence and competing deliveries
 for that acceptance slice. On the owning issue or PR, recommend **continue**,
-**rework**, or **propose closure**, with the evidence; obsolete work need not be
-rebased first. Closure, history rewriting and replacement PRs still need their
-applicable authorization. Continue in place by default, preserving original
+**rework**, or **propose closure**, with the evidence. Closure, history rewriting
+and replacement PRs still need their applicable authorization. Continue in place by default, preserving original
 commits and contributor credit under the [handoff rules](../../../docs/DELEGATION.md#coordinator-rollover).
 Before an authorized rewrite, save the old base and tip; identify the new base
 and tip afterward. Inspect `git range-diff "$old_base..$old_tip" "$new_base..$new_tip"`.

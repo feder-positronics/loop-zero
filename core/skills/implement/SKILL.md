@@ -48,8 +48,10 @@ even if hosted checks are pending or missing. When it exits 0, start
 `loopzero merge --wait`. Let the active waiter follow hosted checks and handle
 any refusal through the contract's [blocker rules](../../CONTRACT.md#blockers).
 Keep review suggestions within scope.
-Before the first draft push and check, rebase onto `origin/<base>` (`[repo].base`,
-default `main`). Keep unrelated base updates out of a pending delta.
+Rebase onto `origin/<base>` only for new, unreviewed work before the first
+draft push and check (`[repo].base`, default `main`). After review, merge
+`origin/<base>` into the reviewed tip if a base update is needed. Keep unrelated
+base updates out of a pending delta.
 For a stack, follow [stacked delivery](../../../docs/DELEGATION.md#stacked-delivery).
 
 Never bypass the sandbox, change the check list or enable `[checks].network` to pass checks.
