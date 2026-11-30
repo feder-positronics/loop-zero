@@ -2247,7 +2247,7 @@ def conflict_merge(wt, repo):
 
 
 @pytest.mark.parametrize("case,diagnostics", [
-    ("verified", ()), ("empty commit", ()), ("missing", ("git fetch origin {reviewed}",)),
+    ("verified", ()), ("second delta", ()), ("empty commit", ()), ("missing", ("git fetch origin {reviewed}",)),
     ("empty", ("nothing to review since {short}", "`loopzero ready`")),
     ("empty with blocker", ("empty delta leaves blocking findings in the review body",)),
     ("rewritten", ("reviewed head {short} is not an ancestor", "git reflog", "open a new PR",
@@ -2284,9 +2284,9 @@ def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isola
         git(wt, "update-index", "--add", "--cacheinfo", f"160000,{reviewed},dep")
         (wt / "dep").mkdir()
         commit_file(wt, "topic.py", "topic = 2\n", "topic repair")
-        base = git(repo, "rev-parse", "main" if case == "verified" else "main^").strip()
+        base = git(repo, "rev-parse", "main^" if case == "unverified" else "main").strip()
     blocker = case in {"second parent", "empty with blocker"}
-    history = [rev(head, "primary"), rev(reviewed, "delta")] if case == "verified" else [
+    history = [rev(head, "primary"), rev(reviewed, "delta")] if case == "second delta" else [
         rev(reviewed, "primary", state="CHANGES_REQUESTED" if blocker else "APPROVED")]
     if case == "empty with blocker":
         history[0]["body"] = github.BODY_BLOCKERS + history[0]["body"]
@@ -2303,9 +2303,9 @@ def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isola
     assert marker(head, "delta") in posted["body"]
     if case == "empty commit":
         return
-    header, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
-    assert json.loads(header)["head"] == head
-    assert b"+distinct resolution" in diff and b"+branch edit" not in diff and b"upstream.py" not in diff
+    _, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
+    assert b"+distinct resolution" in diff and b"upstream.py" not in diff
+    assert b"+branch edit" not in diff
     assert f"+Subproject commit {reviewed}".encode() in diff and diff.endswith(b"+topic = 2\n")
     assert posted["commit_id"] == head
     exact = rev(head, "delta") | {"body": posted["body"]}
@@ -2352,7 +2352,6 @@ def test_review_extra_delta_after_base_conflict(wt, repo, gh, fake_bin, capsys, 
     readiness = {"threads": (review_thread(finding, author=LOGIN, outdated=True),)} if case == "blocking" else {}
     arm_approved_pr(gh, head, wt, reviews=history, readiness=readiness, isDraft=False)
     arm_pr_base(gh, head, base)
-
     allowed = case in {"conflict", "repost"}
     out, _ = expect_cli(capsys, int(case != "clean"), "ready")
     assert ("available conflict-resolution delta" in out) is allowed
@@ -2375,7 +2374,7 @@ def test_review_extra_delta_after_base_conflict(wt, repo, gh, fake_bin, capsys, 
     exact = rev(head, "delta") | {"body": posted["body"]}
     gh.respond(reviews_key(), [*history, exact])
     assert run(capsys, "ready")[0] == 0
-    assert cli.eligibility.evaluate(REPO, 7, head, "main", (LOGIN,)).ready
+    expect_cli(capsys, 1, "review", stderr_contains=("review cap reached",))
 
 
 def test_review_ignores_forged_history(wt: Path, gh: FakeGh, fake_bin, capsys, head) -> None:

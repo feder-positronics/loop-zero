@@ -158,13 +158,14 @@ def test_retired_target_uses_ordinary_eligibility_and_budget():
     delta = {**replacement, "id": 1000, "body": cli.review_marker(target, "delta") + "\n" + review_summary(target, "delta")}
     with pytest.raises(cli.CliError, match="already has a delta"):
         cli._decide_kind(markers([*rows, replacement, delta]), target)
+    assert cli._decide_kind(markers([*rows, delta]), "b" * 40) == ("primary", None)
     assert rows == snapshot
 
 
 def test_duplicate_primary_markers_on_one_head_count_as_one():
     reviewed, head = "a" * 40, "b" * 40
     duplicate = [cli.Marker(reviewed, "primary", "COMMENTED")] * 2
-    assert cli._decide_kind(duplicate, head) == ("delta", reviewed)
+    assert cli._decide_kind([*duplicate, cli.Marker("c" * 40, "delta", "DISMISSED")], head) == ("delta", reviewed)
     with pytest.raises(cli.CliError, match="already has a primary"):
         cli._decide_kind(duplicate, reviewed)
     with pytest.raises(cli.CliError, match="review cap reached"):

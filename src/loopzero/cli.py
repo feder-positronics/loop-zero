@@ -255,18 +255,18 @@ def _review_cap_spent(markers: list[Marker]) -> bool:
 
 
 def _decide_kind(markers: list[Marker], head: str) -> tuple[str, str | None]:
-    current = next((m for m in reversed(markers) if m.head == head), None)
+    rounds = {marker.head: marker for marker in markers}
+    current = rounds.get(head)
     if current and current.state == "DISMISSED":
         raise CliError("review for the current head was dismissed. Push fixes for a remaining delta "
                        "or open a replacement PR if the review budget is spent.")
     if _review_cap_spent(markers):
         raise CliError("review cap reached: resolve findings and run `loopzero ready`, or open a replacement PR")
     if current:
-        raise CliError(f"head {head[:12]} already has a {current.kind} review; "
-                       "run `loopzero ready`, or push fixes for a remaining delta")
-    if not markers:
+        raise CliError(f"head {head[:12]} already has a {current.kind} review; run `loopzero ready`")
+    if not (primary := next((marker for marker in markers if marker.kind == "primary"), None)):
         return "primary", None
-    return "delta", markers[-1].head
+    return "delta", next((m.head for m in reversed(rounds.values()) if m.state != "DISMISSED"), primary.head)
 
 
 def _conflict_delta_base(config: Config, pr: github.PR, head: str, reviews: list[dict],
