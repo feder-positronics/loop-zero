@@ -34,6 +34,7 @@ FIRST_HEARTBEAT_DELAY = 30.0
 HEARTBEAT_INTERVAL = 300.0
 SANDBOX_HOME = "/tmp/home"
 CPU_GRANT_ENV = "HEAVY_SLOT_GRANTED_CORES"
+_LEGACY_VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
 # Only these system directories are exposed read-only by default; home tool paths
 # require explicit `[checks] ro_paths`. Host homes, sockets and processes stay hidden.
 SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt")
@@ -258,26 +259,53 @@ def _check_base(config: Config, worktree: Path) -> str:
     return ""
 
 
+def _declared_settings(config: Config, base: str) -> dict:
+    return {"network": config.network, "env_allowlist": sorted(set(config.env_allowlist)),
+            "sandbox_ro": config.sandbox_ro, "writable": config.writable, "scratch": config.scratch,
+            "env": config.env, "limits": asdict(config.limits), "local_shell": CHECK_SHELL,
+            "check_runner": ["redacted-tail-v1"],
+            "environment": SANDBOX_ENV | dict(config.env) | {"HOME": SANDBOX_HOME},
+            **({"base": base} if config.inputs else {})}
+
+
 def _execution_settings(config: Config, base: str) -> dict:
     allowed = set(config.env_allowlist)
     allowlist = [name for name in Config.env_allowlist if name in allowed]
     allowlist.extend(sorted((allowed - set(Config.env_allowlist)) & os.environ.keys()))
-    return {"network": config.network, "env_allowlist": allowlist, "sandbox_ro": config.sandbox_ro,
-            "writable": config.writable, "scratch": config.scratch, "env": config.env, "limits": asdict(config.limits),
-            "local_shell": CHECK_SHELL, "check_runner": ["redacted-tail-v1"],
-            "environment": check_environment(config), **({"base": base} if config.inputs else {})}
+    return _declared_settings(config, base) | {"env_allowlist": allowlist, "environment": check_environment(config)}
 
 
-def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | None = None) -> str:
-    settings = _execution_settings(config, config.base_branch)
+def _receipt_settings(config: Config, *, legacy: bool = False) -> dict:
+    settings = (_execution_settings if legacy else _declared_settings)(config, config.base_branch)
     if config.inputs and len(config.checks) != len(set(config.checks)):
         settings["check_runner"].append("stage-occurrences-v1")
-    # Inherited host settings can differ at readiness. Stage reuse still binds them.
-    settings["env_allowlist"] = (legacy_allowlist if legacy_allowlist is not None else
-                                 [name for name in settings["env_allowlist"] if name != CPU_GRANT_ENV])
-    for name in {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV} - dict(config.env).keys():
-        settings["environment"].pop(name, None)
+    return settings
+
+
+def _settings_digest(config: Config, settings: dict) -> str:
     return hashlib.sha256(json.dumps([settings, config.inputs], sort_keys=True).encode()).hexdigest()
+
+
+def settings_fingerprint(config: Config) -> str:
+    settings = _receipt_settings(config)
+    # Keep portable hashes distinct from legacy hashes that could ignore unset names.
+    settings["check_runner"].append("declared-environment-v1")
+    return _settings_digest(config, settings)
+
+
+def settings_match(config: Config, fingerprint: str) -> bool:
+    if fingerprint == settings_fingerprint(config):
+        return True
+    # Continue accepting receipts that match the historical environment and allowlist rules.
+    legacy = _receipt_settings(config, legacy=True)
+    for name in _LEGACY_VOLATILE_ENV - dict(config.env).keys():
+        legacy["environment"].pop(name, None)
+    allowlists = (
+        [name for name in legacy["env_allowlist"] if name != CPU_GRANT_ENV],
+        config.env_allowlist,
+        tuple(name for name in config.env_allowlist if name != CPU_GRANT_ENV),
+    )
+    return any(fingerprint == _settings_digest(config, legacy | {"env_allowlist": names}) for names in allowlists)
 
 
 def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str:
@@ -290,6 +318,11 @@ def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str:
 
 
 def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, bytes_only: bool = False) -> bool:
+    # With a portable receipt, only stage keys can prove that these inherited
+    # settings match the environment of a concurrent check.
+    inherited = set(config.env_allowlist) - _LEGACY_VOLATILE_ENV - dict(config.env).keys() - {"HOME"}
+    if not bytes_only and inherited and any(not _has_inputs(config, r.command) for r in report.results):
+        return False
     base = None if bytes_only else _check_base(config, worktree)
     return all((not r.input_key if bytes_only and key == "" else
                 r.input_key and key and (r.input_key.startswith(key) if bytes_only else r.input_key == key))

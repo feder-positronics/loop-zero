@@ -174,20 +174,16 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    evidence. Writes to advance readiness or merging recheck the receipt.
    Status continues to collect all readiness diagnostics. A settings
    change or an older receipt without the fingerprint requires a fresh check. The
-   fingerprint covers execution and stage reuse settings without recording raw
-   environment values. For local sandbox receipts it omits inherited `PATH`,
-   `LANG`, `LC_ALL`, `TERM`, and `HEAVY_SLOT_GRANTED_CORES` so readiness can
-   run in a different host environment. The receipt also ignores whether the
-   inherited CPU grant is allowlisted. Explicit settings and stage reuse keys
-   still bind these values. Both keys disregard allowlist order, duplicate names,
-   and unset names outside the default allowlist. Readiness can also match the
-   prior raw allowlist hash against the current names, with or without the
-   inherited CPU grant. A receipt for input-keyed checks binds the
+   fingerprint covers declared sandbox settings, the check inputs and the
+   allowlist names, ignoring order and duplicates. It excludes inherited host
+   values so review and readiness can run in a different host environment.
+   Historical fingerprints continue to match under their original environment
+   and allowlist rules. A receipt for input-keyed checks binds the
    configured base branch. Passing keyed receipts also bind the declared file bytes.
    The saved stage key pairs a byte digest with its execution digest. Only stage reuse
-   compares the execution digest, which binds the exact base revision. Older keyed
-   receipts require a fresh check. Configured inputs bind file bytes and symlink
-   text in real worktree directories. Inside the worktree, symlink inputs bind
+   compares the execution digest, which binds inherited host values and the exact
+   base revision. Keyed receipts without the byte digest require a fresh check.
+   Configured inputs bind file bytes and symlink text in real worktree directories. Inside the worktree, symlink inputs bind
    tracked file bytes reachable through resolved targets. A resolved regular
    file with no matching HEAD entry also contributes its bytes, even if ignored.
    A link to the root binds the full tracked tree. An input into an initialized
@@ -519,7 +515,9 @@ an initially dirty worktree match their starting values. Only the coordinator
 writes the authoritative `checks.json` receipt. Checks lock the task state directory
 through execution and receipt publication. A waiter can reuse a newly published
 passing receipt when it acquires the lock within 60 seconds and HEAD, settings
-and declared inputs match. Private review receipts use atomic replacement
+and declared inputs match. When the workflow can inherit additional host
+values, concurrent check reuse requires matching execution digests for every
+stage. Private review receipts use atomic replacement
 without the check lock. Check receipt writers recheck
 HEAD and atomically replace the receipt from a synced sibling temporary file.
 Successful keyed stages are checkpointed in the same receipt for reuse.

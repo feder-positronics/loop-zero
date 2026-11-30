@@ -1709,6 +1709,33 @@ def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE,
     return head
 
 
+@pytest.mark.parametrize("change", ["host", "explicit", "allowlist"])
+def test_review_binds_declared_environment(wt, gh, fake_bin, capsys, monkeypatch, tmp_path, change):
+    config = tmp_path / "checks.toml"
+    policy = WORKFLOW.replace('"echo ok"', json.dumps('test "$CHECK_EVIDENCE" = available'))
+    policy = policy.replace("[checks]", """[checks]
+env_allowlist = ["PATH", "CHECK_EVIDENCE"]
+env = { CHECK_POLICY = "original" }""")
+    config.write_text(policy)
+    monkeypatch.delenv("CHECK_EVIDENCE", raising=False)
+    monkeypatch.delenv("CHECK_UNUSED", raising=False)
+    head = prepare_review(wt, gh, fake_bin, receipt=False, config_path=config)
+    args = ("--config", str(config))
+    with monkeypatch.context() as worker:
+        worker.setenv("CHECK_EVIDENCE", "available")
+        expect_cli(capsys, 0, *args, "check")
+    if change == "explicit":
+        config.write_text(policy.replace('"original"', '"updated"'))
+    elif change == "allowlist":
+        config.write_text(policy.replace('"CHECK_EVIDENCE"', '"CHECK_EVIDENCE", "CHECK_UNUSED"'))
+    if change == "host":
+        expect_cli(capsys, 0, *args, "review")
+        assert posted_review(gh)["commit_id"] == head
+    else:
+        expect_cli(capsys, 1, *args, "review", stderr_contains=("incompatible settings fingerprint",))
+        assert not any(posted(call) for call in gh.calls)
+
+
 def posted_review(gh: FakeGh) -> dict:
     return json.loads(next(call["--input"] for call in reversed(gh.calls) if posted(call)))
 
@@ -2766,9 +2793,11 @@ def overlap_calls(monkeypatch, entered, overlap, first, second=None, *, blocking
         return caller.result(timeout=15), contender.result(timeout=15)
 
 
-@pytest.mark.parametrize("first_exit", [0, 1])
-def test_overlapping_checks_share_only_a_pass(wt, capsys, monkeypatch, first_exit):
+@pytest.mark.parametrize("first_exit, optional_env", [(0, False), (1, False), (0, True)])
+def test_overlapping_checks_share_only_a_matching_pass(wt, capsys, monkeypatch, first_exit, optional_env):
     started, waiting = Event(), Event()
+    if optional_env:
+        publish_workflow(wt, WORKFLOW.replace("[checks]", '[checks]\nenv_allowlist = ["PATH", "CHECK_EVIDENCE"]'))
 
     def stage(_config, _wt, _prefix, command, _timeout):
         started.set()
@@ -2779,8 +2808,10 @@ def test_overlapping_checks_share_only_a_pass(wt, capsys, monkeypatch, first_exi
     monkeypatch.setattr(cli, "_refresh_pr_checks", Mock())
     check = partial(cli.main, ["check"])
     assert overlap_calls(monkeypatch, started, waiting, check) == (first_exit, 0)
-    assert [call.args[3] for call in run_stage.call_args_list] == ["echo ok"] * (1 + first_exit) + ["test -f README.md"]
-    assert ("receipt reused:" in capsys.readouterr().out) == (first_exit == 0)
+    commands = ["echo ok", "test -f README.md"]
+    expected = ["echo ok", *commands] if first_exit else commands * (2 if optional_env else 1)
+    assert [call.args[3] for call in run_stage.call_args_list] == expected
+    assert ("receipt reused:" in capsys.readouterr().out) == (first_exit == 0 and not optional_env)
 
 
 @pytest.mark.parametrize("body_blocker", [False, True])
@@ -3606,7 +3637,7 @@ def test_ready_checks_effective_receipt_environment(wt, gh, capsys, head, monkey
             arm_check_progress(gh, head, "success")
         else:
             config_path.write_text(new_config)
-    passing = case in {"fixed", "fresh"}
+    passing = case in {"fixed", "fresh", "inherited"}
     out, _ = expect_cli(capsys, int(not passing), *args, "ready")
     assert passing or "not ready: check receipt has an incompatible settings fingerprint." in out
     if not (passing or inherited):
@@ -3671,19 +3702,20 @@ def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, selection):
     expect_cli(capsys, 1, "ready")
 
 
-@pytest.mark.parametrize("prior_hash", [None, "55d37760fc170d550b75a2d25d8e1c5bee0e519724b2c1b19aeda5a2713bbb47"])
-def test_ready_accepts_receipt_after_forwarding_worker_cpu_grant(wt, capsys, monkeypatch, check_environment, prior_hash):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_ready_checks_declared_cpu_grant_allowlist(wt, capsys, monkeypatch, check_environment, legacy):
     path, _, args = check_environment
     monkeypatch.delenv("ZZ_LZ_UNUSED", raising=False)
     allowlist = ("HOME", "PATH", "LANG", "LC_ALL", "TERM", "ZZ_LZ_UNUSED")
     policy = WORKFLOW.replace("[checks]", "[checks]\nenv_allowlist = LZ_ALLOWLIST")
     path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps(allowlist)))
     expect_cli(capsys, 0, *args, "check")
-    if prior_hash:
+    if legacy:
+        prior_hash = "55d37760fc170d550b75a2d25d8e1c5bee0e519724b2c1b19aeda5a2713bbb47"
         cli._save_report(wt, cli.dataclasses.replace(cli._load_report(wt), settings_sha256=prior_hash))
     monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
     path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps((*allowlist, "HEAVY_SLOT_GRANTED_CORES"))))
-    expect_cli(capsys, 0, *args, "ready")
+    expect_cli(capsys, int(not legacy), *args, "ready")
 
 
 @pytest.mark.parametrize("worker", ["legacy", "different-environment", "matching"])

@@ -78,19 +78,20 @@ def make_config(**overrides) -> Config:
 @pytest.mark.parametrize("inputs,expected", [
     ({}, "f7713e56ba051aaa822cf97799a51ec7c61f21488dd60f7a42b242a362589594"),
     ({"echo hello": (".",)}, "41de782373c01d9e87e55f2f37df3b246124c556097ac06d02556165ce000c66")])
-def test_settings_fingerprint_is_stable_across_releases(inputs, expected):
-    # This version deliberately rejects receipts created before stage redaction.
+def test_settings_match_receipts_written_before_declared_environment(inputs, expected):
     config = make_config(env_allowlist=Config.env_allowlist, inputs=inputs)
-    assert sandbox.settings_fingerprint(config) == expected
+    assert sandbox.settings_match(config, expected)
 
 
 def test_fingerprints_bind_effective_allowlist(monkeypatch):
     monkeypatch.setenv("LZ_KEEP", "supplied")
     monkeypatch.delenv("LZ_UNSET", raising=False)
     config = make_config()
-    reordered = make_config(env_allowlist=("LZ_KEEP", "HOME", "PATH", "LZ_KEEP", "LZ_UNSET"))
+    reordered = make_config(env_allowlist=("LZ_KEEP", "HOME", "PATH", "LZ_KEEP"))
+    broader = replace(reordered, env_allowlist=(*reordered.env_allowlist, "LZ_UNSET"))
     assert sandbox.settings_fingerprint(reordered) == sandbox.settings_fingerprint(config)
-    assert sandbox._execution_settings(reordered, "main") == sandbox._execution_settings(config, "main")
+    assert sandbox.settings_fingerprint(broader) != sandbox.settings_fingerprint(config)
+    assert sandbox._execution_settings(broader, "main") == sandbox._execution_settings(config, "main")
     monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
     with_grant = make_config(env_allowlist=(*config.env_allowlist, "HEAVY_SLOT_GRANTED_CORES"))
     stage = sandbox._execution_settings(with_grant, "main")
@@ -395,6 +396,18 @@ def interrupt_after_checkpoint(repo, config):
 
     with pytest.raises(KeyboardInterrupt):
         sandbox.run_checks(config, repo, checkpoint=checkpoint)
+
+
+def test_resume_reruns_stage_when_inherited_value_changes(git_repo, bwrap_log, fetched_base, monkeypatch):
+    config = make_config(checks=('printf "%s" "$LZ_KEEP"', "echo next"), inputs={"*": (".",)})
+    monkeypatch.setenv("LZ_KEEP", "before")
+    interrupt_after_checkpoint(git_repo, config)
+
+    monkeypatch.setenv("LZ_KEEP", "after")
+    report = sandbox.run_checks(config, git_repo)
+    assert report.ok
+    assert report.results[0].tail == "after"
+    assert report.results[0].reused_from is None
 
 
 def test_checkpoint_drops_tails_from_pre_redaction_receipts(
@@ -888,7 +901,7 @@ def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, ch
         cfg = replace(cfg, network=True)
     elif change == 'environment':
         monkeypatch.setenv('LZ_KEEP', 'changed')
-        assert _current_check_report(git_repo, cfg, fetched_base) is None
+        assert _current_check_report(git_repo, cfg, fetched_base) is not None
     elif change == 'grant':
         monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "4")
         assert _current_check_report(git_repo, cfg, fetched_base) is not None
