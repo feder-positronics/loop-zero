@@ -249,33 +249,33 @@ def _pr_markers(reviews: list[dict], head: str,
 
 
 def _review_cap_spent(markers: list[Marker]) -> bool:
-    return len({m.head for m in markers}) >= 2 or {m.kind for m in markers} >= {"primary", "delta"}
+    primary_heads = {marker.head for marker in markers if marker.kind == "primary"}
+    delta_heads = {marker.head for marker in markers if marker.kind == "delta"}
+    return len(primary_heads) > 1 or len(delta_heads) >= 2
 
 
 def _decide_kind(markers: list[Marker], head: str) -> tuple[str, str | None]:
-    """Return (kind, reviewed_head) or raise when the PR's review budget is spent."""
     current = next((m for m in reversed(markers) if m.head == head), None)
     if current and current.state == "DISMISSED":
         raise CliError("review for the current head was dismissed. Push fixes for a remaining delta "
                        "or open a replacement PR if the review budget is spent.")
     if _review_cap_spent(markers):
-        raise CliError("review cap reached: fix or reject the findings (resolve-findings) and run `loopzero ready`, or split the PR")
-    primary = next((m for m in markers if m.kind == "primary"), None)
-    if primary is None:
+        raise CliError("review cap reached: resolve findings and run `loopzero ready`, or open a replacement PR")
+    if current:
+        raise CliError(f"head {head[:12]} already has a {current.kind} review; "
+                       "run `loopzero ready`, or push fixes for a remaining delta")
+    if not markers:
         return "primary", None
-    reviewed = primary.head
-    if head.startswith(reviewed) or reviewed.startswith(head):
-        raise CliError(f"head {head[:12]} already has a primary review; run `loopzero ready`, or push fixes for the delta")
-    return "delta", reviewed
+    return "delta", markers[-1].head
 
 
 def _conflict_delta_base(config: Config, pr: github.PR, head: str, reviews: list[dict],
                          markers: list[Marker], publishers: tuple[str, ...]) -> str | None:
     rounds = list(dict.fromkeys((marker.kind, marker.head) for marker in markers))
-    if [kind for kind, _ in rounds] != ["primary", "delta"]:
+    if [kind for kind, _ in rounds] != ["primary", "delta", "delta"]:
         return None
-    (_, primary), (_, reviewed) = rounds
-    if len({primary, reviewed, head}) != 3:
+    reviewed = rounds[-1][1]
+    if len({head, *(reviewed_head for _, reviewed_head in rounds)}) != 4:
         return None
     publishers = publishers or (github.login(),)
     if (not eligibility.approved_delta(reviews, reviewed, publishers, repo=config.repo, number=pr.number)

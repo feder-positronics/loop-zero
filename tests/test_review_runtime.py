@@ -156,7 +156,7 @@ def test_retired_target_uses_ordinary_eligibility_and_budget():
     with pytest.raises(cli.CliError, match="already has a primary"):
         cli._decide_kind(markers([*rows, replacement]), target)
     delta = {**replacement, "id": 1000, "body": cli.review_marker(target, "delta") + "\n" + review_summary(target, "delta")}
-    with pytest.raises(cli.CliError, match="review cap reached"):
+    with pytest.raises(cli.CliError, match="already has a delta"):
         cli._decide_kind(markers([*rows, replacement, delta]), target)
     assert rows == snapshot
 
