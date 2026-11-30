@@ -12,6 +12,8 @@ Follow the full [credential conventions](../../CREDENTIALS.md) before API-key
 integration and [model selection](../../../docs/DELEGATION.md#resolve-the-model-before-delegation)
 and [briefs](../../../docs/DELEGATION.md#briefs-and-ownership) before delegating.
 Unattended workers follow the [blocker route](../../../docs/DELEGATION.md#worker).
+When discovering tools, return only names for broad matches and request the
+full description only for the exact tool you select.
 
 Before the first code edit, record observable criteria in task Acceptance and
 freeze them. Change Acceptance only with a recorded reason in Notes, before
