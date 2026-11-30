@@ -152,15 +152,15 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    and the PR-wide review budget across head rewrites; truthful all-writer
    trailers decide the reviewer family.
    Immediately before posting, the live PR must be open at the reviewed head against the configured base; otherwise the saved review stays.
-   The delta requires the reviewed commit on the current head's first-parent
+   A delta starts at the last reviewed commit and requires it on the current head's first-parent
    history and verifies merged parents against the live configured base. The
    runner receives topic patches in first-parent order and the difference
    between each automatic remerge and its recorded tree. Isolated Git verifies
    the history and builds the patch, excluding unrelated base changes.
-   After an approved ordinary delta, one extra delta can cover a first-parent
+   After two ordinary deltas, if the latest was approved, one conflict delta can cover a first-parent
    suffix consisting only of verified base merges with a conflict. Isolated Git
    reconstructs the automatic merges to confirm the conflict. Unresolved
-   blocking findings or a third recorded review rule out this allowance.
+   blocking findings or a recorded fourth round rule out this allowance.
    An empty base-merge delta cannot bypass unresolved blocking findings.
    Without review coverage, readiness also shows outdated unresolved findings.
 5. `ready` derives readiness from the current head, its check receipt, an eligible review at that
