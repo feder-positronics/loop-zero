@@ -1,6 +1,6 @@
 import json
 import subprocess
-from importlib.metadata import entry_points
+from importlib.metadata import EntryPoint, EntryPoints, entry_points
 
 import pytest
 
@@ -180,3 +180,20 @@ def test_installed_backend_entry_points():
     plugins = entry_points(group=BACKEND_GROUP)
     assert sorted(plugin.name for plugin in plugins) == ["blacksmith", "github", "local"]
     assert all(callable(plugin.load()) for plugin in plugins)
+
+
+def test_status_uses_config_labels_without_plugin(cli, capsys, monkeypatch):
+    run, fake = cli
+    fake.value = "blacksmith"
+    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(()))
+    assert run("status", "--json") == 0
+    assert json.loads(capsys.readouterr().out)[0]["labels"] == ["blacksmith-8vcpu-ubuntu-2404"]
+
+
+def test_broken_plugin_is_a_cli_error(cli, capsys, monkeypatch):
+    run, fake = cli
+    fake.value = "blacksmith"
+    broken = EntryPoint("blacksmith", "missing_module:labels", BACKEND_GROUP)
+    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints((broken,)))
+    assert run("status") == 1
+    assert "backend plugin 'blacksmith' failed" in capsys.readouterr().err

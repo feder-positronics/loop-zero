@@ -3,12 +3,18 @@
 import sys
 import tempfile
 import tomllib
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def pytest_configure():
+    try:
+        distribution("loopzero-runner-router")
+        return  # an installed wheel is tested as installed
+    except PackageNotFoundError:
+        pass
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     info = Path(tempfile.mkdtemp(prefix="router-dist-")) / "loopzero_runner_router-0.dist-info"
     info.mkdir()

@@ -36,18 +36,26 @@ def _set(args: argparse.Namespace, lane: Lane, variables: Variables, issue: int 
     print(message)
 
 
+def _labels(plugins, lane: Lane, backend: str) -> list[str]:
+    found = sorted(plugins.select(name=backend), key=lambda plugin: plugin.value)
+    if not found:
+        return lane.backends[backend].labels
+    try:
+        labels = found[0].load()(lane, backend)
+    except Exception as exc:
+        raise ValueError(f"backend plugin {backend!r} failed: {exc}") from exc
+    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+        raise ValueError(f"backend plugin {backend!r} returned invalid labels")
+    return labels
+
+
 def _status(lanes: dict[str, Lane], variables: Variables, as_json: bool) -> None:
     plugins = entry_points(group=BACKEND_GROUP)
     rows = []
     for name, lane in lanes.items():
         value = variables.read(lane.variable)
         backend = lane.backend_for(value)
-        labels = []
-        if backend is not None:
-            plugin = plugins.select(name=backend)
-            if len(plugin) != 1:
-                raise ValueError(f"expected one installed backend plugin named {backend!r}")
-            labels = plugin[backend].load()(lane, backend)
+        labels = [] if backend is None else _labels(plugins, lane, backend)
         rows.append({
             "lane": name,
             "variable": lane.variable,
