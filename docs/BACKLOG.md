@@ -1,56 +1,68 @@
 # A readable backlog
 
-A convention for repositories that use loop-zero, so a human owner can see in
-ten seconds how much work is left and what comes next. It changes no command,
-config or state: it is a way to label issues and keep one summary.
+A convention for repositories that use Loop Zero, so a human owner can see in
+ten seconds how much work is left and what comes next.
 
 ## For the owner
 
-Every open issue is one of three kinds:
+GitHub issues hold work with a finish condition. Give each work issue one kind.
 
 - **Problem:** something is broken, or a required proof is still missing.
 - **Goal:** a defined thing to build or decide, with a clear finish.
-- **Ongoing duty:** a standing responsibility that never finishes, such as a
-  recurring check. Duties are listed but never counted as work.
 
-**One number: to do = problems + goals + unlabelled issues.** Held, blocked and
-waiting work still counts. Calling something a duty never
-hides finite work.
+**To do = problems + goals + unclassified work.** Include unlabeled and
+conflicting records in unclassified work. Held, blocked, and waiting work
+still counts. During migration, exclude a legacy duty only when it has a duty
+label and no work-kind label.
 
-One pinned **"Work still to do"** issue shows that number, the split into
-problems, goals and unlabelled issues, the duties underneath, links to the live issue lists, and
-the opened and closed totals for the last seven days. It shows when it was last
-refreshed; if a refresh fails, it says so and keeps the last dated view rather
-than showing stale numbers as current.
+The existing status page or pinned **"Work still to do"** summary shows that
+number, the split into problems, goals, and unclassified work, links to the live
+issue lists and operations view, and the opened and closed totals for the last
+seven days. It shows when it was last refreshed. If a refresh fails, show the
+collection failure and date the last available view.
 
 **"Next up"** lists at most about eight verified, unheld picks for the next
-batch, with the full count alongside. A short next-up list is focus, not a
-limit on the backlog.
+batch, with the full count alongside.
+
+## Where standing duties live
+
+| Record | Home |
+| --- | --- |
+| Standing instruction and owner | The owning role or runbook in version control |
+| Cadence and trigger | The existing scheduler or workflow, linked to the instruction |
+| Latest result and evidence | The existing status or operations view, linked to run history |
+| Routine observations and historical results | Workflow run history or existing operational logs |
+| Actionable failure, decision, or missing proof | A GitHub issue with an owner and observable closure evidence |
+
+When migrating an issue-backed duty, switch its writer and verify a run at the
+replacement destination. Verify that readers can reach the history and that
+alerts still reach their owner. Link the replacement from the old issue, then
+close it. For mixed records, keep the actionable outcome open with its
+closure test and move recurring observations to their operational home.
 
 ## For agents
 
-- **Create:** give each issue exactly one kind. Write it for the owner under
-  [Reporting](../core/CONTRACT.md#reporting) with a plain title and observable
-  closing evidence. Before opening one, look for an open issue in the same
-  failure family and add to it instead.
-- **Automated reporters** reuse one open issue per failure family. Repeated runs
-  update its latest observation; distinct failures, especially security or
-  privacy defects, get their own issue. A confirmed recurrence of a closed one
-  reopens it.
+- **Create:** give each work issue exactly one kind. Write it for the owner
+  under [Reporting](../core/CONTRACT.md#reporting) with a plain title and
+  observable closing evidence.
+- **Automated reporters:** publish routine results to their operations source.
+  When evidence calls for action, reuse one open issue per failure family.
+  Distinct failures, especially security or privacy defects, get their own
+  issue. A confirmed recurrence reopens the corresponding closed issue.
 - **Work and close:** follow [delivery roles](DELEGATION.md) for ownership and
   closure, and the contract for [holds](../core/CONTRACT.md#merge-authority)
   and [review findings](../core/CONTRACT.md#findings). Age, a count target or an
   unrelated green job never sets a hold or closes an issue.
-- **Summary:** the existing delivery sweep refreshes the pinned summary through
-  the REST API and reports any unlabelled or conflicting issues. Add no gate,
-  ledger or second work state.
+- **Summary:** the existing collector or delivery sweep refreshes the summary
+  through the REST API and reports unclassified issues. Reuse the current
+  operations surfaces and GitHub work state.
 - **Counting:** when asked for a count, state the repository's counting rule
-  and place every open issue as counted (problems, goals and unlabelled
-  issues, listed by name so they get a kind), ongoing duty, or unclassified
-  (conflicting kind labels only; see the `backlog` skill).
+  and account for every open issue as counted work (including unclassified
+  records) or a legacy duty. List unclassified records by name.
 
 ## Consumer choices
 
-Each repository names its three labels and the script or sweep step that
-writes the summary in its own `AGENTS.md`. Loop-zero uses a separate PR
+Each repository names its work-kind labels, any legacy duty label, its
+operations location, and the collector or sweep step that writes the summary
+in its own `AGENTS.md` or linked guide. Loop Zero uses a separate PR
 `hold` label for merge authority.
