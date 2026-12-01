@@ -31,11 +31,11 @@ For requested grooming, reread live state and report changed fields or
 relationships. Reminders without concrete work belong as dated-review
 recommendations on their owning issue/design.
 
-For count requests, state the consumer repository's counting rule and reconcile
-every open issue into counted work (unlabelled included, shown separately),
-ongoing duty or unclassified (conflicting issue-kind labels). Show held work
-and classification gaps explicitly. Use consumer AGENTS.md conventions
-rather than inventing labels or another state store.
+For count requests, follow [the backlog guide](../../../docs/BACKLOG.md) and
+the consumer repository's counting rule. Show held work and classification
+gaps explicitly. Look for recurring-duty context in the consumer's operations
+surface and account for any legacy issue-backed duties. Use the consumer's
+documented labels and existing state stores.
 
 For delivery coverage reports, follow [CODE-HEALTH](../../../docs/CODE-HEALTH.md#delivery-retrospectives);
 for a delivery digest, follow its [replay/partial-output contract](../../../docs/CODE-HEALTH.md#replayable-partial-digest).

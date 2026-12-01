@@ -49,9 +49,10 @@ or a collector failure. A missing or failed run is never a quiet one.
   mechanism. Report expired or no-longer-matching exceptions; never renew or
   widen them silently.
 - **Route work:** follow [BACKLOG.md](BACKLOG.md): search first, one open issue
-  per failure family, distinct security or privacy defects kept distinct. The
-  standing audit is an ongoing duty; each finite repair is a problem or goal.
-  Without authority to publish, hand the report to the owner.
+  per failure family, distinct security or privacy defects kept distinct.
+  Run the standing audit from its existing schedule and keep results in its
+  operations history. Track each finite repair as a problem or goal. Without
+  authority to publish, hand the report to the owner.
 - **Clean up:** discovery grants no implementation authority. Cleanup uses the
   [refine-code](../core/skills/refine-code/SKILL.md) skill only when
   commissioned, in small batches with a rollback point; it merges under the
