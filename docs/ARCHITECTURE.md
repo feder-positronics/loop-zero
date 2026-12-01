@@ -424,6 +424,9 @@ seconds of backoff. See the
 The optional host [ai-accounts helper](../SETUP.md#several-subscription-accounts-optional)
 selects managed credentials and reports usage. It supplies no delivery evidence
 and never replays `loopzero` commands.
+The optional runner router lives outside core in `integrations/runner-router`.
+It switches consumer runner lanes through repository Actions variables and
+supplies no delivery evidence.
 
 ## Direction and historical evidence
 

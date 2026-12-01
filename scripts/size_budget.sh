@@ -7,6 +7,7 @@
 set -euo pipefail
 # Each run prints current totals and headroom against these caps.
 SRC_CAP=8250
+ROUTER_CAP=400
 TESTS_CAP=14000
 CORE_DOCS_CAP=1500
 DELEGATION_DOC_CAP=660
@@ -36,6 +37,7 @@ report() { # name path cap ext_re
   if [ "$now" -gt "$3" ] && [ "$now" -gt "$was" ]; then status=1; fi
 }
 report src src/loopzero "$SRC_CAP" '\.py$'
+report runner_router integrations/runner-router/src "$ROUTER_CAP" '.py$'
 report tests tests "$TESTS_CAP" '\.py$'
 report core_docs core "$CORE_DOCS_CAP" '\.md$'
 report delegation_doc docs/DELEGATION.md "$DELEGATION_DOC_CAP" '\.md$'
