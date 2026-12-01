@@ -7,6 +7,7 @@ import sys
 from importlib.metadata import entry_points
 from pathlib import Path
 
+from .backends import labels as config_labels
 from .config import Lane, read_config
 from .github import GitHubError, Variables, api, repository
 
@@ -37,16 +38,18 @@ def _set(args: argparse.Namespace, lane: Lane, variables: Variables, issue: int 
 
 
 def _labels(plugins, lane: Lane, backend: str) -> list[str]:
-    found = sorted(plugins.select(name=backend), key=lambda plugin: plugin.value)
+    found = list(plugins.select(name=backend))
     if not found:
-        return lane.backends[backend].labels
+        return config_labels(lane, backend)
+    if len(found) > 1:
+        raise ValueError(f"several installed plugins register backend {backend!r}")
     try:
-        labels = found[0].load()(lane, backend)
+        result = found[0].load()(lane, backend)
     except Exception as exc:
         raise ValueError(f"backend plugin {backend!r} failed: {exc}") from exc
-    if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+    if not isinstance(result, list) or not all(isinstance(label, str) for label in result):
         raise ValueError(f"backend plugin {backend!r} returned invalid labels")
-    return labels
+    return result
 
 
 def _status(lanes: dict[str, Lane], variables: Variables, as_json: bool) -> None:

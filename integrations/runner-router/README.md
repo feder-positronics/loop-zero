@@ -61,4 +61,5 @@ The package registers `local`, `blacksmith` and `github` in the
 from the selected lane's configuration. To add a backend, install a package
 that registers its backend name in the same group. The entry point is a
 callable `labels(lane, backend)` returning a list of strings. It is loaded when
-`status` displays that backend; a backend without a plugin shows its configured labels. Install plugins from sources you trust.
+`status` displays that backend; a backend without a plugin shows its configured labels, and two plugins
+for one backend name are an error. Install plugins from sources you trust.

@@ -197,3 +197,12 @@ def test_broken_plugin_is_a_cli_error(cli, capsys, monkeypatch):
     monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints((broken,)))
     assert run("status") == 1
     assert "backend plugin 'blacksmith' failed" in capsys.readouterr().err
+
+
+def test_duplicate_backend_plugins_are_a_cli_error(cli, capsys, monkeypatch):
+    run, fake = cli
+    fake.value = "blacksmith"
+    twins = tuple(EntryPoint("blacksmith", f"pkg{n}:labels", BACKEND_GROUP) for n in (1, 2))
+    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(twins))
+    assert run("status") == 1
+    assert "several installed plugins register backend 'blacksmith'" in capsys.readouterr().err
