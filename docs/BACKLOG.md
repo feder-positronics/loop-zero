@@ -2,6 +2,7 @@
 
 A convention for repositories that use Loop Zero, so a human owner can see in
 ten seconds how much work is left and what comes next.
+The convention uses existing commands, configuration, and work state.
 
 ## For the owner
 
@@ -44,7 +45,8 @@ closure test and move recurring observations to their operational home.
 
 - **Create:** give each work issue exactly one kind. Write it for the owner
   under [Reporting](../core/CONTRACT.md#reporting) with a plain title and
-  observable closing evidence.
+  observable closing evidence. Search for an open issue in the same failure
+  family first and add the evidence there when one exists.
 - **Automated reporters:** publish routine results to their operations source.
   When evidence calls for action, reuse one open issue per failure family.
   Distinct failures, especially security or privacy defects, get their own
@@ -55,7 +57,8 @@ closure test and move recurring observations to their operational home.
   unrelated green job never sets a hold or closes an issue.
 - **Summary:** the existing collector or delivery sweep refreshes the summary
   through the REST API and reports unclassified issues. Reuse the current
-  operations surfaces and GitHub work state.
+  operations surfaces and GitHub work state. Add no gate, ledger, or second
+  work state.
 - **Counting:** when asked for a count, state the repository's counting rule
   and account for every open issue as counted work (including unclassified
   records) or a legacy duty. List unclassified records by name.

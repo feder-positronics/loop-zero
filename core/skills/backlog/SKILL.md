@@ -34,7 +34,8 @@ recommendations on their owning issue/design.
 For count requests, follow [the backlog guide](../../../docs/BACKLOG.md) and
 the consumer repository's counting rule. Show held work and classification
 gaps explicitly. Look for recurring-duty context in the consumer's operations
-surface and account for any legacy issue-backed duties.
+surface and account for any legacy issue-backed duties. Use the consumer's
+documented labels and existing state stores.
 
 For delivery coverage reports, follow [CODE-HEALTH](../../../docs/CODE-HEALTH.md#delivery-retrospectives);
 for a delivery digest, follow its [replay/partial-output contract](../../../docs/CODE-HEALTH.md#replayable-partial-digest).
