@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loopzero-runner-router"
+version = "0.1.0"
+description = "Switch CI runner lanes through GitHub Actions repository variables"
+readme = "README.md"
+requires-python = ">=3.14"
+
+[project.scripts]
+lz-runners = "loopzero_runner_router.cli:main"
+
+[project.entry-points."loopzero_runner_router.backends"]
+local = "loopzero_runner_router.backends:labels"
+blacksmith = "loopzero_runner_router.backends:labels"
+github = "loopzero_runner_router.backends:labels"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopzero_runner_router"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
