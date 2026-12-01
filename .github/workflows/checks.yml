@@ -25,7 +25,7 @@ jobs:
       - run: uv sync --python 3.14 --locked --group dev
       - name: Lint
         run: |
-          uv run --no-sync ruff check src tests scripts
+          uv run --no-sync ruff check src tests scripts integrations/runner-router
           uv run --no-sync tach check
       - name: Architecture docs and size budget
         run: |

@@ -24,7 +24,7 @@ packages = ["src/loopzero"]
 dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "tach>=0.35.3,<0.36"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "integrations/runner-router/tests"]
 addopts = "-q -p no:tach -n 4"
 
 [tool.ruff]

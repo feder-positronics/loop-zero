@@ -37,7 +37,7 @@ report() { # name path cap ext_re
   if [ "$now" -gt "$3" ] && [ "$now" -gt "$was" ]; then status=1; fi
 }
 report src src/loopzero "$SRC_CAP" '\.py$'
-report runner_router integrations/runner-router/src "$ROUTER_CAP" '.py$'
+report runner_router integrations/runner-router/src "$ROUTER_CAP" '\.py$'
 report tests tests "$TESTS_CAP" '\.py$'
 report core_docs core "$CORE_DOCS_CAP" '\.md$'
 report delegation_doc docs/DELEGATION.md "$DELEGATION_DOC_CAP" '\.md$'
