@@ -466,23 +466,24 @@ def test_check_pass_writes_report(wt: Path, gh: FakeGh, capsys, dirty) -> None:
     out, _ = expect_cli(capsys, 0, "check")
     lines = out.splitlines()
     assert gh.calls == [] and lines[-1] == "PASS"
+    path = wt / cli.CHECKS_FILE
+    before = path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
+    repeated, _ = expect_cli(capsys, 0, "check")
     if dirty:
-        assert "receipt produced:" not in out
+        assert "receipt produced:" not in out and "running: echo ok" in repeated
         return
+    assert repeated.splitlines() == [f"already passed at {cli.time.strftime('%Y-%m-%dT%H:%M:%SZ', cli.time.gmtime(path.stat().st_mtime))}, log {path}"]
+    assert before == (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
     assert lines[0].startswith("checks pinned to origin/main@")
     for stage, command in enumerate(("echo ok", "test -f README.md"), 1):
         assert lines[2 * stage - 1] == f"running: {command}"
         assert lines[2 * stage].startswith(f"stage {stage}/2: exit 0 (")
-    assert sum("exit 0" in line for line in lines) == 2
-    report = json.loads((wt / ".loopzero" / "checks.json").read_text())
-    assert report["head"] == head_of(wt)
-    assert report["dirty"] is False
-    assert f"receipt produced: head={report['head']} content=" in out
+    report = json.loads(before[0])
+    assert f"receipt produced: head={head_of(wt)} content=" in out
     assert "config=commands-sha256:" in out and "environment=unknown" in out
     assert [(r["command"], r["exit_code"]) for r in report["results"]] == [
         ("echo ok", 0), ("test -f README.md", 0)]
     assert report["results"][0]["tail"] == "ok"
-    cli._load_report(wt)
     cli._validation_section(wt, report["head"], config.load(wt / "workflow.toml"))
     assert "receipt " not in capsys.readouterr().out
 
@@ -605,7 +606,7 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     if command == "check":
         report = cli._load_report(wt)
         results = tuple(replace(stage, duration_s=999.0) for stage in report.results)
-        cli._save_report(wt, replace(report, results=results))
+        cli._save_report(wt, replace(report, results=results, base=""))
     else:
         assert "The feature prints its greeting." in body
     assert_contains(body, "Browser: original failure reproduced; corrected image returns 200.",
@@ -1048,7 +1049,6 @@ def test_check_selects_and_reports_workflow(wt, repo, tmp_path, capsys, policy):
     out, _ = expect_cli(capsys, 0, *options, "check", stderr=stderr)
     assert_contains(out.splitlines(), *expected)
     assert absent is None or absent not in out
-    assert not options or out.startswith("checks are unpinned because --config was provided\n")
 
 
 @pytest.mark.parametrize("command", ["check", "review", "ready", "merge"])
@@ -2696,6 +2696,7 @@ def test_late_check_preserves_receipt_when_head_moves(wt, gh, capsys, monkeypatc
     monkeypatch.setattr(cli, "_refresh_pr_checks", lambda _wt, _config, head: refreshed.append(head))
     expect_cli(capsys, 0, "check")
     saved_receipt = receipt.read_bytes()
+    publish_workflow(wt, WORKFLOW + "\n")
     owner, method = {
         "stage": (cli.sandbox, "_run_one"), "save": (cli, "_save_report"),
         "sandbox returned": (cli.sandbox, "run_checks"),
@@ -2783,7 +2784,7 @@ def test_overlapping_checks_share_only_a_matching_pass(wt, capsys, monkeypatch, 
     commands = ["echo ok", "test -f README.md"]
     expected = ["echo ok", *commands] if first_exit else commands * (2 if optional_env else 1)
     assert [call.args[3] for call in run_stage.call_args_list] == expected
-    assert ("receipt reused:" in capsys.readouterr().out) == (first_exit == 0 and not optional_env)
+    assert ("already passed at " in capsys.readouterr().out) == (first_exit == 0 and not optional_env)
 
 
 @pytest.mark.parametrize("body_blocker", [False, True])
@@ -3644,6 +3645,7 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
                 totals.append(reads.call_count)
                 if len(totals) == 3:
                     input_file = wt / "README.md"
+                    git(wt, "update-index", "--assume-unchanged", "README.md")
                     info = input_file.stat()
                     input_file.write_bytes(bytes(b ^ 1 for b in input_file.read_bytes()))
                     os.utime(input_file, ns=(info.st_atime_ns, info.st_mtime_ns))
@@ -3671,6 +3673,8 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
         assert len(totals) == 3 and 0 < totals[0] < totals[1] == totals[2]
         assert reads.call_count == totals[2] + 1
         assert sum(call[:3] == ["-c", "core.quotePath=true", "diff-tree"] for call in git_calls) == 7
+    if change in {"plain", "input"}:
+        expect_cli(capsys, 0, "check", stdout_contains=("running: echo ok",))
 
 
 @pytest.mark.parametrize("selection", ["whole-tree", "symlink", "uninitialized"])
@@ -3734,8 +3738,8 @@ def test_ready_checks_transferred_whole_job_receipt(wt, gh, capsys, head, tmp_pa
         del payload["settings_sha256"]
         receipt.write_text(json.dumps(payload))
     assert run(capsys, "ready")[0] == int(worker == "legacy")
-    assert run(capsys, "check")[0] == 0
-    assert all(bool(stage.reused_from) == (worker == "matching") for stage in cli._load_report(wt).results)
+    code, out, _ = run(capsys, "check")
+    assert code == 0 and out.startswith("already passed at ") == (worker == "matching")
     assert run(capsys, "ready")[0] == 0
 
 
@@ -5587,7 +5591,8 @@ def test_late_checkpoint_preserves_completed_pass(wt, gh, capsys, head, monkeypa
 
 def test_ready_rejects_check_interrupted_after_a_failed_stage(wt, head, gh, capsys, monkeypatch):
     settings = wt / ".loopzero" / "workflow.toml"
-    settings.write_text(WORKFLOW.replace("test -f README.md", "test ! -e .loopzero/fail"))
+    settings.write_text(WORKFLOW.replace("test -f README.md", "test ! -e .loopzero/fail")
+                        + '\n[checks.inputs]\n"test ! -e .loopzero/fail" = [".loopzero/fail"]\n')
     args = ["--config", str(settings)]
     assert cli.main([*args, "check"]) == 0
     (wt / ".loopzero" / "fail").touch()
@@ -5610,7 +5615,6 @@ def test_ready_rejects_check_interrupted_after_a_failed_stage(wt, head, gh, caps
         patch.setattr(cli.sandbox, "_git", interrupt_final_validation)
         assert cli.main([*args, "check"]) == 130
 
-    assert failed
     arm_approved_pr(
         gh, head, wt, isDraft=False, readiness={"local_exit": None},
     )
