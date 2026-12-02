@@ -146,13 +146,12 @@ def _load_config(
 ) -> Config:
     require_ci = args.command in {"ready", "merge"} and not getattr(args, "cancel", False)
     if args.config:
-        print("checks are unpinned because --config was provided")
+        if args.command != "check":
+            print("checks are unpinned because --config was provided")
         config = config_mod.load(args.config, require_ci=require_ci)
     else:
         config = config_mod.load_trusted(root, previous=previous, refresh=refresh,
                                          require_ci=require_ci, read_timeout=github.read_timeout)
-        if args.command == "check":
-            print(f"checks pinned to origin/{config.base_branch}@{config.trusted_base_revision}")
     if require_ci and (problem := _publisher_problem(args, config)):
         raise config_mod.ConfigError(problem)
     return config
@@ -391,7 +390,7 @@ def _waitable_eligibility_refresh(
 
 def _check_report_problem(
     wt: Path, report: CheckReport | None, config: Config, head: str, *, require_pass: bool = True,
-    input_digests: sandbox.InputDigests | None = None,
+    input_digests: sandbox.InputDigests | None = None, reuse: bool = False,
 ) -> str | None:
     if report is None:
         return "run loopzero check at this head"
@@ -418,7 +417,7 @@ def _check_report_problem(
         problem = "is missing its" if report.settings_sha256 is None else "has an incompatible"
         return (f"check receipt {problem} settings fingerprint. Rerun `loopzero check` "
                 "with the current CLI and the same `--config` (if supplied), then retry.")
-    if report.ok and not sandbox.check_inputs_match(config, wt, report, bytes_only=True, digests=input_digests):
+    if report.ok and not sandbox.check_inputs_match(config, wt, report, bytes_only=not reuse, digests=input_digests):
         return "check receipt input bytes changed or could not be verified. Rerun `loopzero check` with `checks.inputs` that match readable, regular worktree files."
     return None
 
@@ -452,7 +451,7 @@ def _save_report(
          if k not in {"input_key", "reused_from"} or v is not None}
         for result in report.results
     ]
-    payload = {"head": report.head, "dirty": report.dirty, "results": results}
+    payload = {"head": report.head, "dirty": report.dirty, "results": results, "base": report.base}
     if report.settings_sha256 is not None:
         payload["settings_sha256"] = report.settings_sha256
     def preserve_checkpoint() -> bool:
@@ -478,7 +477,7 @@ def _load_report(wt: Path) -> CheckReport | None:
         if not isinstance(dirty := data["dirty"], bool):
             raise TypeError("dirty must be a bool")
         return CheckReport(head=str(data["head"]), dirty=dirty, results=results,
-                           settings_sha256=data.get("settings_sha256"))
+                           settings_sha256=data.get("settings_sha256"), base=data.get("base", ""))
     except FileNotFoundError:
         return None
     except (TypeError, KeyError, ValueError) as exc:
@@ -738,18 +737,22 @@ def _check_failure_preview(tail: str) -> str:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    wt, config = _context(args)
+    wt = _toplevel()
     worktree.local_state_files(wt, CHECKS_FILE.name)
-    if not config.checks:
-        raise config_mod.ConfigError("checks.commands must list at least one command to run checks")
-    before = _receipt_inode(wt / CHECKS_FILE)
     with worktree.lock_local_state(wt) as fd:
-        if (_receipt_inode(wt / CHECKS_FILE) != before
-                and (report := _current_check_report(wt, config, worktree.head(wt))) is not None
-                and not worktree.is_dirty(wt) and sandbox.check_inputs_match(config, wt, report)):
-            _print_receipt(wt, report, "reused")
-            print("PASS")
-            return 0
+        config = _load_config(args, wt)
+        if not config.checks:
+            raise config_mod.ConfigError("checks.commands must list at least one command to run checks")
+        receipt = wt / CHECKS_FILE
+        with suppress(sandbox.SandboxUnavailable, _proc.ProcTimeout, OSError):
+            if ((report := _load_report(wt)) is not None
+                    and not _check_report_problem(wt, report, config, worktree.head(wt), reuse=True)
+                    and not worktree.is_dirty(wt) and report.head == worktree.head(wt)):
+                passed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(receipt.stat().st_mtime))
+                print(f"already passed at {passed_at}, log {receipt}")
+                return 0
+        print("checks are unpinned because --config was provided" if args.config else
+              f"checks pinned to origin/{config.base_branch}@{config.trusted_base_revision}")
         report = sandbox.run_checks(
             config, wt, progress=lambda command: print(f"running: {github.redact_credentials(command)}", flush=True),
             status=lambda message: print(message, flush=True),
@@ -757,12 +760,6 @@ def cmd_check(args: argparse.Namespace) -> int:
             workflow=args.config or f"origin/{config.base_branch}:workflow.toml",
         )
         return _finish_check(wt, config, report, fd)
-
-
-def _receipt_inode(path: Path) -> int | None:
-    with suppress(FileNotFoundError):
-        return path.lstat().st_ino
-    return None
 
 
 def _finish_check(wt: Path, config: Config, report: CheckReport, locked_fd: int) -> int:

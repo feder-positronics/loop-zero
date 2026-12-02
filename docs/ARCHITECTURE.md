@@ -517,11 +517,12 @@ The coordinator resolves stages, aggregates them in order, stops on failure and
 verifies that HEAD, the clean/dirty state, and the staged and unstaged diffs for
 an initially dirty worktree match their starting values. Only the coordinator
 writes the authoritative `checks.json` receipt. Checks lock the task state directory
-through execution and receipt publication. A waiter can reuse a newly published
-passing receipt when it acquires the lock within 60 seconds and HEAD, settings
-and declared inputs match. When the workflow can inherit additional host
-values, concurrent check reuse requires matching execution digests for every
-stage. Private review receipts use atomic replacement
+through execution and receipt publication. A clean worktree can reuse its
+passing receipt under that lock when HEAD, base, settings and declared inputs
+match. When the workflow can inherit additional host values, whole-receipt
+reuse requires matching execution digests for every stage. The skip line gives
+the receipt's modification time and path to its stored stage output.
+Private review receipts use atomic replacement
 without the check lock. Check receipt writers recheck
 HEAD and atomically replace the receipt from a synced sibling temporary file.
 Successful keyed stages are checkpointed in the same receipt for reuse.
