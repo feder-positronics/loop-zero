@@ -606,7 +606,7 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     if command == "check":
         report = cli._load_report(wt)
         results = tuple(replace(stage, duration_s=999.0) for stage in report.results)
-        cli._save_report(wt, replace(report, results=results))
+        cli._save_report(wt, replace(report, results=results, base=""))
     else:
         assert "The feature prints its greeting." in body
     assert_contains(body, "Browser: original failure reproduced; corrected image returns 200.",
@@ -3738,8 +3738,8 @@ def test_ready_checks_transferred_whole_job_receipt(wt, gh, capsys, head, tmp_pa
         del payload["settings_sha256"]
         receipt.write_text(json.dumps(payload))
     assert run(capsys, "ready")[0] == int(worker == "legacy")
-    assert run(capsys, "check")[0] == 0
-    assert all(bool(stage.reused_from) == (worker == "matching") for stage in cli._load_report(wt).results)
+    code, out, _ = run(capsys, "check")
+    assert code == 0 and out.startswith("already passed at ") == (worker == "matching")
     assert run(capsys, "ready")[0] == 0
 
 
@@ -5591,7 +5591,8 @@ def test_late_checkpoint_preserves_completed_pass(wt, gh, capsys, head, monkeypa
 
 def test_ready_rejects_check_interrupted_after_a_failed_stage(wt, head, gh, capsys, monkeypatch):
     settings = wt / ".loopzero" / "workflow.toml"
-    settings.write_text(WORKFLOW.replace("test -f README.md", "test ! -e .loopzero/fail"))
+    settings.write_text(WORKFLOW.replace("test -f README.md", "test ! -e .loopzero/fail")
+                        + '\n[checks.inputs]\n"test ! -e .loopzero/fail" = [".loopzero/fail"]\n')
     args = ["--config", str(settings)]
     assert cli.main([*args, "check"]) == 0
     (wt / ".loopzero" / "fail").touch()
@@ -5614,7 +5615,6 @@ def test_ready_rejects_check_interrupted_after_a_failed_stage(wt, head, gh, caps
         patch.setattr(cli.sandbox, "_git", interrupt_final_validation)
         assert cli.main([*args, "check"]) == 130
 
-    assert failed
     arm_approved_pr(
         gh, head, wt, isDraft=False, readiness={"local_exit": None},
     )

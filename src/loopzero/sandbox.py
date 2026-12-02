@@ -252,9 +252,11 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
         return {}, False
 
 
-def _check_base(config: Config, worktree: Path) -> str:
+def _check_base(config: Config, worktree: Path, *, pinned: bool = True) -> str:
     with suppress(config_mod.ConfigError, WorktreeError, _proc.ProcTimeout, OSError):
-        return config.trusted_base_revision or config_mod.base_revision(worktree, config.base_branch)
+        if pinned and config.trusted_base_revision:
+            return config.trusted_base_revision
+        return config_mod.base_revision(worktree, config.base_branch)
     return ""
 
 
@@ -310,9 +312,11 @@ def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, b
                        digests: InputDigests | None = None) -> bool:
     # Whole-receipt reuse needs stage keys when additional host values might differ.
     inherited = set(config.env_allowlist).difference(_LEGACY_VOLATILE_ENV, dict(config.env), {"HOME"})
-    base = None if bytes_only else _check_base(config, worktree)
+    base = None if bytes_only else _check_base(config, worktree, pinned=False)
+    if not bytes_only and (not base or base != report.base or base != (config.trusted_base_revision or base)):
+        return False
     prefixes: dict[tuple[str, ...], str | None] | None = {} if bytes_only else None
-    return (bytes_only or bool(base and base == report.base)) and all((not r.input_key if bytes_only and key == "" else
+    return all((not r.input_key if bytes_only and key == "" else
                 r.input_key and key and (r.input_key.startswith(key) if bytes_only else r.input_key == key))
                for r in report.results if (not bytes_only and inherited) or _has_inputs(config, r.command)
                for key in (_input_key(config, worktree, r.command, base, prefixes=prefixes, digests=digests),))

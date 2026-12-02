@@ -737,12 +737,11 @@ def _check_failure_preview(tail: str) -> str:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    wt = _toplevel()
+    wt, config = _context(args)
     worktree.local_state_files(wt, CHECKS_FILE.name)
+    if not config.checks:
+        raise config_mod.ConfigError("checks.commands must list at least one command to run checks")
     with worktree.lock_local_state(wt) as fd:
-        config = _load_config(args, wt)
-        if not config.checks:
-            raise config_mod.ConfigError("checks.commands must list at least one command to run checks")
         receipt = wt / CHECKS_FILE
         with suppress(sandbox.SandboxUnavailable, _proc.ProcTimeout, OSError):
             if ((report := _load_report(wt)) is not None
