@@ -4,14 +4,17 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from pathlib import Path
 
 from .backends import labels as config_labels
 from .config import Lane, read_config
 from .github import GitHubError, Variables, api, repository
+from .spend import read_spend
 
 BACKEND_GROUP = "loopzero_runner_router.backends"
+BUILTIN_BACKENDS = {"local", "blacksmith", "github"}
 
 
 def _display(value: str | None) -> str:
@@ -27,7 +30,7 @@ def _set(args: argparse.Namespace, lane: Lane, variables: Variables, issue: int 
         return
 
     variables.write(lane.variable, value)
-    if variables.read(lane.variable) != value:
+    if variables.read(lane.variable).value != value:
         raise GitHubError(f"read-back mismatch for {lane.variable} after requesting {args.backend}")
     if issue is not None:
         try:
@@ -38,6 +41,8 @@ def _set(args: argparse.Namespace, lane: Lane, variables: Variables, issue: int 
 
 
 def _labels(plugins, lane: Lane, backend: str) -> list[str]:
+    if backend in BUILTIN_BACKENDS:
+        return config_labels(lane, backend)
     found = list(plugins.select(name=backend))
     if not found:
         return config_labels(lane, backend)
@@ -54,19 +59,35 @@ def _labels(plugins, lane: Lane, backend: str) -> list[str]:
 
 def _status(lanes: dict[str, Lane], variables: Variables, as_json: bool) -> None:
     plugins = entry_points(group=BACKEND_GROUP)
+    day = datetime.now(UTC).date().isoformat()
+    readings = {}
     rows = []
     for name, lane in lanes.items():
-        value = variables.read(lane.variable)
-        backend = lane.backend_for(value)
+        variable = variables.read(lane.variable)
+        backend = lane.backend_for(variable.value)
         labels = [] if backend is None else _labels(plugins, lane, backend)
-        rows.append({
+        row = {
             "lane": name,
             "variable": lane.variable,
-            "value": value,
+            "value": variable.value,
+            "updated_at": variable.updated_at,
             "backend": backend,
             "default": backend == lane.default,
             "labels": labels,
-        })
+        }
+        spend = {}
+        for backend_name, config in lane.backends.items():
+            if (source := config.spend) is None:
+                continue
+            if source.path not in readings:
+                readings[source.path] = read_spend(source.path, day)
+            cost, estimated = readings[source.path]
+            spend[backend_name] = {
+                "day": day, "cost_usd": cost, "daily_cap_usd": source.daily_cap_usd, "estimated": estimated,
+            }
+        if spend:
+            row["spend"] = spend
+        rows.append(row)
     if as_json:
         print(json.dumps(rows, indent=2))
         return
@@ -76,8 +97,12 @@ def _status(lanes: dict[str, Lane], variables: Variables, as_json: bool) -> None
         labels = ", ".join(row["labels"]) or "none"
         print(
             f"{row['lane']}: {row['variable']}={_display(row['value'])} "
-            f"-> {backend} ({default}); labels: {labels}"
+            f"-> {backend} ({default}); labels: {labels}; updated_at: {_display(row['updated_at'])}"
         )
+        for name, spend in row.get("spend", {}).items():
+            cost = "unavailable" if spend["cost_usd"] is None else f"${spend['cost_usd']:.2f}"
+            estimate = " (estimated)" if spend["estimated"] else ""
+            print(f"  {name} spend ({spend['day']} UTC): {cost}{estimate} / ${spend['daily_cap_usd']:.2f} cap")
 
 
 def main(argv: list[str] | None = None) -> int:

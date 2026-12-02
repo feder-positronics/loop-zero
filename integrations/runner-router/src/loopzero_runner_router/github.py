@@ -50,6 +50,12 @@ def api(method: str, endpoint: str, *, missing_ok: bool = False, **fields: str) 
 
 
 @dataclass(frozen=True)
+class Variable:
+    value: str | None
+    updated_at: str | None
+
+
+@dataclass(frozen=True)
 class Variables:
     repo: str
 
@@ -57,17 +63,19 @@ class Variables:
     def endpoint(self) -> str:
         return f"repos/{self.repo}/actions/variables"
 
-    def read(self, name: str) -> str | None:
+    def read(self, name: str) -> Variable:
         endpoint = f"{self.endpoint}/{name}"
         response = api("GET", endpoint, missing_ok=True)
         if response is None:
             # GitHub can also return 404 when the repository is inaccessible.
             api("GET", f"{self.endpoint}?per_page=1")
-            return None
+            return Variable(None, None)
         try:
-            value = json.loads(response)["value"]
-            if isinstance(value, str):
-                return value
+            data = json.loads(response)
+            value = data["value"]
+            updated_at = data.get("updated_at")
+            if isinstance(value, str) and (updated_at is None or isinstance(updated_at, str)):
+                return Variable(value, updated_at)
         except (ValueError, KeyError, TypeError):
             pass
         raise GitHubError(f"GET {endpoint} returned an invalid variable")
@@ -76,7 +84,7 @@ class Variables:
         endpoint = f"{self.endpoint}/{name}"
         if value is None:
             api("DELETE", endpoint, missing_ok=True)
-        elif self.read(name) is None:
+        elif self.read(name).value is None:
             api("POST", self.endpoint, name=name, value=value)
         else:
             api("PATCH", endpoint, value=value)

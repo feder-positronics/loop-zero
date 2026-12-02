@@ -51,15 +51,32 @@ before attempting an audit comment. A comment failure prints a warning after
 the switch succeeds.
 
 Use `status --json` for a list of lane records. A missing variable has a
-`null` value. An unrecognized value has a `null` backend and no labels. The
-`default` flag is true when the resolved backend is the configured default.
+`null` value and timestamp. Status shows the current variable's GitHub
+`updated_at` timestamp, including when its value is unrecognized. An
+unrecognized value has a `null` backend and no labels. The `default` flag is
+true when the resolved backend is the configured default.
+
+To show paid spend, replace the `blacksmith` line in the example with:
+
+```toml
+blacksmith = { value = "blacksmith", labels = ["blacksmith-8vcpu-ubuntu-2404"], spend = { path = "~/.cache/intelflo-scratch/blacksmith-spend.jsonl", daily_cap_usd = 3 } }
+```
+
+Set `daily_cap_usd` to the meter's configured daily cap. Relative paths are
+relative to `runners.toml`. Use a trusted configuration and a readable local
+meter file. The router displays the latest record for the current UTC day
+using the meter's `day`, `cost_usd` and `estimated` fields. Missing, stale or
+unavailable readings display as unavailable. Configured spend is shown even
+when the lane uses another backend. JSON status includes a `spend` object keyed
+by backend when at least one source is configured.
 
 ## Backend plugins
 
 The package registers `local`, `blacksmith` and `github` in the
-`loopzero_runner_router.backends` entry-point group. Each returns the labels
-from the selected lane's configuration. To add a backend, install a package
+`loopzero_runner_router.backends` entry-point group. These names are reserved
+and always use the selected lane's configured labels. To add a backend, install a package
 that registers its backend name in the same group. The entry point is a
 callable `labels(lane, backend)` returning a list of strings. It is loaded when
-`status` displays that backend; a backend without a plugin shows its configured labels, and two plugins
-for one backend name are an error. Install plugins from sources you trust.
+`status` displays that backend. A backend without a plugin shows its configured
+labels, and two plugins for one custom backend name are an error. Install
+plugins from sources you trust.
