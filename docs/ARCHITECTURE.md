@@ -543,7 +543,9 @@ With explicit `--config`, reuse can fall back to the recorded task base if the
 remote ref is absent. Without either base, local stages run fresh.
 The `"*"` entry adds shared inputs to listed commands. Unlisted commands reuse only
 when `"*"` includes `"."` (the whole tree); a partial or empty `"*"` leaves them unkeyed.
-Consumers own complete input declarations.
+Consumers own complete input declarations. If a check depends on files that Git
+status does not report, such as ignored generated files, declare them as inputs
+so their changes can invalidate a passing receipt.
 Reuse only successful keyed stages from this worktree's clean receipt or
 checkpoint. Dirty trees run fresh. A tracked receipt is never eligible for reuse.
 With scratch mounts, a fresh check reruns the prefix through the last stage
