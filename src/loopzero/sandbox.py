@@ -208,6 +208,10 @@ INCOMPLETE_CHECK_COMMAND = "<checks incomplete>"
 INCOMPLETE_CHECK = CheckResult(INCOMPLETE_CHECK_COMMAND, 1, 0.0, "")
 
 
+def _file_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _scratch_snapshot(paths: Iterable[Path]) -> dict[Path, tuple[int, ...]] | None:
     """Track observable changes without reading files or following symlinks."""
     pending = list(paths)
@@ -216,8 +220,7 @@ def _scratch_snapshot(paths: Iterable[Path]) -> dict[Path, tuple[int, ...]] | No
         while pending:
             path = pending.pop()
             info = path.lstat()
-            snapshot[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_size,
-                              info.st_mtime_ns, info.st_ctime_ns)
+            snapshot[path] = _file_stamp(info)
             if stat.S_ISDIR(info.st_mode):
                 pending.extend(path.iterdir())
     except OSError:
@@ -290,14 +293,30 @@ def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str:
                 "--raw", "-r", "--no-abbrev", empty, "HEAD", "--", *paths)
 
 
-def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, bytes_only: bool = False) -> bool:
+type InputDigests = dict[str, tuple[tuple[int, ...], str]]
+
+
+def _read_input_digest(path: str, info: os.stat_result, digests: InputDigests | None) -> str:
+    stamp = _file_stamp(info)
+    if digests is not None and (cached := digests.get(path)) and cached[0] == stamp:
+        return cached[1]
+    with Path(path).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digests is not None and _file_stamp(os.fstat(stream.fileno())) == stamp:
+            digests[path] = (stamp, digest)
+    return digest
+
+
+def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, bytes_only: bool = False,
+                       digests: InputDigests | None = None) -> bool:
     # Concurrent reuse needs stage keys when additional host values might differ.
     inherited = set(config.env_allowlist).difference(_LEGACY_VOLATILE_ENV, dict(config.env), {"HOME"})
     base = None if bytes_only else _check_base(config, worktree)
+    prefixes: dict[tuple[str, ...], str | None] | None = {} if bytes_only else None
     return all((not r.input_key if bytes_only and key == "" else
                 r.input_key and key and (r.input_key.startswith(key) if bytes_only else r.input_key == key))
                for r in report.results if (not bytes_only and inherited) or _has_inputs(config, r.command)
-               for key in (_input_key(config, worktree, r.command, base),))
+               for key in (_input_key(config, worktree, r.command, base, prefixes=prefixes, digests=digests),))
 
 
 def _has_inputs(config: Config, command: str) -> bool:
@@ -306,28 +325,36 @@ def _has_inputs(config: Config, command: str) -> bool:
 
 def _input_key(config: Config, worktree: Path, command: str, base: str | None, *,
                status: Callable[[str], None] | None = None,
-               workflow: str | Path = "workflow.toml") -> str | None:
+               workflow: str | Path = "workflow.toml",
+               prefixes: dict[tuple[str, ...], str | None] | None = None,
+               digests: InputDigests | None = None) -> str | None:
     if not _has_inputs(config, command) or (base == "" and status is None):
         return None
     entries = {key: config.inputs[key] for key in (command, "*") if key in config.inputs}
     paths = tuple(path for group in entries.values() for path in group)
+    if prefixes is not None and paths in prefixes:
+        return prefixes[paths]
     try:
         blobs = _input_blobs(config, worktree, paths)
     except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError) as exc:
         if not base or (isinstance(exc, OSError) and exc.errno == errno.E2BIG):
             return None
         raise
-    key = _hash_inputs(config, worktree, command, base, blobs, paths) if base != "" or not blobs else None
+    key = _hash_inputs(config, worktree, command, base, blobs, paths, digests=digests) if base != "" or not blobs else None
+    if prefixes is not None:
+        prefixes[paths] = key
     if key == "" and status:
         status(f"{workflow}: checks.inputs matched no files: {entries!r}. Running fresh.")
     return key if base != "" and (base is None or key) else None
 
 
 def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
-                 blobs: str, paths: tuple[str, ...]) -> str | None:
+                 blobs: str, paths: tuple[str, ...], *, digests: InputDigests | None = None) -> str | None:
     expanded = set()
+    parents = set()
     try:
         root = worktree.resolve()
+        root_name = os.fspath(root)
         excluded = [path for path in paths if re.match(r":(?:/?[!^]|\((?:[^),]+,)*exclude[,)])", path)]
         names = {os.path.relpath(root / re.sub(r"^:(?:/|\((?:top|literal)(?:,(?:top|literal))*\))", "", path), root)
                  for path in paths if path not in excluded}
@@ -342,19 +369,23 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
         pending.extend(line.split("\t", 1) for line in reversed(blobs.splitlines()))
         while pending:
             metadata, name = pending.pop()
-            path = root / (os.fsdecode(ast.literal_eval("b" + name)) if metadata and name.startswith('"') else name)
-            if path.parent.resolve(strict=True) != path.parent:
+            relative = os.fsdecode(ast.literal_eval("b" + name)) if metadata and name.startswith('"') else name
+            filename = os.path.join(root_name, relative)
+            parent = os.path.dirname(filename)
+            if (digests is None or parent not in parents) and os.path.realpath(parent, strict=True) != parent:
                 return None
-            mode, file_mode = metadata.split()[1] if metadata else None, path.lstat().st_mode
-            if (mode == "160000" and stat.S_ISDIR(file_mode) and (path / ".git").exists()
-                    and _git(config, path, "rev-parse", "HEAD").strip() == metadata.split()[3]
-                    and not _git(config, path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
+            parents.add(parent)
+            info = os.lstat(filename)
+            mode, file_mode = metadata.split()[1] if metadata else None, info.st_mode
+            if (mode == "160000" and stat.S_ISDIR(file_mode) and os.path.exists(os.path.join(filename, ".git"))
+                    and _git(config, Path(filename), "rev-parse", "HEAD").strip() == metadata.split()[3]
+                    and not _git(config, Path(filename), "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
                 continue
-            if mode == "160000" and stat.S_ISDIR(file_mode) and not any(path.iterdir()):
+            if mode == "160000" and stat.S_ISDIR(file_mode) and not any(Path(filename).iterdir()):
                 contents.append(("uninitialized submodule", name))
             elif mode == "120000" and stat.S_ISLNK(file_mode):
-                contents.append(hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest())
-                path = path.resolve()
+                contents.append(hashlib.sha256(os.fsencode(os.readlink(filename))).hexdigest())
+                path = Path(filename).resolve()
                 if not path.is_relative_to(root) or path in expanded:
                     continue
                 expanded.add(path)
@@ -369,8 +400,7 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
             elif mode not in {None, "100644", "100755"} or not stat.S_ISREG(file_mode):
                 return None
             else:
-                with path.open("rb") as stream:
-                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                digest = _read_input_digest(filename, info, digests)
                 contents.append((file_mode & 0o111, digest) if mode is None else digest)
     except (OSError, ValueError, SyntaxError, RuntimeError, SandboxUnavailable, _proc.ProcTimeout):
         return None
