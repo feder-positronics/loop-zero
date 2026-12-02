@@ -3619,8 +3619,10 @@ def test_delivery_checks_receipt_environment(wt, gh, fake_bin, capsys, head, mon
         expect_cli(capsys, 1, *args, "check")
 
 
-@pytest.mark.parametrize("change,exit_code", [("plain", 0), ("unrelated", 0), ("order", 0), ("allowlist", 0), ("policy", 1), ("slow", 3)])
-def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatch, tmp_path, change, exit_code):
+@pytest.mark.parametrize("change,exit_code", [
+    ("plain", 0), ("unrelated", 0), ("order", 0), ("allowlist", 0), ("policy", 1), ("slow", 3), ("input", 1),
+])
+def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatch, tmp_path, git_calls, change, exit_code):
     env = 'CHECK_A = "first", CHECK_B = "second"'
     policy = WORKFLOW.replace("[checks]", f"[checks]\nenv = {{ {env} }}")
     policy = policy.replace("[delivery]", '[checks.inputs]\n"*" = ["."]\n\n[delivery]')
@@ -3631,10 +3633,21 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
     external = tmp_path / "external"
     git(tmp_path, "clone", "-q", "--branch", "main", str(repo.parent / "origin.git"), str(external))
     clock, original = poll_clock(monkeypatch, jitter=1.0), cli._proc.run
+    reads = Mock(wraps=cli.sandbox.hashlib.file_digest)
+    monkeypatch.setattr(cli.sandbox.hashlib, "file_digest", reads)
+    totals = []
 
     def fetch(argv, *, timeout, **kwargs):
         if argv[:2] == ["git", "fetch"] and clock.now:
             clock.fetch_timeout = timeout
+            if change == "input":
+                totals.append(reads.call_count)
+                if len(totals) == 3:
+                    input_file = wt / "README.md"
+                    info = input_file.stat()
+                    input_file.write_bytes(bytes(b ^ 1 for b in input_file.read_bytes()))
+                    os.utime(input_file, ns=(info.st_atime_ns, info.st_mtime_ns))
+                return original(argv, timeout=timeout, **kwargs)
             if change == "slow":
                 clock.now += timeout
                 raise cli._proc.ProcTimeout("origin timed out")
@@ -3649,7 +3662,15 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
         return original(argv, timeout=timeout, **kwargs)
 
     monkeypatch.setattr(cli._proc, "run", fetch)
-    assert run(capsys, "ready", "--wait=60")[0] == exit_code and clock.fetch_timeout == 60 - clock.sleeps[0]
+    wait = 150 if change == "input" else 60
+    git_calls.clear()
+    out, _ = expect_cli(capsys, exit_code, "ready", f"--wait={wait}")
+    assert clock.fetch_timeout == wait - sum(clock.sleeps)
+    if change == "input":
+        assert "check receipt input bytes changed" in out
+        assert len(totals) == 3 and 0 < totals[0] < totals[1] == totals[2]
+        assert reads.call_count == totals[2] + 1
+        assert sum(call[:3] == ["-c", "core.quotePath=true", "diff-tree"] for call in git_calls) == 7
 
 
 @pytest.mark.parametrize("selection", ["whole-tree", "symlink", "uninitialized"])

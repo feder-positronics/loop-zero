@@ -298,9 +298,11 @@ def _readiness(
     wt: Path, config: Config, pr: github.PR, head: str, reviews: list[dict] | None = None,
     *, workflow_wait: bool = False, announce_receipt: bool = False, diagnostics: bool = False,
     mergify_deadline: float | None = None, dates: tuple[str, ...] = (),
+    input_digests: sandbox.InputDigests | None = None,
 ) -> github.Readiness:
     if problem := github.merge_hold(pr.number, pr.labels) or (
-        None if diagnostics else _check_report_problem(wt, _load_report(wt), config, head)
+        None if diagnostics else _check_report_problem(wt, _load_report(wt), config, head,
+                                                       input_digests=input_digests)
     ):
         return github.Readiness(False, (problem,))
     reviews = _pr_reviews(config.repo, pr.number, dates=(dates := [])) if reviews is None else reviews
@@ -352,7 +354,7 @@ def _readiness(
                 exhausted if reason == review_reason else reason for reason in result.reasons
             ))
     report = _load_report(wt)  # deliberate re-read: a check can land during the GitHub reads
-    if receipt_problem := _check_report_problem(wt, report, config, head):
+    if receipt_problem := _check_report_problem(wt, report, config, head, input_digests=input_digests):
         return github.Readiness(False, (*result.reasons, receipt_problem), checks=result.checks)
     if announce_receipt:
         _print_receipt(wt, report, "accepted")
@@ -389,6 +391,7 @@ def _waitable_eligibility_refresh(
 
 def _check_report_problem(
     wt: Path, report: CheckReport | None, config: Config, head: str, *, require_pass: bool = True,
+    input_digests: sandbox.InputDigests | None = None,
 ) -> str | None:
     if report is None:
         return "run loopzero check at this head"
@@ -415,7 +418,7 @@ def _check_report_problem(
         problem = "is missing its" if report.settings_sha256 is None else "has an incompatible"
         return (f"check receipt {problem} settings fingerprint. Rerun `loopzero check` "
                 "with the current CLI and the same `--config` (if supplied), then retry.")
-    if report.ok and not sandbox.check_inputs_match(config, wt, report, bytes_only=True):
+    if report.ok and not sandbox.check_inputs_match(config, wt, report, bytes_only=True, digests=input_digests):
         return "check receipt input bytes changed or could not be verified. Rerun `loopzero check` with `checks.inputs` that match readable, regular worktree files."
     return None
 
@@ -1659,12 +1662,14 @@ def _wait_for_checks(
     stale_notice = False
     previous = config
     deadline = started + timeout
+    input_digests: sandbox.InputDigests = {}
 
     def poll() -> tuple[github.PR, Config, github.Readiness | None]:
         observed = github.pr_view(config.repo, pr.number)
         latest = _verify_wait_snapshot(args, wt, config, pr.head_sha, observed.head_sha, previous)
         readiness = None if observed.state == "MERGED" else _readiness(
             wt, config, observed, pr.head_sha, workflow_wait=True, mergify_deadline=deadline if bounded else None,
+            input_digests=input_digests,
         )
         return observed, latest, readiness
 
