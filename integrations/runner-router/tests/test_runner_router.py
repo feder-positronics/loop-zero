@@ -1,5 +1,6 @@
 import json
 import subprocess
+from datetime import UTC, datetime
 from importlib.metadata import EntryPoint, EntryPoints, entry_points
 
 import pytest
@@ -9,6 +10,7 @@ from loopzero_runner_router.cli import BACKEND_GROUP, main
 COLLECTION = "repos/example/consumer/actions/variables"
 VARIABLE = f"{COLLECTION}/FINAL_QA_RUNNER"
 AUDIT = "repos/example/consumer/issues/15838/comments"
+UPDATED = "2026-12-02T03:05:00Z"
 
 
 class FakeGitHub:
@@ -28,7 +30,9 @@ class FakeGitHub:
         assert flags == (["--input", "-"] if body else [])
         self.calls.append((method, path, body))
         if method == "GET" and path == VARIABLE and self.value is not None and not self.deny_reads:
-            return subprocess.CompletedProcess(command, 0, json.dumps({"value": self.value}), "")
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps({"value": self.value, "updated_at": UPDATED}), "",
+            )
         if self._missing(method, path):
             return subprocess.CompletedProcess(command, 1, "", "gh: Not Found (HTTP 404)\n")
         if method == "POST" and path == AUDIT and self.fail_audit:
@@ -55,6 +59,7 @@ default = "local"
 [lanes.final-qa.backends]
 local = { value = "", labels = ["self-hosted", "final-qa"] }
 blacksmith = { value = "blacksmith", labels = ["blacksmith-8vcpu-ubuntu-2404"] }
+custom = { value = "custom", labels = ["custom-config"] }
 [audit]
 issue = 15838
 """)
@@ -156,6 +161,7 @@ def test_status_json(cli, capsys, value, backend, default, labels):
     assert json.loads(capsys.readouterr().out) == [{
         "lane": "final-qa", "variable": "FINAL_QA_RUNNER", "value": value,
         "backend": backend, "default": default, "labels": labels,
+        "updated_at": None if value is None else UPDATED,
     }]
     assert all(method == "GET" for method, _, _ in fake.calls)
 
@@ -164,7 +170,9 @@ def test_status_displays_unknown_value(cli, capsys):
     run, fake = cli
     fake.value = "manual"
     assert run("status") == 0
-    assert "FINAL_QA_RUNNER=manual -> unknown value" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "FINAL_QA_RUNNER=manual -> unknown value" in output
+    assert f"updated_at: {UPDATED}" in output
 
 
 def test_inaccessible_repository_is_not_reported_as_unset(cli, capsys):
@@ -184,25 +192,75 @@ def test_installed_backend_entry_points():
 
 def test_status_uses_config_labels_without_plugin(cli, capsys, monkeypatch):
     run, fake = cli
-    fake.value = "blacksmith"
+    fake.value = "custom"
     monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(()))
+    assert run("status", "--json") == 0
+    assert json.loads(capsys.readouterr().out)[0]["labels"] == ["custom-config"]
+
+
+def test_builtin_backend_ignores_colliding_plugins(cli, capsys, monkeypatch):
+    run, fake = cli
+    fake.value = "blacksmith"
+    plugins = (*entry_points(group=BACKEND_GROUP), EntryPoint("blacksmith", "missing:labels", BACKEND_GROUP))
+    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(plugins))
     assert run("status", "--json") == 0
     assert json.loads(capsys.readouterr().out)[0]["labels"] == ["blacksmith-8vcpu-ubuntu-2404"]
 
 
+def test_custom_plugin_supplies_labels(cli, capsys, monkeypatch):
+    run, fake = cli
+    fake.value = "custom"
+    plugin = EntryPoint("custom", "custom_package:labels", BACKEND_GROUP)
+    monkeypatch.setattr(EntryPoint, "load", lambda _: lambda lane, backend: [lane.variable, backend])
+    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints((plugin,)))
+    assert run("status", "--json") == 0
+    assert json.loads(capsys.readouterr().out)[0]["labels"] == ["FINAL_QA_RUNNER", "custom"]
+
+
 def test_broken_plugin_is_a_cli_error(cli, capsys, monkeypatch):
     run, fake = cli
-    fake.value = "blacksmith"
-    broken = EntryPoint("blacksmith", "missing_module:labels", BACKEND_GROUP)
+    fake.value = "custom"
+    broken = EntryPoint("custom", "missing_module:labels", BACKEND_GROUP)
     monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints((broken,)))
     assert run("status") == 1
-    assert "backend plugin 'blacksmith' failed" in capsys.readouterr().err
+    assert "backend plugin 'custom' failed" in capsys.readouterr().err
 
 
 def test_duplicate_backend_plugins_are_a_cli_error(cli, capsys, monkeypatch):
     run, fake = cli
-    fake.value = "blacksmith"
-    twins = tuple(EntryPoint("blacksmith", f"pkg{n}:labels", BACKEND_GROUP) for n in (1, 2))
+    fake.value = "custom"
+    twins = tuple(EntryPoint("custom", f"pkg{n}:labels", BACKEND_GROUP) for n in (1, 2))
     monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(twins))
     assert run("status") == 1
-    assert "several installed plugins register backend 'blacksmith'" in capsys.readouterr().err
+    assert "several installed plugins register backend 'custom'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("reading", "expected"), [
+    ("reading", "$2.25 (estimated)"), ("unavailable", "unavailable"),
+    ("stale", "unavailable"), ("missing", "unavailable"),
+])
+def test_status_shows_paid_spend_for_inactive_backend(cli, capsys, tmp_path, monkeypatch, reading, expected):
+    run, _ = cli
+    instant = datetime(2026, 12, 2, 0, 5, tzinfo=UTC)
+    monkeypatch.setattr("loopzero_runner_router.cli.datetime", type("Clock", (), {"now": instant.astimezone}))
+    cfg = tmp_path / "runners.toml"
+    cfg.write_text(cfg.read_text().replace(
+        '["blacksmith-8vcpu-ubuntu-2404"] }',
+        '["blacksmith-8vcpu-ubuntu-2404"], spend = { path = "spend.jsonl", daily_cap_usd = 3 } }',
+    ))
+    records = [{"day": "2026-12-01", "cost_usd": 9}]
+    if reading in ("reading", "unavailable"):
+        records.extend([{"day": "2026-12-02", "cost_usd": 1}, {
+            "day": "2026-12-02", "cost_usd": 2.25 if reading == "reading" else None, "estimated": True,
+        }])
+    if reading != "missing":
+        (tmp_path / "spend.jsonl").write_text("\n".join(map(json.dumps, records)) + "\n{")
+    assert run("status") == 0
+    assert f"blacksmith spend (2026-12-02 UTC): {expected} / $3.00 cap" in capsys.readouterr().out
+    assert run("status", "--json") == 0
+    row = json.loads(capsys.readouterr().out)[0]
+    assert row["backend"] == "local"
+    assert row["spend"] == {"blacksmith": {
+        "day": "2026-12-02", "cost_usd": 2.25 if reading == "reading" else None,
+        "daily_cap_usd": 3, "estimated": reading == "reading",
+    }}
