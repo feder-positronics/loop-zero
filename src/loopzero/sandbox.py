@@ -236,10 +236,9 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
     try:
         data = json.loads(read_local_state(worktree, "checks.json"))
         if (data["dirty"] is not False or not isinstance(data["head"], str)
-                or data.get("settings_sha256") != settings_sha256):
+                or data.get("settings_sha256") not in (settings_sha256, settings_fingerprint(config, legacy_inputs=True))):
             return {}, False
-        previous = {}
-        resuming = False
+        previous, resuming = {}, False
         for ordinal, result in enumerate(data["results"], 1):
             command, key = result.get("command"), result.get("input_key")
             code, tail = result.get("exit_code"), result.get("tail", "")
@@ -263,19 +262,23 @@ def _check_base(config: Config, worktree: Path, *, pinned: bool = True) -> str:
     return ""
 
 
-def _execution_settings(config: Config, base: str) -> dict:
-    allowed = set(config.env_allowlist)
-    allowlist = [name for name in Config.env_allowlist if name in allowed]
-    allowlist.extend(sorted((allowed - set(Config.env_allowlist)) & os.environ.keys()))
+def _execution_settings(config: Config, base: str | None) -> dict:
+    allowlist = [name for name in Config.env_allowlist if name in config.env_allowlist]
+    allowlist.extend(sorted((set(config.env_allowlist) - set(allowlist)) & os.environ.keys()))
     return {"network": config.network, "env_allowlist": allowlist, "sandbox_ro": config.sandbox_ro,
             "writable": config.writable, "scratch": config.scratch, "env": config.env, "limits": asdict(config.limits),
             "local_shell": CHECK_SHELL, "check_runner": ["redacted-tail-v1"],
-            "environment": check_environment(config), **({"base": base} if config.inputs else {})}
+            "environment": check_environment(config), **({"base": base} if base is not None else {})}
 
 
-def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | None = None) -> str:
-    settings = _execution_settings(config, config.base_branch)
-    if config.inputs and len(config.checks) != len(set(config.checks)):
+def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | None = None, legacy_inputs: bool = False) -> str:
+    # A keyed stage with no paths is distinct from an unkeyed stage.
+    inputs = config.inputs if legacy_inputs or legacy_allowlist is not None else {
+        command: (tuple(dict.fromkeys(paths)), SCRATCH_INDEPENDENT in config.inputs.get(command, ()))
+        for command in config.checks if (paths := _input_paths(config, command)) is not None
+    }
+    settings = _execution_settings(config, config.base_branch if inputs else None)
+    if inputs and len(config.checks) != len(set(config.checks)):
         settings["check_runner"].append("stage-occurrences-v1")
     if legacy_allowlist is None:
         settings["env_allowlist"] = sorted(set(config.env_allowlist))
@@ -285,7 +288,7 @@ def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | 
         settings["env_allowlist"] = legacy_allowlist or [n for n in settings["env_allowlist"] if n != CPU_GRANT_ENV]
         for name in _LEGACY_VOLATILE_ENV - dict(config.env).keys():
             settings["environment"].pop(name, None)
-    return hashlib.sha256(json.dumps([settings, config.inputs], sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([settings, inputs], sort_keys=True).encode()).hexdigest()
 
 
 def _input_blobs(config: Config, worktree: Path, paths: tuple[str, ...]) -> str:
@@ -321,12 +324,16 @@ def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, b
     prefixes: dict[tuple[str, ...], str | None] | None = {} if bytes_only else None
     return all((not r.input_key if bytes_only and key == "" else
                 r.input_key and key and (r.input_key.startswith(key) if bytes_only else r.input_key == key))
-               for r in report.results if (not bytes_only and inherited) or _has_inputs(config, r.command)
+               for r in report.results if (not bytes_only and inherited) or _input_paths(config, r.command) is not None
                for key in (_input_key(config, worktree, r.command, base, prefixes=prefixes, digests=digests),))
 
 
-def _has_inputs(config: Config, command: str) -> bool:
-    return command in config.inputs or "." in config.inputs.get("*", ())
+def _input_paths(config: Config, command: str) -> tuple[str, ...] | None:
+    wildcard = config.inputs.get("*", ())
+    explicit = config.inputs.get(command)
+    if command == "*" or explicit is None:
+        return wildcard if explicit is not None or "." in wildcard else None
+    return (*(path for path in explicit if path != SCRATCH_INDEPENDENT), *wildcard)
 
 
 def _input_key(config: Config, worktree: Path, command: str, base: str | None, *,
@@ -334,11 +341,8 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
                workflow: str | Path = "workflow.toml",
                prefixes: dict[tuple[str, ...], str | None] | None = None,
                digests: InputDigests | None = None) -> str | None:
-    if not _has_inputs(config, command) or (base == "" and status is None):
+    if (paths := _input_paths(config, command)) is None or (base == "" and status is None):
         return None
-    entries = {key: config.inputs[key] for key in (command, "*") if key in config.inputs}
-    paths = tuple(path for name, group in entries.items() for path in group
-                  if name == "*" or path != SCRATCH_INDEPENDENT)
     if prefixes is not None and paths in prefixes:
         return prefixes[paths]
     try:
@@ -351,6 +355,7 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
     if prefixes is not None:
         prefixes[paths] = key
     if key == "" and status:
+        entries = {name: config.inputs[name] for name in (command, "*") if name in config.inputs}
         status(f"{workflow}: checks.inputs matched no files: {entries!r}. Running fresh.")
     return key if base != "" and (base is None or key) else None
 
