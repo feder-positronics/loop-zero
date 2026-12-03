@@ -90,4 +90,7 @@ reviewers = ["claude", "codex"]
 # A partial "*" adds shared tooling only to listed commands. CI/merge-queue runs fresh.
 # [checks.inputs]
 # "command uv run --locked --group dev pytest -q" = ["src/**", "tests/**"]
+# A stage that neither reads nor writes scratch can reuse a matching pass
+# even if later stages rerun. Put the marker in the command's own list.
+# "test -s README.md" = [":(scratch-independent)", "README.md"]
 # "*" = ["uv.lock", "pyproject.toml"]
