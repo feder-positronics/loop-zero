@@ -39,7 +39,7 @@ from loopzero.runners import (
 from loopzero.sandbox import SANDBOX_HOME, SandboxUnavailable
 
 from .conftest import git
-from .test_sandbox import FAKE_BWRAP, _pairs, _real_bwrap_works, make_config
+from .test_sandbox import FAKE_BWRAP, _pairs, _real_bwrap_works, make_config, requires_resolver, resolver_bind
 
 APPROVE = {"verdict": "approve", "findings": []}
 CHANGES = {
@@ -391,15 +391,7 @@ def test_claude_approve(
     assert "sk-secret" not in sandbox_argv and "ANTHROPIC_API_KEY" not in sandbox_argv
     assert "--clearenv" not in sandbox_argv
 
-    resolv_conf = Path("/etc/resolv.conf")
-    resolved = resolv_conf.resolve()
-    expected = (
-        (str(resolved.parent), str(resolved.parent))
-        if resolv_conf.is_symlink()
-        and any(resolved.is_relative_to(root) for root in (Path("/tmp"), Path("/run")))
-        else (str(resolved), str(resolv_conf))
-    )
-    assert expected in _pairs(sandbox_argv, "--ro-bind")
+    assert resolver_bind() in _pairs(sandbox_argv, "--ro-bind")
 
 
 @pytest.mark.parametrize("credential", [None, ""])
@@ -427,7 +419,7 @@ def test_claude_binds_config_and_state_read_write_without_copying(
     assert (str(state.resolve()), f"{SANDBOX_HOME}/.claude.json") in binds
 
 
-
+@requires_resolver
 @pytest.mark.skipif(not _real_bwrap_works(), reason="real bwrap cannot create sandboxes here")
 @pytest.mark.parametrize("custom", [False, True], ids=["standard", "custom"])
 @pytest.mark.parametrize("oauth,api", [
@@ -487,6 +479,7 @@ def test_real_claude_environment_auth_hides_host_state(repo,
     assert set(host.iterdir()) == ({global_state} if custom else {global_state, config})
 
 
+@requires_resolver
 @pytest.mark.skipif(not _real_bwrap_works(), reason="real bwrap cannot create sandboxes here")
 @pytest.mark.parametrize("family", ["claude", "codex"])
 def test_real_file_auth_preserves_host_writes(repo, fake_bin, tmp_path, monkeypatch, family):
@@ -795,7 +788,8 @@ def test_review_refuses_additional_host_state_exposure(
     assert not (fake_bin / "claude.stdin").exists()
 
 @pytest.mark.parametrize("mode", [
-    "implicit", "explicit", "state_file", "state_root", "real_claude", "real_codex", "codex_helper", "helper_alias",
+    "implicit", "explicit", "state_file", "state_root", "codex_helper", "helper_alias",
+    pytest.param("real_claude", marks=requires_resolver), pytest.param("real_codex", marks=requires_resolver),
 ])
 def test_review_mounts_only_implicit_runtime_files(repo, fake_bin, tmp_path, fake_bwrap, monkeypatch, mode):
     real = mode.startswith("real_")
