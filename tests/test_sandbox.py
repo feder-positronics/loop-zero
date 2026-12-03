@@ -413,23 +413,24 @@ class TestRealSandbox:
         _save_report(git_repo, sandbox.run_checks(cfg, git_repo))
         assert [r.exit_code for r in sandbox.run_checks(cfg, git_repo).results] == [0, 0, 0, 1]
 
-    @pytest.mark.parametrize("interrupt", [False, True])
-    def test_changed_consumer_input_refreshes_scratch(self, git_repo, fetched_base, cache_check, interrupt):
+    @pytest.mark.parametrize("mode", ["shared", "checkpoint", "independent"])
+    def test_changed_later_input_preserves_scratch_dependencies(self, git_repo, fetched_base, cache_check, mode):
         commit_file(git_repo, "consumer.txt", "old\n", "Add consumer input")
-        producer = "echo generated > .venv/generated"
-        consumer = "test -s .venv/generated && cat consumer.txt"
-        config = make_config(checks=(producer, consumer), scratch=(".venv",),
-                             inputs={producer: ("README.md",), consumer: ("consumer.txt",)})
-        cache_check(config, verify_reuse=True)
+        independent = mode == "independent"
+        first = "cat README.md" if independent else "echo generated > .venv/generated"
+        later = "cat consumer.txt" if independent else "test -s .venv/generated && cat consumer.txt"
+        paths = (":(scratch-independent)", "README.md") if independent else ("README.md",)
+        config = make_config(checks=(first, later), scratch=(".venv",), inputs={first: paths, later: ("consumer.txt",)})
+        initial = cache_check(config, verify_reuse=True)
         commit_file(git_repo, "consumer.txt", "new\n", "Update consumer input")
 
-        if interrupt:
+        if mode == "checkpoint":
             interrupt_after_checkpoint(git_repo, config)
 
-        report = sandbox.run_checks(config, git_repo)
-        assert report.ok
-        assert report.results[0].reused_from is None
-        assert report.results[1].tail.strip() == "new"
+        report = cache_check(config)
+        assert report.results[0].reused_from == (initial.head if independent else None)
+        assert report.results[1].reused_from is None and report.results[1].tail.strip() == "new"
+        cli._require_receipt(git_repo, config, git(git_repo, "rev-parse", "HEAD").strip())
 
     @pytest.mark.parametrize("layout,visible", [
         *((layout, False) for layout in ("shared", "relative", "linked", "transitive", "local-head", "spaces", "unicode")),
@@ -853,7 +854,7 @@ def test_earlier_stage_failure_precedes_later_input_error(
 def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, change, cache_check, receipt_path):
     monkeypatch.setenv('AUDIT_TOKEN', 'fake-cached-token')
     cfg = make_config(checks=('echo one', 'echo two'), env=(('NODE_ENV', 'test'),), env_allowlist=('PATH', 'HOME', 'LZ_KEEP', 'AUDIT_TOKEN'),
-                      inputs={'echo one': ('*.md',), 'echo two': ('*.md',), '*': ('shared',)})
+                      inputs={'echo one': (':(scratch-independent)', '*.md'), 'echo two': ('*.md',), '*': ('shared',)})
     if change == 'grant':
         cfg = replace(cfg, env_allowlist=(*cfg.env_allowlist, "HEAVY_SLOT_GRANTED_CORES"))
         monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
@@ -861,7 +862,6 @@ def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, ch
         assert sandbox._input_key(replace(cfg, inputs=inputs), git_repo, 'unlisted', fetched_base) is None
     whole = replace(cfg, inputs={'*': ('.',)})
     key = sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
-    assert key is not None
     first = cache_check(cfg)
     marker = "CHECK_INTEGRATION_SHARD []"
     original_tails = tuple(replace(r, tail=f"{'x' * 20_000}\n{r.tail} tests/test_example.py:12 fake-cached-token\n{marker}")
@@ -873,7 +873,7 @@ def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, ch
         if change != 'dirty_tree':
             git(git_repo, 'add', path)
             git(git_repo, 'commit', '-m', change)
-            assert key != sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
+            assert key and key != sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
     elif change == 'command':
         cfg = replace(cfg, checks=('echo changed',), inputs={'echo changed': ('README.md',)})
     elif change == 'network':
@@ -996,7 +996,7 @@ def test_local_check_reuse_tracks_base_at_same_head(git_repo, bwrap_log, base, c
         (git_repo / ".loopzero/task.md").write_text(f"## Base\nmain @ {head}\n")
     elif base == "tracked":
         git(git_repo, "update-ref", base_ref, head)
-    config = make_config(inputs={"*": (".",)})
+    config = make_config(inputs={"echo hello": (":(scratch-independent)",), "*": (".",)})
     report = cache_check(config, verify_reuse=base != "absent")
     if base == "absent":
         [result] = report.results

@@ -34,6 +34,7 @@ FIRST_HEARTBEAT_DELAY = 30.0
 HEARTBEAT_INTERVAL = 300.0
 SANDBOX_HOME = "/tmp/home"
 CPU_GRANT_ENV = "HEAVY_SLOT_GRANTED_CORES"
+SCRATCH_INDEPENDENT = ":(scratch-independent)"
 _LEGACY_VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
 # Only these system directories are exposed read-only by default; home tool paths
 # require explicit `[checks] ro_paths`. Host homes, sockets and processes stay hidden.
@@ -127,7 +128,9 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
             key = _input_key(config, worktree, command, "" if dirty else base or None,
                              status=status, workflow=workflow)
             old = previous.get((check_ordinal, command))
-            if key and old and old.input_key == key and ordinal > last_run:
+            if key and old and old.input_key == key and (
+                ordinal > last_run or SCRATCH_INDEPENDENT in config.inputs.get(command, ())
+            ):
                 result = old
                 status and status(f"reused {(old.reused_from or head)[:8]}")
             else:
@@ -334,7 +337,8 @@ def _input_key(config: Config, worktree: Path, command: str, base: str | None, *
     if not _has_inputs(config, command) or (base == "" and status is None):
         return None
     entries = {key: config.inputs[key] for key in (command, "*") if key in config.inputs}
-    paths = tuple(path for group in entries.values() for path in group)
+    paths = tuple(path for name, group in entries.items() for path in group
+                  if name == "*" or path != SCRATCH_INDEPENDENT)
     if prefixes is not None and paths in prefixes:
         return prefixes[paths]
     try:
