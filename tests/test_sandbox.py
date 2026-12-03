@@ -222,17 +222,18 @@ def test_network_binds_resolv_conf_after_run_tmpfs(git_repo, bwrap_log, checks):
     if not checks:
         assert argv[argv.index("--") + 1 :] == ["true"]
     assert argv.index("--unshare-all") < argv.index("--share-net") < argv.index("--clearenv")
-    resolv_conf = Path("/etc/resolv.conf")
-    resolved = resolv_conf.resolve()
-    if resolv_conf.is_symlink() and any(
-        resolved.is_relative_to(root) for root in (Path("/tmp"), Path("/run"))
-    ):
-        source = destination = str(resolved.parent)
-    else:
-        source, destination = str(resolved), str(resolv_conf)
+    source, destination = resolver_bind()
     bind_at = next(i for i, flag in enumerate(argv) if flag == "--ro-bind" and argv[i + 1:i + 3] == [source, destination])
     run_tmpfs_at = next(i for i, pair in enumerate(itertools.pairwise(argv)) if pair == ("--tmpfs", "/run"))
     assert bind_at > run_tmpfs_at
+
+
+def resolver_bind() -> tuple[str, str]:
+    resolv_conf = Path("/etc/resolv.conf")
+    resolved = resolv_conf.resolve()
+    if resolv_conf.is_symlink() and (resolved.is_relative_to("/run") or resolved.is_relative_to("/tmp")):
+        return (str(resolved.parent),) * 2
+    return str(resolved), str(resolv_conf)
 
 
 def test_extra_paths_and_env_override(git_repo, bwrap_log, tmp_path, monkeypatch):
@@ -379,6 +380,10 @@ def _real_bwrap_works() -> bool:
         return False
 
 
+requires_resolver = pytest.mark.skipif(not Path("/etc/resolv.conf").exists(),
+                                     reason="networked bwrap needs a visible /etc/resolv.conf target")
+
+
 def interrupt_after_checkpoint(repo, config):
     def checkpoint(report):
         assert report.results[0].exit_code == 0
@@ -490,7 +495,8 @@ class TestRealSandbox:
         if escaped:
             assert not (git_repo / escaped).exists()
 
-    @pytest.mark.parametrize("network", [False, True], ids=["isolated", "localhost"])
+    @pytest.mark.parametrize("network", [pytest.param(False, id="isolated"),
+                                         pytest.param(True, id="localhost", marks=requires_resolver)])
     def test_real_sandbox_system_visibility(self, git_repo, tmp_path, network):
         toolchain = tmp_path / "toolchain"
         toolchain.mkdir()
