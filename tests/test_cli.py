@@ -1109,7 +1109,7 @@ def test_check_rejects_invalid_base_workflow(wt, capsys, workflow, error):
         cfg = cli._load_config(SimpleNamespace(config=None, command="ready"), wt)
         head = head_of(wt)
         cli._save_report(wt, CheckReport(head, False, (), cli.sandbox.settings_fingerprint(cfg)))
-        assert cli._current_check_report(wt, cfg, head) is None
+        assert cli._check_report_problem(wt, cli._load_report(wt), cfg, head)
 
 
 # --- pr ------------------------------------------------------------------------------------
@@ -3622,11 +3622,11 @@ def test_delivery_checks_receipt_environment(wt, gh, fake_bin, capsys, head, mon
 
 @pytest.mark.parametrize("change,exit_code", [
     ("plain", 0), ("unrelated", 0), ("order", 0), ("allowlist", 0), ("policy", 1), ("slow", 3), ("input", 1),
+    ("spelled-out-inputs", 0), ("narrow-inputs", 1),
 ])
 def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatch, tmp_path, git_calls, change, exit_code):
     env = 'CHECK_A = "first", CHECK_B = "second"'
-    policy = WORKFLOW.replace("[checks]", f"[checks]\nenv = {{ {env} }}")
-    policy = policy.replace("[delivery]", '[checks.inputs]\n"*" = ["."]\n\n[delivery]')
+    policy = WORKFLOW.replace("[checks]", f"[checks]\nenv = {{ {env} }}") + '\n[checks.inputs]\n"*" = ["."]\n'
     if change != "plain":
         publish_workflow(wt, policy)
     arm_approved_pr(gh, head, wt, "pending", isDraft=False, readiness={"local_exit": None})
@@ -3657,6 +3657,8 @@ def test_ready_receipt_after_base_advance(wt, repo, gh, head, capsys, monkeypatc
                 "policy": policy.replace('CHECK_A = "first"', 'CHECK_A = "changed"'),
                 "order": policy.replace(env, ", ".join(reversed(env.split(", ")))),
                 "allowlist": policy.replace("[checks]", '[checks]\nenv_allowlist = ["TERM", "LC_ALL", "LANG", "HOME", "PATH", "PATH"]'),
+                "spelled-out-inputs": policy.replace('"*" = ["."]', '"echo ok" = ["."]\n"test -f README.md" = ["."]'),
+                "narrow-inputs": policy.replace('"*" = ["."]', '"echo ok" = ["."]\n"test -f README.md" = ["README.md"]'),
             }
             commit_file(external, "workflow.toml" if change in edits else "unrelated.txt", edits.get(change, ""), "advance main")
             git(external, "push", "-q", "origin", "main")
@@ -3718,11 +3720,10 @@ def test_ready_checks_declared_cpu_grant_allowlist(wt, capsys, monkeypatch, chec
     expect_cli(capsys, int(not legacy), *args, "ready")
 
 
-@pytest.mark.parametrize("worker", ["legacy", "different-environment", "matching"])
+@pytest.mark.parametrize("worker", ["legacy", "raw-inputs", "different-environment", "matching"])
 def test_ready_checks_transferred_whole_job_receipt(wt, gh, capsys, head, tmp_path, monkeypatch, worker):
-    policy = WORKFLOW.replace(
-        '[checks]', '[checks]\nenv_allowlist = ["PATH", "LANG", "LC_ALL", "TERM", "HEAVY_SLOT_GRANTED_CORES"]')
-    publish_workflow(wt, policy.replace('[delivery]', '[checks.inputs]\n"*" = ["."]\n\n[delivery]'))
+    allowlist = '["PATH", "LANG", "LC_ALL", "TERM", "HEAVY_SLOT_GRANTED_CORES"]'
+    publish_workflow(wt, WORKFLOW.replace('[checks]', f'[checks]\nenv_allowlist = {allowlist}') + '\n[checks.inputs]\n"*" = ["."]\n')
     arm_approved_pr(gh, head, wt, readiness={"local_exit": None}, isDraft=False)
     with monkeypatch.context() as worker_env:
         if worker == "different-environment":
@@ -3732,14 +3733,13 @@ def test_ready_checks_transferred_whole_job_receipt(wt, gh, capsys, head, tmp_pa
                 worker_env.setenv(name, value)
         assert run(capsys, "check")[0] == 0
 
-    if worker == "legacy":
-        receipt = wt / ".loopzero/checks.json"
-        payload = json.loads(receipt.read_bytes())
-        del payload["settings_sha256"]
-        receipt.write_text(json.dumps(payload))
+    if worker in {"legacy", "raw-inputs"}:
+        # 1cf48f7de hashed the raw inputs table for the policy above.
+        raw_inputs = "9f87d5517c11cd8953ab25c1327a067f3335aa21581310bc8983cfb1d12e8693"
+        cli._save_report(wt, replace(cli._load_report(wt), settings_sha256=raw_inputs if worker == "raw-inputs" else None))
     assert run(capsys, "ready")[0] == int(worker == "legacy")
     code, out, _ = run(capsys, "check")
-    assert code == 0 and out.startswith("already passed at ") == (worker == "matching")
+    assert code == 0 and out.startswith("already passed at ") == (worker in {"matching", "raw-inputs"})
     assert run(capsys, "ready")[0] == 0
 
 
@@ -5579,9 +5579,8 @@ def test_late_checkpoint_preserves_completed_pass(wt, gh, capsys, head, monkeypa
                 cli._save_report(wt, prior, locked_fd=locked_fd)
             checkpoint(partial)
             if prior is passed:
-                assert cli._current_check_report(wt, cfg, head) == passed
-            else:
-                assert cli._load_report(wt) == partial
+                cli._require_receipt(wt, cfg, head)
+            assert cli._load_report(wt) == (passed if prior is passed else partial)
         cli._save_report(wt, passed, locked_fd=locked_fd)
         return replace(passed, results=(replace(results[0], exit_code=1),))
 

@@ -26,7 +26,7 @@ import pytest
 
 from loopzero import cli, sandbox
 from tests.conftest import bwrap_argv
-from loopzero.cli import _current_check_report, _save_report
+from loopzero.cli import _save_report
 from loopzero.types import Config, ResourceLimits
 
 from .conftest import commit_file, git
@@ -883,9 +883,9 @@ def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, ch
         monkeypatch.setenv('LZ_KEEP', 'changed')
     elif change == 'grant':
         monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "4")
-        assert _current_check_report(git_repo, cfg, fetched_base) is not None
+        cli._require_receipt(git_repo, cfg, fetched_base)
         monkeypatch.delenv("HEAVY_SLOT_GRANTED_CORES")
-        assert _current_check_report(git_repo, cfg, fetched_base) is not None
+        cli._require_receipt(git_repo, cfg, fetched_base)
     elif change == 'version':
         dist = Mock(version="2.0.0a0")
         monkeypatch.setattr("importlib.metadata.distribution", lambda _name: dist)
@@ -1007,7 +1007,8 @@ def test_local_check_reuse_tracks_base_at_same_head(git_repo, bwrap_log, base, c
     new_base = git(git_repo, "commit-tree", tree, "-p", head, "-m", "advance base").strip()
     git(git_repo, "update-ref", base_ref, new_base)
     report = sandbox.run_checks(config, git_repo)
-    assert report.results[0].reused_from is None and _current_check_report(git_repo, config, head) is not None
+    assert report.results[0].reused_from is None
+    cli._require_receipt(git_repo, config, head)
 
 
 @pytest.mark.parametrize("error", [errno.E2BIG, errno.ENOENT])
