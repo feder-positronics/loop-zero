@@ -92,6 +92,7 @@ until test -f LOG.exit || ! systemctl --user is-active --quiet NAME; do sleep 30
 Report completion only once `LOG.exit` exists. After the wait, a missing file
 means the job failed (killed, timed out or cancelled). To cancel, run
 `systemctl --user stop NAME` only if the exit file is absent.
+Before cancelling a proof that appears stuck, re-read its live job steps and their `started_at` times. Cancel only if no step has started or progressed since the alert.
 
 ### Leftover cleanup
 
@@ -183,6 +184,10 @@ and next action there. Reconcile overlaps before launch; no competing owner
 launches. A claim comment is evidence, not an atomic lock: one authority per
 task prevents races.
 Do not add a claim ledger, service or label system.
+
+Just before launching, verify that any main failure still reproduces on current
+main, all prerequisite PRs have merged, and no other open issue or PR covers the work.
+If the candidate is not ready, record its disposition on the issue and skip the launch.
 
 When a builder or coordinator claims a tracker or checklist row, append
 ` — owner #<PR or thread>` to that row on the tracker at claim time.
