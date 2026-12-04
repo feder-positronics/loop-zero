@@ -24,7 +24,7 @@ description: Judge recent workflow changes and choose at most one next change in
 ## Two decisions
 
 1. Give each recent change **keep**, **revert** or **still-open** against its
-   recorded rule and review date. Separate installation, first real consumer
+   rule and review date recorded on its issue, open or closed. Separate installation, first real consumer
    use and measured effect. Keep if comparable evidence meets the target
    with both guards intact. Revert for a lost protection, material regression
    under comparable load or no benefit after adequate exposure. For insufficient
@@ -35,8 +35,9 @@ description: Judge recent workflow changes and choose at most one next change in
    [Workflow health](../../../docs/DELEGATION.md#team-roles), or none when the case is weak.
    The commissioner records the change, script target, two script guards, review date,
    revert action and install marker on the issue whose problem the change addresses,
-   or on the weekly retro issue if there is none. Never open an issue only to
-   hold a review date. Apply the [closing test](../../../docs/BACKLOG.md#for-agents) before creating any issue.
+   opening one under the [closing test](../../../docs/BACKLOG.md#for-agents) if none exists,
+   and sets a one-time scheduled task for the review date. Never open an issue
+   only to hold a review date.
 
 Return the verdicts, defect referrals and at most one proposed change to the
 commissioner, who records the verdicts and referrals and issues any orders.

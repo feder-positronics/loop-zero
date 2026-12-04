@@ -41,11 +41,11 @@ When migrating an issue-backed duty, switch its writer and verify a run at the
 replacement destination. Verify that readers can reach the history and that
 alerts still reach their owner. Link the replacement from the old issue, then
 close it. For mixed records, keep the actionable outcome open with its
-closure test and move recurring observations to their operational home.
+closing test and move recurring observations to their operational home.
 
 ## For agents
 
-- **Create:** before opening any issue, write the observable state that closes it.
+- **Create:** apply the closing test: before opening any issue, write the observable state that closes it.
   If you can't, leave it out of the issue backlog. Title words like “living”,
   “standing”, “ongoing”, “tracker”, “keep”, “always” or “from now on” can signal
   work without a finish. Give each work issue one kind and a plain title under
@@ -70,6 +70,6 @@ closure test and move recurring observations to their operational home.
 ## Consumer choices
 
 Each repository names its work-kind labels, any legacy duty label, its
-operations location, and the collector or sweep step that writes the summary
+operations location, its role cards and runbooks, and the collector or sweep step that writes the summary
 in its own `AGENTS.md` or linked guide. Loop Zero uses a separate PR
 `hold` label for merge authority.

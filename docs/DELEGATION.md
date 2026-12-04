@@ -29,7 +29,7 @@ binding decision links and the reply target. Link rules and rulings; omit
 history and done items. Parked work and its dispositions live in one durable
 table (the owning tracking issue or one file) that the handoff links instead
 of re-listing. Handoffs do not carry owner orders: after a reset the owner reads
-open `p0` issues and the role cards. Long schedule bodies live in files their
+open `p0` issues and the [role cards](BACKLOG.md#consumer-choices). Long schedule bodies live in files their
 prompts point to. Changed decisions name the instruction superseded.
 
 Spend context on work, not on tool output: first acts read the handoff and only
@@ -164,7 +164,7 @@ A schedule firing or a relayed go-ahead grants no new authority.
   open a `p0` issue, name its owner in a comment and reply with its link in the
   same turn. PRs use `Refs`; close only with a comment holding the result or
   blocker. Record standing orders in the owning role card or runbook and reply
-  with the commit link. For a mixed order, only the part with a finish gets an issue.
+  with the merged commit, or the PR link until it merges. For a mixed order, only the part with a finish gets an issue.
 - **QA:** file reproducible defects in commissioned states with every occurrence.
   Retest every occurrence at the exact merged revision. Repairs use `Refs`;
   close only on PASS. Missing fixtures or credentials block PASS.
@@ -294,7 +294,7 @@ any change.
 
 Close the loop on a schedule that host policy sets: the weekly
 [retro skill](../core/skills/retro/SKILL.md) rules on every retro action whose
-check date has arrived or passed, collected from the owning issues and PRs,
+check date has arrived or passed, collected from the owning issues and PRs, open or closed,
 including actions that never shipped. It also pushes the owner of any trigger event still missing
 its retro. An action more than a day overdue counts as an occurrence under
 trigger 6.
