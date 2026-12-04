@@ -29,7 +29,9 @@ batch, with the full count alongside.
 
 | Record | Home |
 | --- | --- |
-| Standing instruction and owner | The owning role or runbook in version control |
+| Standing order | The owning role card or runbook in version control |
+| Ranked candidate list | The owner's operations view or doc. A candidate becomes a goal issue only when someone commissions it. |
+| Dated review or reminder | A dated line on the issue or design it belongs to, or a one-time scheduled task. Never a new issue. |
 | Cadence and trigger | The existing scheduler or workflow, linked to the instruction |
 | Latest result and evidence | The existing status or operations view, linked to run history |
 | Routine observations and historical results | Workflow run history or existing operational logs |
@@ -43,10 +45,12 @@ closure test and move recurring observations to their operational home.
 
 ## For agents
 
-- **Create:** give each work issue exactly one kind. Write it for the owner
-  under [Reporting](../core/CONTRACT.md#reporting) with a plain title and
-  observable closing evidence. Search for an open issue in the same failure
-  family first and add the evidence there when one exists.
+- **Create:** before opening any issue, write the observable state that closes it.
+  If you can't, leave it out of the issue backlog. Title words like “living”,
+  “standing”, “ongoing”, “tracker”, “keep”, “always” or “from now on” can signal
+  work without a finish. Give each work issue one kind and a plain title under
+  [Reporting](../core/CONTRACT.md#reporting). Search for an open issue in the
+  same failure family first and add the evidence there when one exists.
 - **Automated reporters:** publish routine results to their operations source.
   When evidence calls for action, reuse one open issue per failure family.
   Distinct failures, especially security or privacy defects, get their own
@@ -56,9 +60,9 @@ closure test and move recurring observations to their operational home.
   and [review findings](../core/CONTRACT.md#findings). Age, a count target or an
   unrelated green job never sets a hold or closes an issue.
 - **Summary:** the existing collector or delivery sweep refreshes the summary
-  through the REST API and reports unclassified issues. Reuse the current
-  operations surfaces and GitHub work state. Add no gate, ledger, or second
-  work state.
+  through the REST API. In the existing classification report, list unclassified
+  issues and name open issues that fail the closing test. Reuse the current
+  operations surfaces and GitHub work state. Add no gate, ledger, or second work state.
 - **Counting:** when asked for a count, state the repository's counting rule
   and account for every open issue as counted work (including unclassified
   records) or a legacy duty. List unclassified records by name.

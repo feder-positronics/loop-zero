@@ -28,8 +28,8 @@ authorized pickup to [work-issue](../work-issue/SKILL.md), design to
 [write-design-doc](../write-design-doc/SKILL.md), briefs to [explain](../explain/SKILL.md).
 
 For requested grooming, reread live state and report changed fields or
-relationships. Reminders without concrete work belong as dated-review
-recommendations on their owning issue/design.
+relationships. As part of the classification report, name open issues that fail
+the [closing test](../../../docs/BACKLOG.md#for-agents). Apply it before creating any issue.
 
 For count requests, follow [the backlog guide](../../../docs/BACKLOG.md) and
 the consumer repository's counting rule. Show held work and classification
