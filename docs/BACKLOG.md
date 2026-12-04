@@ -55,6 +55,9 @@ closing test and move recurring observations to their operational home.
   When evidence calls for action, reuse one open issue per failure family.
   Distinct failures, especially security or privacy defects, get their own
   issue. A confirmed recurrence reopens the corresponding closed issue.
+- **Fix issues:** a fix issue closes when the fix is merged and one clean run
+  passes; no multi-day watch windows and no waiting for a rare live event. A
+  confirmed recurrence reopens it.
 - **Work and close:** follow [delivery roles](DELEGATION.md) for ownership and
   closure, and the contract for [holds](../core/CONTRACT.md#merge-authority)
   and [review findings](../core/CONTRACT.md#findings). Age, a count target or an

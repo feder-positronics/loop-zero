@@ -36,7 +36,8 @@ description: Judge recent workflow changes and choose at most one next change in
    The commissioner records the change, script target, two script guards, review date,
    revert action and install marker on the issue whose problem the change addresses
    or, if there is none, on the weekly retro issue (the issue that commissions
-   that week's retro, closed when its verdicts are recorded), and sets a one-time
+   that week's retro; it closes once its verdicts are recorded and every change
+   recorded on it shows its install marker), and sets a one-time
    scheduled task for the review date. Never open an issue only to hold a review
    date; any new issue must pass the [closing test](../../../docs/BACKLOG.md#for-agents).
 
