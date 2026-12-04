@@ -37,9 +37,9 @@ and runner settings. Name what can flip the assertion before flagging it.
 When a review asks for an explanation of a non-obvious control, record it once at its owning test,
 fixture, helper or suite. Use the catalogue heading codes and describe the implemented control with
 `# flaky-risk-reviewed: <MECHANIC>[,<MECHANIC>] - <deterministic control>` above the declaration or outermost
-decorator. Use `//` in TypeScript. In the review, cite the marker in place of repeating the explanation
-and say whether the control works and reaches every clock the assertion reads. Re-check the marker when its test or control changes. Test reruns,
-skips and longer timeouts are not controls.
+decorator. Use `//` in TypeScript. In review, cite the marker in place of repeating the explanation, trace
+its control to every clock, dependency or transition that determines the result and say whether it works.
+Re-check when that dependency, test or control changes. Test reruns, skips and longer timeouts are not controls.
 
 ## Verify
 

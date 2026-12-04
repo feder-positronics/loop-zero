@@ -19,24 +19,24 @@ yields. Await an entry signal or observe the waiter. Release it explicitly and j
 
 ## TIME
 
-An hourly limit test returned an acceptance after crossing the hour. Trace wall clocks, monotonic deadlines
-and bucket calculations in fixtures, code, assertions and real services. An already-expired value stays expired
-as time advances. Flag reads that can cross a boundary. Seed and evaluate from one fixed instant. Step the clock
-across expiry or rollover.
+An hourly limit test returned an acceptance after crossing the hour. Trace each app, runner and service clock
+that sets or samples the boundary: wall clocks, monotonic deadlines and bucket calculations. An already-expired
+value stays expired as time advances. Flag reads that can cross a boundary. Seed and evaluate from one fixed
+instant. Control the clock that owns expiry or rollover and step it across.
 
 A cooldown test read Redis `PTTL` right after `SET PX 1000` and got 999 about once in 450 reads. Faking the app
 clock does not control a real service's clock: TTLs, database `now()` and token expiry run on that service's
-time and round to its unit. Assert a two-sided bound such as `0 <= PTTL <= 1000`, which still fails on a missing
-key or expiry, or the value you sent, never equality with a value the service derives from its own clock.
+time and round to its unit. Assert exact configured durations at the write, such as the `PX 1000` sent. For a
+live value, assert a two-sided bound such as `0 <= PTTL <= 1000`, which still fails on a missing key or expiry,
+never equality with a value the service derives from its own clock.
 
 ## LOAD
 
-A duration assertion rejected valid elapsed-time metadata. Timer-free tests hit a suite watchdog on a loaded
-runner. Check CI and suite watchdogs, especially around large fixtures, full-application or schema builds
-and nested workers. Cut or share startup cost.
-Drive fixed work or readiness and keep the watchdog for deadlock diagnosis at its existing limit. For a native
-timeout contract, establish the blocked operation and assert the engine's outcome and cleanup. Measure
-throughput or latency budgets in a controlled lane.
+A single integration item ran 64 database replays and hit the CI watchdog. Check case and suite limits,
+cold app or schema builds, nested workers and grouped scenarios. Share only read-only setup and keep separate
+runner items and watchdog budgets for scenarios with independent work or mutable sessions.
+Drive fixed work or readiness at the existing limit. For a native timeout contract, establish the blocked
+operation and assert the engine's outcome and cleanup. Measure throughput or latency in a controlled lane.
 
 ## BROWSER_WAIT
 
