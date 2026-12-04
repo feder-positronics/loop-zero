@@ -24,4 +24,5 @@ build, packaging, deployment and docs boundaries.
 
 Explain the clarity gain and any apparently behavioral edit. Run focused success
 and relevant failure/cancellation tests; record evidence and
-limits in task Notes.
+limits in task Notes. When the diff changes a shared helper or fixture, run or update
+every caller's tests. Refactor test setup under [write-tests](../write-tests/SKILL.md).

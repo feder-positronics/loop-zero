@@ -62,9 +62,11 @@ cancel or release it and await completion before restoring mocks or deleting dat
 
 ## SHARED_STATE
 
-Parallel cases can overwrite the same record. A browser test changes rules for a seeded user. Trace fixture
-scope, actor IDs, global caches and cleanup. Use per-case data or namespaces and worker-private databases
-where needed. Roll back when writers share the transaction. Own cleanup when other connections can commit.
+Parallel cases can overwrite the same record. A browser test changes rules for a seeded user. A search suite
+shared one session and savepoints across 40 cases, and a PDF case failed intermittently. Trace fixture scope,
+actor IDs, sessions, global caches and cleanup. Use per-case data or namespaces and worker-private databases
+where needed. Give each case its own session and transaction and roll it back. Own cleanup when other
+connections can commit.
 
 ## TEST_ORDER
 
