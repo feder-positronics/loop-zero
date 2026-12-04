@@ -64,7 +64,11 @@ def read_config(path: Path) -> tuple[dict[str, Lane], int | None]:
     try:
         with path.open("rb") as file:
             data = tomllib.load(file)
-        lanes = {name: _read_lane(raw, path.parent) for name, raw in data["lanes"].items()}
+        # Capacity-only lanes share this file but carry no routing settings.
+        lanes = {
+            name: _read_lane(raw, path.parent) for name, raw in data["lanes"].items()
+            if raw.keys() - {"capacity"}
+        }
         issue = data.get("audit", {}).get("issue")
         if issue is not None and (type(issue) is not int or issue < 1):
             raise ValueError("audit.issue must be a positive integer")

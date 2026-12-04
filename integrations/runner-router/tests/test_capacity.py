@@ -4,7 +4,7 @@ from fractions import Fraction
 import pytest
 
 from loopzero_runner_router.capacity import BusyUsage, Fit, HostUsage, fit, listener_limits
-from loopzero_runner_router.config import read_capacity_config
+from loopzero_runner_router.config import read_capacity_config, read_config
 
 DANIO = """
 [hosts.danio-3]
@@ -149,3 +149,27 @@ def test_listener_limits_cap_memory_even_when_cores_are_available(config):
     assert fit(config, "danio-3", "light", replace(usage, idle={"light": 2})) == Fit(
         False, "memory-floor",
     )
+
+
+def test_routing_and_capacity_share_one_file(tmp_path):
+    path = tmp_path / "runners.toml"
+    path.write_text(DANIO + """
+[lanes.final-qa]
+variable = "FINAL_QA_RUNNER"
+default = "local"
+[lanes.final-qa.backends.local]
+value = ""
+labels = ["self-hosted"]
+""")
+    lanes, _ = read_config(path)
+    assert list(lanes) == ["final-qa"]
+    assert read_capacity_config(path).lanes["final-qa"].reserve_jobs == 3
+
+
+@pytest.mark.parametrize(("host", "lane", "error"), [("other", "light", "host other"), ("danio-3", "gpu", "lane gpu")])
+def test_unknown_host_or_lane_is_named(config, host, lane, error):
+    usage = HostUsage(65536, {}, {})
+    with pytest.raises(ValueError, match=error):
+        fit(config, host, lane, usage)
+    with pytest.raises(ValueError, match=error):
+        listener_limits(config, host, usage, {lane: 1})

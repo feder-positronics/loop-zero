@@ -63,8 +63,16 @@ def _cores(value: int | float | Fraction) -> Fraction:
     return cores
 
 
+def _check_names(config: CapacityConfig, host: str, lanes) -> None:
+    if host not in config.hosts:
+        raise ValueError(f"host {host} has no capacity table")
+    if unknown := set(lanes) - config.lanes.keys():
+        raise ValueError(f"lane {min(unknown)} has no capacity table")
+
+
 def _remaining(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
     """Yield progressively tighter CPU limits, followed by the memory limit."""
+    _check_names(config, host, usage.busy.keys() | usage.idle.keys() | {lane})
     budget = config.hosts[host]
     free_memory = _count(usage.available_memory_mib, "available memory") - budget.memory_floor_mib
     free_cores = budget.cores
@@ -103,6 +111,7 @@ def listener_limits(
     desired: Mapping[str, int],
 ) -> dict[str, int]:
     """Allocate desired idle listener totals together, in descending priority."""
+    _check_names(config, host, desired.keys())
     idle = dict(usage.idle)
     ordered = sorted(desired, key=lambda lane: (-config.lanes[lane].priority, lane))
     for lane in ordered:
