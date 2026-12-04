@@ -250,9 +250,10 @@ def lease(request, config: Delivery, now: datetime):
         path = "actions/variables"
         if config.lease_environment:
             path = f"environments/{quote(config.lease_environment, safe='')}/variables"
+        # GitHub caps variables pages at 30 rows; a larger page size would end paging early.
         try:
             variable = next(
-                (row for batch in pages(request, path, key="variables") for row in batch
+                (row for batch in pages(request, path, key="variables", per_page=30) for row in batch
                  if row["name"] == config.lease_variable.upper()), None,
             )
             state = "free"
@@ -274,6 +275,8 @@ def collect(github, repo: str, config: Delivery, now: datetime) -> dict:
         "coverage_start": timestamp(start), "coverage_end": timestamp(end),
         "truncated_windows": [], **dict.fromkeys(METRICS),
     }
+    # The lease costs one request and must not be lost when the figures use up the budget.
+    production_lease = lease(budget.request, config, now)
     try:
         figures(budget.request, repo, config, start, end, report, reasons)
     except RequestLimit:
@@ -299,6 +302,6 @@ def collect(github, repo: str, config: Delivery, now: datetime) -> dict:
             assessments[key] = "below target" if below else "within target"
         report["status"] = "below target" if "below target" in assessments.values() else "within target"
     report["metric_status"] = assessments
-    report["production_lease"] = lease(budget.request, config, now)
+    report["production_lease"] = production_lease
     report["github_rest_requests"] = budget.used
     return report

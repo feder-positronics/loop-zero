@@ -6,7 +6,7 @@ import pytest
 
 from loopzero_workflow_health import cli
 from loopzero_workflow_health.config import parse
-from loopzero_workflow_health.delivery import collect
+from loopzero_workflow_health.delivery import collect, lease
 from loopzero_workflow_health.github import GitHubError, timestamp
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -247,6 +247,19 @@ def test_delivery_figures():
     assert report["self_hosted_minutes"] == 1.167
     assert report["github_rest_requests"] == 8
     assert report["production_lease"]["lease"] == "expired"
+
+
+def test_lease_found_on_later_variables_page():
+    class Variables:
+        def request(self, path, params=None):
+            assert path == "actions/variables" and params["per_page"] == 30
+            if params["page"] == 1:
+                return {"variables": [{"name": f"OTHER_{index}", "value": "x"} for index in range(30)]}
+            return {"variables": [{"name": "LEASE", "value": '{"expires_at":"2026-12-04T11:00:00Z"}'}]}
+
+    settings = parse(CONFIG + 'lease_variable = "LEASE"\n').delivery
+    observed = lease(Variables().request, settings, NOW - timedelta(hours=2))
+    assert observed["lease"] == "active"
 
 
 def test_delivery_budget_caps_requests():

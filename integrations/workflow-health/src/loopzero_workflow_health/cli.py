@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         run(args)
-    except (GitHubError, OSError, ValueError, TypeError, KeyError) as exc:
+    except (GitHubError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         print(f"workflow health: {exc}", file=sys.stderr)
         return 1
     return 0

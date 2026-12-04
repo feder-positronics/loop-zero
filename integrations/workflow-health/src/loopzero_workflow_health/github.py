@@ -60,12 +60,12 @@ def objects(payload, path: str) -> list[dict]:
     return payload
 
 
-def pages(request, path: str, *, key=None, **params) -> Iterator[list[dict]]:
+def pages(request, path: str, *, key=None, per_page=100, **params) -> Iterator[list[dict]]:
     page = 1
     while True:
-        response = request(path, params={**params, "per_page": 100, "page": page})
+        response = request(path, params={**params, "per_page": per_page, "page": page})
         rows = objects(response.get(key) if key and isinstance(response, dict) else response, path)
         yield rows
-        if len(rows) < 100:
+        if len(rows) < per_page:
             return
         page += 1
