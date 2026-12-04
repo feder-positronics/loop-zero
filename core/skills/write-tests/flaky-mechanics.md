@@ -26,8 +26,8 @@ across expiry or rollover.
 
 A cooldown test read Redis `PTTL` right after `SET PX 1000` and got 999 about once in 450 reads. Faking the app
 clock does not control a real service's clock: TTLs, database `now()` and token expiry run on that service's
-time and round to its unit. Assert a bound or the value you sent, never equality with a value the service
-derives from its own clock.
+time and round to its unit. Assert a two-sided bound such as `0 <= PTTL <= 1000`, which still fails on a missing
+key or expiry, or the value you sent, never equality with a value the service derives from its own clock.
 
 ## LOAD
 
