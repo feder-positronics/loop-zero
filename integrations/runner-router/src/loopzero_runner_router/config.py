@@ -1,10 +1,13 @@
 """Read the consumer's runner lane configuration."""
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
+from .capacity import CapacityConfig, HostCapacity, LaneCapacity
 from .spend import SpendSource, valid_usd
 
 
@@ -68,3 +71,75 @@ def read_config(path: Path) -> tuple[dict[str, Lane], int | None]:
     except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError) as exc:
         raise ValueError(f"{path}: {exc}") from exc
     return lanes, issue
+
+
+def _capacity_table(raw: object, name: str, fields: set[str] | None = None) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError(f"{name} must be a table")
+    if fields is not None and (unknown := raw.keys() - fields):
+        raise ValueError(f"{name}.{min(unknown)} is unknown")
+    return raw
+
+
+def _capacity_int(raw: object, name: str) -> int:
+    if type(raw) is not int or raw < 0:
+        raise ValueError(f"{name} must be a nonnegative integer")
+    return raw
+
+
+def _capacity_cores(raw: object, name: str, *, reserve: bool = False) -> Fraction:
+    if type(raw) not in (int, float) or (type(raw) is float and not math.isfinite(raw)):
+        raise ValueError(f"{name} must be a finite core count")
+    if raw < 0 or (raw == 0 and not reserve):
+        requirement = "nonnegative" if reserve else "positive"
+        raise ValueError(f"{name} must be {requirement}")
+    return Fraction(str(raw))
+
+
+def _read_host_capacity(raw: object, name: str) -> HostCapacity:
+    table = _capacity_table(raw, name, {"cores", "memory_floor_mib"})
+    return HostCapacity(
+        _capacity_cores(table.get("cores"), f"{name}.cores"),
+        _capacity_int(table.get("memory_floor_mib"), f"{name}.memory_floor_mib"),
+    )
+
+
+def _read_lane_capacity(raw: object, name: str) -> LaneCapacity:
+    table = _capacity_table(
+        raw, name, {"cores", "memory_mib", "reserve_cores", "reserve_jobs", "priority"},
+    )
+    return LaneCapacity(
+        cores=_capacity_cores(table.get("cores"), f"{name}.cores"),
+        memory_mib=_capacity_int(table.get("memory_mib", 0), f"{name}.memory_mib"),
+        reserve_cores=_capacity_cores(
+            table.get("reserve_cores", 0), f"{name}.reserve_cores", reserve=True,
+        ),
+        reserve_jobs=_capacity_int(table.get("reserve_jobs", 0), f"{name}.reserve_jobs"),
+        priority=_capacity_int(table.get("priority", 0), f"{name}.priority"),
+    )
+
+
+def read_capacity_config(path: Path) -> CapacityConfig:
+    """Read the capacity policy from the same TOML file used for routing."""
+    try:
+        with path.open("rb") as file:
+            data = tomllib.load(file)
+        hosts = {
+            name: _read_host_capacity(raw, f"hosts.{name}")
+            for name, raw in _capacity_table(data.get("hosts"), "hosts").items()
+        }
+        lanes = {}
+        for name, raw in _capacity_table(data.get("lanes"), "lanes").items():
+            lane = _capacity_table(raw, f"lanes.{name}")
+            if "capacity" in lane:
+                lanes[name] = _read_lane_capacity(lane["capacity"], f"lanes.{name}.capacity")
+        if not hosts or not lanes:
+            raise ValueError("capacity requires at least one host and one lane with capacity")
+
+        reserved = sum(lane.unused_reserve(Fraction(0), 0) for lane in lanes.values())
+        for name, budget in hosts.items():
+            if reserved > budget.cores:
+                raise ValueError(f"hosts.{name}.cores cannot cover {reserved} reserved cores")
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+    return CapacityConfig(hosts, lanes)
