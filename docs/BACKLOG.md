@@ -57,7 +57,8 @@ closing test and move recurring observations to their operational home.
   issue. A confirmed recurrence reopens the corresponding closed issue.
 - **Fix issues:** a fix issue closes when the fix is merged and one clean run
   passes; no multi-day watch windows and no waiting for a rare live event. A
-  confirmed recurrence reopens it.
+  confirmed recurrence reopens it. The clean run is the first post-merge run of
+  the check, job or QA retest that showed the failure.
 - **Work and close:** follow [delivery roles](DELEGATION.md) for ownership and
   closure, and the contract for [holds](../core/CONTRACT.md#merge-authority)
   and [review findings](../core/CONTRACT.md#findings). Age, a count target or an
