@@ -6,6 +6,7 @@ description: Own full delivery of a live GitHub issue through verified merge and
 # Work Issue
 
 Follow [the contract](../../CONTRACT.md). The issue owns intake and the PR owns delivery evidence.
+Apply the [closing test](../../../docs/BACKLOG.md#for-agents) before creating any issue.
 Read live acceptance, comments, artifacts and linked work. Reconcile prior and partial deliveries,
 branches and competing PRs before pickup with the [dispatch authority](../../../docs/DELEGATION.md#dispatch-authority).
 Verify remote identity before mutation and connected environment before production claims.
@@ -33,7 +34,8 @@ except for p0 owner orders and QA issues, which [keep `Refs`](../../../docs/DELE
 Partial delivery keeps `Refs #N` and never closes the issue, including work needing
 post-merge observation. Inspect rendered descriptions and commit messages, since even negated closing
 prose can close issues. Verify merge/SHA and cleanup when merged, and actual
-issue state and closing reference. Unobservable required conditions remain open.
+issue state and closing reference. Unobservable required conditions remain open;
+a fix issue's post-merge observation is one clean run ([fix issues](../../../docs/BACKLOG.md#for-agents)).
 Follow the linked safeguards when [partial delivery auto-closes the issue](reference.md#premature-closure),
 for [findings after completed acceptance](reference.md#late-findings), and for
 [monitoring after shipped acceptance or deferred work](reference.md#monitoring-and-deferred-work).
