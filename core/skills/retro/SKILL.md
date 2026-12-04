@@ -34,10 +34,11 @@ description: Judge recent workflow changes and choose at most one next change in
    most one change for the evidenced constraint under
    [Workflow health](../../../docs/DELEGATION.md#team-roles), or none when the case is weak.
    The commissioner records the change, script target, two script guards, review date,
-   revert action and install marker on the issue whose problem the change addresses,
-   opening one under the [closing test](../../../docs/BACKLOG.md#for-agents) if none exists,
-   and sets a one-time scheduled task for the review date. Never open an issue
-   only to hold a review date.
+   revert action and install marker on the issue whose problem the change addresses
+   or, if there is none, on the weekly retro issue (the issue that commissions
+   that week's retro, closed when its verdicts are recorded), and sets a one-time
+   scheduled task for the review date. Never open an issue only to hold a review
+   date; any new issue must pass the [closing test](../../../docs/BACKLOG.md#for-agents).
 
 Return the verdicts, defect referrals and at most one proposed change to the
 commissioner, who records the verdicts and referrals and issues any orders.
