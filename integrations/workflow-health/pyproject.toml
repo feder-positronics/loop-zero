@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loopzero-workflow-health"
+version = "0.1.0"
+description = "Collect workflow and delivery health readings"
+readme = "README.md"
+requires-python = ">=3.14"
+
+[project.scripts]
+loopzero-workflow-health = "loopzero_workflow_health.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopzero_workflow_health"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,271 @@
+import base64
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from loopzero_workflow_health import cli
+from loopzero_workflow_health.config import parse
+from loopzero_workflow_health.delivery import collect, lease
+from loopzero_workflow_health.github import GitHubError, timestamp
+
+NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
+CONFIG = """\
+[[scheduled]]
+workflow = "release-parity-check.yml"
+branch = "main"
+max_age_hours = 8
+failure_threshold = 2
+
+[delivery]
+candidate_workflow = "ci.yml"
+candidate_branch_prefix = "mergify/merge-queue/"
+policy_workflows = ["eligibility.yml"]
+excluded_pr_authors = ["mergify[bot]"]
+"""
+
+
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz)
+
+
+def run_record(age, conclusion="success"):
+    return {
+        "id": age, "created_at": timestamp(NOW - timedelta(hours=age)),
+        "conclusion": conclusion, "html_url": f"https://github.com/acme/demo/actions/runs/{age}",
+    }
+
+
+class GitHubStub:
+    def __init__(self):
+        self.runs = []
+        self.issues = []
+        self.writes = []
+        self.config = CONFIG
+        self.fail_scheduled = False
+
+    def request(self, path="", *, method="GET", params=None, payload=None):
+        if method != "GET":
+            return self.write(method, path, payload)
+        if path == "":
+            return {"default_branch": "trunk"}
+        if path == "contents/health.toml":
+            assert params == {"ref": "trunk"}
+            return {"encoding": "base64", "type": "file",
+                    "content": base64.b64encode(self.config.encode()).decode()}
+        if path == "actions/workflows/release-parity-check.yml/runs":
+            assert params == {"branch": "main", "event": "schedule", "status": "completed",
+                              "per_page": 2}
+            if self.fail_scheduled:
+                raise GitHubError("scheduled query failed")
+            return {"workflow_runs": self.runs}
+        if path == "actions/runs":
+            return {"total_count": 0, "workflow_runs": []}
+        if path == "pulls":
+            return []
+        if path == "issues" and method == "GET":
+            assert params["state"] == "open"
+            return [issue for issue in self.issues if issue["state"] == "open"]
+        pytest.fail(f"unexpected call {method} {path}")
+
+    def write(self, method, path, payload):
+        self.writes.append((method, path))
+        if path == "issues" and method == "POST":
+            self.issues.append({
+                "number": len(self.issues) + 1, "state": "open", "user": {"type": "Bot"}, **payload,
+            })
+            return self.issues[-1]
+        if path.startswith("issues/") and method == "PATCH":
+            assert set(payload) == {"body"}
+            self.issues[int(path.split("/")[1]) - 1].update(payload)
+            return self.issues[int(path.split("/")[1]) - 1]
+        pytest.fail(f"unexpected call {method} {path}")
+
+
+@pytest.fixture
+def invocation(tmp_path, monkeypatch):
+    client = GitHubStub()
+    monkeypatch.setattr(cli, "GitHub", lambda _repo: client)
+    monkeypatch.setattr(cli, "datetime", Clock)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    output = tmp_path / "readings.json"
+    call = ["run", "--repo", "acme/demo", "--readings", str(output)]
+    return client, output, call
+
+
+def test_stale_rerun_reuses_issue_and_updates_changed_evidence(invocation):
+    client, output, call = invocation
+    client.runs = [run_record(10)]
+    assert cli.main(call) == 0
+    assert client.writes == [("POST", "issues")]
+    reading = json.loads(output.read_text())
+    assert reading["generated_at"] == "2026-12-04T12:00:00Z"
+    assert reading["scheduled"][0]["status"] == "stale"
+    assert reading["scheduled"][0]["age_hours"] == 10
+    assert reading["scheduled"][0]["latest_run"]["id"] == 10
+    assert client.issues[0]["body"].startswith("<!-- loopzero:workflow-health:")
+    assert cli.main(call) == 0
+    assert client.writes == [("POST", "issues")]
+
+    client.runs = [run_record(9)]
+    assert cli.main(call) == 0
+    assert client.writes[-1] == ("PATCH", "issues/1")
+    assert "/actions/runs/9" in client.issues[0]["body"]
+    client.runs = [run_record(1)]
+    assert cli.main(call) == 0
+    assert "**ok**" in client.issues[0]["body"]
+    assert client.issues[0]["state"] == "open"
+    assert len(client.issues) == 1
+
+
+def test_outside_issue_author_cannot_claim_marker(invocation):
+    client, _, call = invocation
+    assert cli.main(call) == 0
+    body = client.issues[0]["body"]
+    client.issues[0].update(user={"type": "User"}, author_association="NONE")
+    assert cli.main(call) == 0
+    assert client.writes == [("POST", "issues"), ("POST", "issues")]
+    assert client.issues[0]["body"] == body
+
+
+@pytest.mark.parametrize(
+    ("runs", "status", "issue_count"),
+    [
+        ([run_record(1)], "ok", 0),
+        ([run_record(1, "failure"), run_record(2)], "ok", 0),
+        ([run_record(1, "failure"), run_record(2, "cancelled")], "failing", 1),
+        ([], "stale", 1),
+        ([run_record(8)], "ok", 0),
+    ],
+    ids=["success", "isolated-failure", "threshold", "never-ran", "age-boundary"],
+)
+def test_watch_status(invocation, runs, status, issue_count):
+    client, output, call = invocation
+    client.runs = runs
+    assert cli.main(call) == 0
+    row = json.loads(output.read_text())["scheduled"][0]
+    assert row["status"] == status
+    assert row["conclusion"] == (runs[0]["conclusion"] if runs else None)
+    assert len(client.issues) == issue_count
+
+
+def test_dry_run_uses_local_config_and_writes_readings(invocation):
+    client, output, call = invocation
+    client.config = ""
+    output.write_text("previous reading")
+    config = output.with_name("override.toml")
+    config.write_text(CONFIG)
+    assert cli.main([*call, "--config", str(config), "--dry-run"]) == 0
+    assert json.loads(output.read_text())["scheduled"][0]["status"] == "stale"
+    assert client.writes == []
+
+
+@pytest.mark.parametrize(
+    ("wrong", "error"),
+    [
+        ("failure_threshold = true", "scheduled[0].failure_threshold must be"),
+        ("max_age_hours = nan", "scheduled[0].max_age_hours must be"),
+        ('workflow = "../ci.yml"', "scheduled[0].workflow has an invalid value"),
+        ("failure_threshold = 2\nextra = 1", "scheduled[0] has unknown key extra"),
+    ],
+)
+def test_bad_config(invocation, capsys, wrong, error):
+    client, output, call = invocation
+    field = wrong.partition(" = ")[0]
+    original = next(row for row in CONFIG.splitlines() if row.startswith(f"{field} = "))
+    client.config = CONFIG.replace(original, wrong)
+    assert cli.main(call) == 1
+    assert error in capsys.readouterr().err
+    assert not output.exists()
+    assert client.writes == []
+
+
+def test_scheduled_api_failure_preserves_previous_reading(invocation):
+    client, output, call = invocation
+    client.fail_scheduled = True
+    output.write_text("previous reading")
+    assert cli.main(call) == 1
+    assert output.read_text() == "previous reading"
+    assert client.writes == []
+
+
+class DeliveryStub:
+    def request(self, path, *, params):
+        if path == "actions/runs":
+            rows = [
+                {**run_record(3), "path": ".github/workflows/ci.yml",
+                 "head_branch": "mergify/merge-queue/main/pr-1"},
+                {**run_record(4, "failure"), "path": ".github/workflows/ci.yml",
+                 "head_branch": "mergify/merge-queue/main/pr-2"},
+                {**run_record(5), "path": ".github/workflows/eligibility.yml"},
+                {**run_record(6), "path": ".github/workflows/unpriced.yml"},
+            ]
+            return {"total_count": 4, "workflow_runs": rows}
+        if path == "pulls":
+            return [
+                {"number": number, "created_at": timestamp(NOW - timedelta(hours=20)),
+                 "merged_at": timestamp(NOW - timedelta(hours=3)),
+                 "updated_at": timestamp(NOW), "user": {"login": author}}
+                for number, author in [(1, "dev"), (2, "dev"), (3, "mergify[bot]")]
+            ]
+        if path.endswith("/timeline"):
+            ready_ago = 5 if path == "issues/1/timeline" else 7
+            return [{"event": "ready_for_review",
+                     "created_at": timestamp(NOW - timedelta(hours=ready_ago))}]
+        if path.endswith("/jobs"):
+            assert params["filter"] == "all"
+            label = {
+                "actions/runs/3/jobs": "blacksmith-4vcpu-ubuntu-2404-arm",
+                "actions/runs/4/jobs": "self-hosted",
+                "actions/runs/5/jobs": "ubuntu-slim",
+            }[path]
+            return {"total_count": 1, "jobs": [
+                {"id": 1, "conclusion": "success", "runner_id": 42, "labels": [label],
+                 "started_at": timestamp(NOW - timedelta(seconds=70)),
+                 "completed_at": timestamp(NOW)},
+            ]}
+        if path == "actions/variables":
+            return {"variables": [{"name": "LEASE", "value": '{"expires_at":"2026-12-04T11:00:00Z"}'}]}
+        pytest.fail(f"unexpected call {path}")
+
+
+def test_delivery_figures():
+    settings = parse(CONFIG + 'lease_variable = "LEASE"\n').delivery
+    report = collect(DeliveryStub(), "acme/demo", settings, NOW)
+    assert report["complete"] is True
+    assert report["coverage_start"] == "2026-12-03T10:00:01Z"
+    assert report["coverage_end"] == "2026-12-04T10:00:00Z"
+    assert report["status"] == "below target"
+    assert report["candidate_first_pass_rate"] == 0.5
+    assert report["cost_per_merge_usd"] == 0.007
+    assert report["workflow_runs_per_merge"] == 2
+    assert report["merge_latency_p50_hours"] == 3
+    assert report["merge_latency_p90_hours"] == 3.8
+    assert report["self_hosted_jobs"] == 1
+    assert report["self_hosted_minutes"] == 1.167
+    assert report["github_rest_requests"] == 8
+    assert report["production_lease"]["lease"] == "expired"
+
+
+def test_lease_found_on_later_variables_page():
+    class Variables:
+        def request(self, path, params=None):
+            assert path == "actions/variables" and params["per_page"] == 30
+            if params["page"] == 1:
+                return {"variables": [{"name": f"OTHER_{index}", "value": "x"} for index in range(30)]}
+            return {"variables": [{"name": "LEASE", "value": '{"expires_at":"2026-12-04T11:00:00Z"}'}]}
+
+    settings = parse(CONFIG + 'lease_variable = "LEASE"\n').delivery
+    observed = lease(Variables().request, settings, NOW - timedelta(hours=2))
+    assert observed["lease"] == "active"
+
+
+def test_delivery_budget_caps_requests():
+    settings = parse(CONFIG + "request_budget = 1\n").delivery
+    report = collect(DeliveryStub(), "acme/demo", settings, NOW)
+    assert report["github_rest_requests"] == 1
+    assert report["complete"] is False
+    assert report["incomplete_reasons"] == ["request_budget_exceeded"]
+    assert report["cost_per_merge_usd"] is None
