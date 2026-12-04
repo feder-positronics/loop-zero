@@ -429,6 +429,12 @@ It switches consumer runner lanes through repository Actions variables and
 can read a configured host spend log for status. It supplies no delivery
 evidence.
 
+The optional [workflow health integration](../integrations/workflow-health/README.md)
+reads consumer configuration and GitHub workflow and delivery records through
+its own CLI. It writes local readings for operations views and owns the
+evidence in marked scheduled-workflow problem issues. People own issue
+closure. Delivery readiness and merge do not consume its readings.
+
 ## Direction and historical evidence
 
 The [September 24 architecture note](design/2026-09-24-delivery-system-architecture.md)

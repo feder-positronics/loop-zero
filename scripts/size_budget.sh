@@ -9,6 +9,8 @@ set -euo pipefail
 SRC_CAP=8290
 ROUTER_CAP=400
 ROUTER_TESTS_CAP=300
+WORKFLOW_HEALTH_CAP=800
+WORKFLOW_HEALTH_TESTS_CAP=380
 TESTS_CAP=14025
 CORE_DOCS_CAP=1500
 DELEGATION_DOC_CAP=660
@@ -40,6 +42,8 @@ report() { # name path cap ext_re
 report src src/loopzero "$SRC_CAP" '\.py$'
 report runner_router integrations/runner-router/src "$ROUTER_CAP" '\.py$'
 report runner_router_tests integrations/runner-router/tests "$ROUTER_TESTS_CAP" '\.py$'
+report workflow_health integrations/workflow-health/src "$WORKFLOW_HEALTH_CAP" '\.py$'
+report workflow_health_tests integrations/workflow-health/tests "$WORKFLOW_HEALTH_TESTS_CAP" '\.py$'
 report tests tests "$TESTS_CAP" '\.py$'
 report core_docs core "$CORE_DOCS_CAP" '\.md$'
 report delegation_doc docs/DELEGATION.md "$DELEGATION_DOC_CAP" '\.md$'
