@@ -20,9 +20,14 @@ yields. Await an entry signal or observe the waiter. Release it explicitly and j
 ## TIME
 
 An hourly limit test returned an acceptance after crossing the hour. Trace wall clocks, monotonic deadlines
-and bucket calculations in fixtures, code and assertions. An already-expired value stays expired as time
-advances. Flag reads that can cross a boundary. Seed and evaluate from one fixed instant. Step the clock
+and bucket calculations in fixtures, code, assertions and real services. An already-expired value stays expired
+as time advances. Flag reads that can cross a boundary. Seed and evaluate from one fixed instant. Step the clock
 across expiry or rollover.
+
+A cooldown test read Redis `PTTL` right after `SET PX 1000` and got 999 about once in 450 reads. Faking the app
+clock does not control a real service's clock: TTLs, database `now()` and token expiry run on that service's
+time and round to its unit. Assert a two-sided bound such as `0 <= PTTL <= 1000`, which still fails on a missing
+key or expiry, or the value you sent, never equality with a value the service derives from its own clock.
 
 ## LOAD
 
