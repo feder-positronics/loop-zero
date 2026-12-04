@@ -16,8 +16,10 @@ a sleep.
   denial, isolation, validation, transitions and failures. Assert observable behavior with an independently
   derived expected result (the oracle). Mock calls, snapshots, internal steps and copied logic alone are insufficient.
 - Treat fixture work (startup, seeding, migrations, mounts) as test cost. Use cheap faithful producers or
-  model the public data and behavior consumed. Share expensive immutable setup and isolate or roll back
-  mutations per case, including on failure. Measure claimed runtime savings with comparable runs.
+  model the public data and behavior consumed. Share only expensive read-only setup, never a database
+  session, transaction or savepoint across cases. Isolate or roll back mutations per case, including on
+  failure, and keep each case's own timeout. When changing a shared test helper or fixture, run or update
+  every test that uses it. Measure claimed runtime savings with comparable runs.
 - Parametrize repeated cases and keep cheap distinct cases independently selectable and reported. Cover a
   cross-product where the code couples dimensions. Otherwise vary one dimension at a time, keep every
   case named and cite the code showing independence. Group assertions on one shared setup only if it
