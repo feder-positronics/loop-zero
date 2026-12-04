@@ -184,6 +184,11 @@ launches. A claim comment is evidence, not an atomic lock: one authority per
 task prevents races.
 Do not add a claim ledger, service or label system.
 
+When a builder or coordinator claims a tracker or checklist row, append
+` — owner #<PR or thread>` to that row on the tracker at claim time.
+Link the specific row in the PR body using an issue comment or body anchor.
+Check the row when the PR merges.
+
 ### Team practices
 
 Fresh bounded runs send nothing when evidence is unchanged. Workers report deltas
