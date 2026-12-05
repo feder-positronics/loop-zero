@@ -595,3 +595,26 @@ Upgrade using existing PR evidence: first-pass acceptance, rework, elapsed time
 and observed usage. Reassess serious failures immediately; prefer repeated
 evidence to isolated costs. Add no ledger, spending quota or automatic
 benchmark gate.
+
+### Documentation, prompts and iterative optimization
+
+Apply the same writer–designer discipline to human docs, skills and model prompts:
+
+- **Route by craft, not habit.** Draft human documentation and rewrites of
+  architecture guides with **Gemini 4 Neon** (high, direct) or **Claude Opus 5.5**
+  (`design`, delegated), then have **GPT-6.2 Astra** (`deep`) verify invariants
+  and tighten phrasing cross-family. Draft model-facing instructions with
+  **GPT-6.2 Astra** (`deep`) or **Gemini 4 Neon** (high, direct). Keep
+  **GPT-6.2 Sol** off documentation and prompt writing (measured flat-prose and
+  nuance-wall failure mode).
+- **Optimize one bottleneck at a time.** Start from an observed wrong decision,
+  rework or prose wall, never a speculative rewrite.
+- **Invariants are a pass/fail floor, not a scoreboard.** Dropping a safety or
+  authority invariant blocks adoption; cramming extra minor caveats earns no
+  credit.
+- **Measure behavior and scannability, never self-judge.** For human docs, check
+  10-second scan clarity, max prose block size and cold-reader first action. For
+  model prompts, replay frozen fixtures (normal case, prompt injection, missing
+  evidence and valid edge cases) on the native route before adoption. Always use
+  a cross-family reviewer; keep a change only when clarity or verdicts improve
+  with every invariant intact.
