@@ -59,7 +59,7 @@
         --border: #30363d;
         --ring: #60a5fa;
         --primary: #3b82f6;
-        --primary-foreground: #ffffff;
+        --primary-foreground: #0d1117;
         --accent: #60a5fa;
         --accent-surface: #172554;
         --destructive: #f87171;
@@ -1742,9 +1742,9 @@
 
         const out = document.getElementById('budget-outcome');
         if (b.conflictOutcome === 'changes') {
-          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if queued (loopzero merge --cancel) and confirm removal before editing or closing, then open a replacement PR via loopzero pr.';
+          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if requested or queued (loopzero merge --cancel), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
         } else if (b.round >= 3 && !b.conflictUsed && b.ordinaryApprovedAt === null) {
-          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if queued (loopzero merge --cancel) and confirm removal before editing or closing, then open a replacement PR via loopzero pr.';
+          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if requested or queued (loopzero merge --cancel), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
         } else if (b.lane >= 3) {
           out.textContent = 'Outcome: Exit 4 (no reviewer). Restore a configured reviewer and retry, or report the blocker.';
         } else if (b.conflictOutcome === 'approved' || (b.ordinaryApprovedAt !== null && !b.conflictUsed)) {
@@ -1856,7 +1856,7 @@
           const b = state.budget;
           if (b.conflictUsed && b.conflictOutcome === null) {
             b.conflictOutcome = 'changes';
-            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head or confirm queue removal before editing/closing for a replacement PR.');
+            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head, or withdraw if requested or queued (loopzero merge --cancel), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.');
           } else if (!b.conflictUsed && b.ordinaryApprovedAt === null && b.round < 3) {
             const label = ['Primary', 'Delta 1', 'Delta 2'][b.round];
             b.round += 1;
