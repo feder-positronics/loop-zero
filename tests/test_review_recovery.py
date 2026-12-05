@@ -168,7 +168,40 @@ def test_accepted_publication_recovers_saved_verdict(wt, gh, fake_bin, monkeypat
         assert sum(call["argv"][:2] == files for call in gh.calls) == 2
 
 
-@pytest.mark.parametrize("change", ["body", "comment", "location", "publisher", "pending",
+@pytest.mark.parametrize("family", ["claude", "codex"])
+@pytest.mark.parametrize("timing", ["during-review", "before-repost"])
+def test_changed_delta_base_blocks_publication(wt, gh, fake_bin, monkeypatch, capsys, family, timing):
+    if family == "codex":
+        git(wt, "commit", "--amend", "-qm", "feature\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
+        support._fake_codex(fake_bin, json.dumps(APPROVE))
+    primary = rev(head_of(wt), "primary", state="CHANGES_REQUESTED")
+    support.commit_file(wt, "feature.py", "print('fixed')\n", "first repair")
+    delta = rev(head_of(wt), "delta")
+    support.commit_file(wt, "feature.py", "print('fixed again')\n", "second repair")
+    head = support.prepare_review(wt, gh, fake_bin, history=[primary, delta])
+    changed = [primary, dict(delta, state="DISMISSED")]
+    if timing == "during-review":
+        original = cli._run_review
+
+        def review(*args, **kwargs):
+            result = original(*args, **kwargs)
+            gh.respond(reviews_key(), changed)
+            return result
+
+        monkeypatch.setattr(cli, "_run_review", review)
+        expect_cli(capsys, 1, "review", stderr_contains=("round changed",))
+    else:
+        with monkeypatch.context() as interruption:
+            interruption.setattr(github, "post_review", Mock(side_effect=KeyboardInterrupt))
+            expect_cli(capsys, 130, "review")
+        gh.respond(reviews_key(), changed)
+    saved = json.loads(cli._review_file(wt, head, "delta").read_text())
+    assert (saved["family"], saved["base"]) == (family, delta["commit_id"])
+    expect_cli(capsys, 1, "review", "--repost", stderr_contains=("round or base changed",))
+    assert write_count(gh) == 0
+
+
+@pytest.mark.parametrize("change", ["body", "comment", "location", "untrusted", "pending",
                                      "dismissed", "newer", "duplicates", "bad_page", "auth", "quota",
                                      "head", "comment_page", "kind", "wrong_head"])
 @pytest.mark.parametrize("failure", ["lost-reply", "interrupt"])
@@ -179,7 +212,6 @@ def test_recovery_requires_exact_live_publication(wt, gh, fake_bin, monkeypatch,
             "body": (row, {"body": row["body"] + "\nchanged"}),
             "comment": (comments[0], {"body": comments[0]["body"] + "changed"}),
             "location": (comments[0], {"line": 99}),
-            "publisher": (row["user"], {"login": "another-publisher"}),
             "pending": (row, {"state": "PENDING"}),
             "dismissed": (row, {"state": "DISMISSED"}),
             "kind": (row, {"body": row["body"].replace("kind=delta", "kind=primary")}),
@@ -188,6 +220,8 @@ def test_recovery_requires_exact_live_publication(wt, gh, fake_bin, monkeypatch,
         if change in edits:
             target, update = edits[change]
             target.update(update)
+        elif change == "untrusted":
+            rows.append(dict(row, id=18, user={"login": "another-publisher"}))
         elif change in {"newer", "duplicates"}:
             state = "PENDING" if change == "newer" else row["state"]
             rows.append(dict(row, id=18, state=state))
@@ -205,7 +239,20 @@ def test_recovery_requires_exact_live_publication(wt, gh, fake_bin, monkeypatch,
             else:
                 gh.respond(reviews_key(2), None)
     lost_reply(wt, gh, fake_bin, monkeypatch, kind="delta", verdict=5, mutate=mutate, failure=failure)
-    recover(capsys, failure, 5 if change == "duplicates" else 1)
+    recover(capsys, failure, 5 if change in {"duplicates", "untrusted"} else 1)
+    assert write_count(gh) == 1
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_legacy_delta_without_base_can_only_confirm_exact_publication(wt, interrupt_review, gh, capsys, accepted):
+    prior = head_of(wt)
+    _, path = interrupt_review(kind="delta")
+    saved = json.loads(path.read_text())
+    del saved["base"]
+    path.write_text(json.dumps(saved))
+    if not accepted:
+        gh.respond(reviews_key(), [rev(prior, "primary")])
+    expect_cli(capsys, 0 if accepted else 1, "review", "--repost")
     assert write_count(gh) == 1
 
 

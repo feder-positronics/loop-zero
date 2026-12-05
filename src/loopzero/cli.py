@@ -222,16 +222,17 @@ class Marker:
     head: str
     kind: str
     state: str
+    usable: bool
 
 
-def _pr_markers(reviews: list[dict], head: str,
+def _pr_markers(reviews: list[dict],
                 publishers: tuple[str, ...] = (), *, repo: str = "", number: int = 0) -> list[Marker]:
     """Trusted publisher markers on their named commits across the PR."""
     found: list[Marker] = []
     trusted = {login.casefold() for login in publishers}
     for review in reviews:
         body = review.get("body") or ""
-        if not eligibility.review_projection(review, head, repo, number)[0] and any(
+        if not eligibility.review_projection(review, review.get("commit_id") or "", repo, number)[0] and any(
                 runners.codex_fatal_startup(item) for item in eligibility.review_envelopes(body)):
             continue
         match = eligibility.leading_marker(body)
@@ -243,7 +244,8 @@ def _pr_markers(reviews: list[dict], head: str,
             trusted = {github.login().casefold()}
         if eligibility.review_login(review) not in trusted:
             continue
-        found.append(Marker(match.group(1), match.group(2), review.get("state") or ""))
+        usable = eligibility.eligible_review(reviews, match[1], tuple(trusted), repo=repo, number=number) is review
+        found.append(Marker(match[1], match[2], review.get("state") or "", usable))
     return found
 
 
@@ -263,9 +265,11 @@ def _decide_kind(markers: list[Marker], head: str) -> tuple[str, str | None]:
         raise CliError("review cap reached: resolve findings and run `loopzero ready`, or open a replacement PR")
     if current:
         raise CliError(f"head {head[:12]} already has a {current.kind} review; run `loopzero ready`")
-    if not (primary := next((marker for marker in markers if marker.kind == "primary"), None)):
+    if not any(marker.kind == "primary" for marker in markers):
         return "primary", None
-    return "delta", next((m.head for m in reversed(rounds.values()) if m.state != "DISMISSED"), primary.head)
+    if reviewed := next((m.head for m in reversed(rounds.values()) if m.usable), None):
+        return "delta", reviewed
+    raise CliError("no eligible delta baseline remains; open a replacement PR for a fresh review")
 
 
 def _conflict_delta_base(config: Config, pr: github.PR, head: str, reviews: list[dict],
@@ -287,7 +291,7 @@ def _conflict_delta_base(config: Config, pr: github.PR, head: str, reviews: list
 
 def _select_review_round(config: Config, pr: github.PR, head: str, reviews: list[dict]) -> tuple[str, str | None]:
     publishers = config.review_publishers
-    markers = _pr_markers(reviews, head, publishers, repo=config.repo, number=pr.number)
+    markers = _pr_markers(reviews, publishers, repo=config.repo, number=pr.number)
     if reviewed := _conflict_delta_base(config, pr, head, reviews, markers, publishers):
         return "delta", reviewed
     return _decide_kind(markers, head)
@@ -338,7 +342,7 @@ def _readiness(
         result = dataclasses.replace(result, ready=not reasons, reasons=reasons)
     review_reason = review_blocker or github.MISSING_REVIEW_REASON
     if review_reason in result.reasons:
-        markers = _pr_markers(reviews, head, publishers, repo=config.repo, number=pr.number)
+        markers = _pr_markers(reviews, publishers, repo=config.repo, number=pr.number)
         if _review_cap_spent(markers) and (review_blocker or all(marker.head != head for marker in markers)):
             if _conflict_delta_base(config, pr, head, reviews, markers, publishers):
                 exhausted = f"Run `loopzero review` for the available conflict-resolution delta on {head[:12]}."
@@ -950,13 +954,12 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
         # Exact read-back above may confirm an older published note; a new post needs the current form.
         if result.fallback and not _published_fallback(result.fallback, candidates, excluded):
             raise CliError("saved fallback note is not in the published form. Run `loopzero review` without `--repost`.")
-        allowed, reviewed = _select_review_round(config, pr, head, reviews)
-        if allowed != kind:
-            raise CliError("saved review kind differs from the remaining review budget. Run `loopzero review` without `--repost`.")
-        _delta_patch(wt, config, reviewed, head, pr.number)
+        if _select_review_round(config, pr, head, reviews) != (kind, result.base):
+            raise CliError("saved review round or base changed. Run `loopzero review` without `--repost`.")
+        _delta_patch(wt, config, result.base, head, pr.number)
     else:
         default_reviewer = args.model is None and args.effort is None
-        if default_reviewer and _has_recoverable_review(wt, config, head, kind, publication_context):
+        if default_reviewer and _has_recoverable_review(wt, config, head, kind, reviewed, publication_context):
             raise CliError(f"saved {kind} review for {head[:12]}; run `loopzero review --repost`")
         if problem := _check_report_problem(wt, report := _load_report(wt), config, head, require_pass=False):
             raise CliError(problem)
@@ -988,7 +991,7 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
     with github.pr_lock(config.repo, pr.number):
         try:  # a refused token or a GitHub error here leaves the saved review to --repost
             token = _refresh_publisher_token(token, publisher)
-            _require_open_review_round(config, pr, head, kind)
+            _require_open_review_round(config, pr, head, kind, result.base)
         except (github.GhError, _proc.ProcTimeout, CliError) as exc:
             raise CliError(f"{exc} | review saved at {path}; run `loopzero review --repost`") from exc
         try:
@@ -1022,18 +1025,18 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
     return _review_verdict(result)
 
 
-def _require_open_review_round(config: Config, pr: github.PR, head: str, kind: str) -> None:
+def _require_open_review_round(config: Config, pr: github.PR, head: str, kind: str, base: str | None = None) -> None:
     pr = github.pr_view(config.repo, pr.number)
     if pr.head_sha != head:
         raise CliError("PR head moved during the review; pull it and rerun `loopzero review`")
     if pr.state != "OPEN" or pr.base_ref != config.base_branch:
         raise CliError(f"PR is {pr.state.lower()} targeting {pr.base_ref}, not open against {config.base_branch}. Reopen or retarget it on GitHub, then run `loopzero review --repost`.")
     reviews = _pr_reviews(config.repo, pr.number)
-    markers = _pr_markers(reviews, head, config.review_publishers, repo=config.repo, number=pr.number)
+    markers = _pr_markers(reviews, config.review_publishers, repo=config.repo, number=pr.number)
     if any(marker.kind == kind and marker.head == head for marker in markers):
         raise CliError(f"the {kind} review round is already taken; run loopzero ready")
-    if _select_review_round(config, pr, head, reviews)[0] != kind:
-        raise CliError("review round changed during publication; run loopzero review again")
+    if _select_review_round(config, pr, head, reviews) != (kind, base):
+        raise CliError("review round changed during publication (kind or base); run loopzero review again")
 
 
 def _refresh_publisher_token(token: str, publisher: str) -> str:
@@ -1083,12 +1086,14 @@ def _matches_publication(result: ReviewResult, publication: dict) -> bool:
 
 
 def _has_recoverable_review(
-    wt: Path, config: Config, head: str, kind: str, publication: dict,
+    wt: Path, config: Config, head: str, kind: str, base: str | None, publication: dict,
 ) -> bool:
     if not _review_file(wt, head, kind).exists() or _review_file(wt, head, "delta" if kind == "primary" else "primary").exists():
         return False
     try:
         result, _ = _load_review(wt, head, kind, publication=publication)
+        if result.base != base:
+            return False
         candidates, excluded = _repost_reviewer_families(wt, config, head, result)
         return (not result.fallback or _published_fallback(result.fallback, candidates, excluded)) and _matches_publication(result, publication)
     except (CliError, runners.RunnerBadOutput):
@@ -1135,7 +1140,8 @@ def _comparable_body(body: str) -> str:
 def _confirm_review(wt: Path, config: Config, pr: github.PR, result: ReviewResult,
                     publisher: str, reviews: list[dict]) -> bool:
     """Confirm an exact live publication; absence authorizes no automatic write."""
-    trusted = config.review_publishers or (publisher,)
+    trusted = {name.casefold() for name in (config.review_publishers or (publisher,))}
+    reviews = [r for r in reviews if eligibility.review_login(r) in trusted]
     # A publication starts with its marker; a review merely quoting the marker text is not one.
     evidence = [r for r in reviews if (marker := eligibility.leading_marker(r.get("body") or ""))
                 and result.head in (r.get("commit_id"), marker.group(1))]
@@ -1144,8 +1150,8 @@ def _confirm_review(wt: Path, config: Config, pr: github.PR, result: ReviewResul
         raise CliError("PR changed during publication recovery")
     if not evidence:
         return False
-    if (publisher.casefold() not in {name.casefold() for name in trusted}
-            or eligibility.eligible_review(reviews, result.head, trusted, repo=config.repo, number=pr.number) is None):
+    if (publisher.casefold() not in trusted
+            or eligibility.eligible_review(reviews, result.head, tuple(trusted), repo=config.repo, number=pr.number) is None):
         raise CliError("publication is revoked, pending or untrusted")
     payloads = github.review_payloads(config.repo, pr.number, result.head, result, _review_formats(result))
     states = {"COMMENTED", "APPROVED" if result.verdict == "approve" else "CHANGES_REQUESTED"}
@@ -1170,7 +1176,7 @@ def _confirm_review(wt: Path, config: Config, pr: github.PR, result: ReviewResul
                                    and all(c.get(k) is None or c.get(k) == s.get(k) for k in ("line", "side"))
                                    for s in expected["comments"]) for c in comments)):
             raise CliError("review finding contents or locations differ from saved publication")
-    if _pr_reviews(config.repo, pr.number) != reviews:
+    if [r for r in _pr_reviews(config.repo, pr.number) if eligibility.review_login(r) in trusted] != reviews:
         raise CliError("review evidence changed during publication recovery")
     fresh = github.pr_view(config.repo, pr.number)
     if (fresh.head_sha != result.head or fresh.state != "OPEN" or fresh.base_ref != pr.base_ref
@@ -1268,7 +1274,7 @@ def _run_review(  # noqa: C901 - reviewer fallback across families
                 chunk_results = [launch(diff=chunk, chunk=(index, len(chunks)))
                                  for index, chunk in enumerate(chunks, 1)]
                 result = runners.merge_reviews(chunk_results)
-            return dataclasses.replace(result, fallback=fallback)
+            return dataclasses.replace(result, fallback=fallback, base=reviewed)
         except RUNNER_FAILURES as exc:
             reason, detail, fallback_reason = _review_failure(family, exc)
             errors[family] = detail, exc.tail if isinstance(exc, runners.RunnerMalformedOutput) else ""
@@ -1366,8 +1372,11 @@ def _load_review(
         raise CliError(f"no saved {kind} review for {head[:12]} at {path}. Run `loopzero review` without `--repost`.") from None
     except (KeyError, OSError, TypeError, ValueError) as exc:
         raise CliError(f"{path} is not runner-produced: invalid saved review. Run `loopzero review` without `--repost`.") from exc
-    if not runners.validate_runner_result(result):
+    valid, evidence = runners._validated_evidence(result)
+    if not valid:
         raise CliError(f"{path} is not runner-produced: provenance/envelope mismatch. Run `loopzero review` without `--repost`.")
+    if kind == "delta" and evidence is not None:
+        result = dataclasses.replace(result, base=evidence["calls"][0]["base"])
     return result, saved_publication
 
 
@@ -2106,7 +2115,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
     _print_display(f"pr:       #{pr.number} {pr.url} ({'draft' if pr.is_draft else 'ready'}, {pr.state})")
     reviews = [] if problem else _pr_reviews(config.repo, pr.number, dates=(dates := []))
-    markers = [] if problem else _pr_markers(reviews, head, config.review_publishers, repo=config.repo, number=pr.number)
+    markers = [] if problem else _pr_markers(reviews, config.review_publishers, repo=config.repo, number=pr.number)
     summary = "not evaluated" if problem else "none on this PR"
     if latest := next(reversed(markers), None):
         summary = f"{latest.kind} on {latest.head[:12]} ({latest.state.lower() or 'posted'})"

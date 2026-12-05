@@ -964,6 +964,26 @@ def test_unverifiable_inputs_run_fresh(git_repo, bwrap_log, fetched_base, monkey
         assert any("workflow.toml: checks.inputs" in m and repr(paths) in m for m in messages)
 
 
+def test_external_symlink_forces_fresh_check(git_repo, bwrap_log, fetched_base, monkeypatch, capsys):
+    target = git_repo.parent / "external"
+    target.write_text("pass\n")
+    (git_repo / "linked").symlink_to(target)
+    git(git_repo, "add", "linked")
+    git(git_repo, "commit", "-qm", "Declare linked check input")
+    command = "grep -qx pass linked"
+    config = make_config(checks=(command,), inputs={command: ("linked",)})
+    monkeypatch.setattr(cli, "_context", lambda args: (git_repo, config))
+    monkeypatch.setattr(cli, "_refresh_pr_checks", lambda *args: None)
+
+    assert cli.main(["check"]) == 0
+    assert cli._load_report(git_repo).results[0].input_key is None
+    target.write_text("fail\n")
+    capsys.readouterr()
+    assert cli.main(["check"]) == 1
+    assert "running:" in capsys.readouterr().out
+    assert cli._load_report(git_repo).results[0].reused_from is None
+
+
 def test_local_check_reuse_tracks_checkout_bytes(git_repo, bwrap_log, fetched_base, cache_check):
     path = git_repo / "README.md"
     command = "python3 -c 'from pathlib import Path; exit(13 in Path(\"README.md\").read_bytes())'"
