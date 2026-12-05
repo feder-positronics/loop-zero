@@ -392,7 +392,8 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
             elif mode == "120000" and stat.S_ISLNK(file_mode):
                 contents.append(hashlib.sha256(os.fsencode(os.readlink(filename))).hexdigest())
                 path = Path(filename).resolve()
-                if not path.is_relative_to(root) or path in expanded:
+                relative_target = path.relative_to(root)  # External targets cannot be keyed.
+                if path in expanded:
                     continue
                 expanded.add(path)
                 checkout = next((p for p in reversed(path.parents)
@@ -402,7 +403,7 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                 pending.extend(line.split("\t", 1) for line in reversed(linked.splitlines()))
                 # Git may omit a generated target that the check still reads.
                 if not linked and path.is_file(follow_symlinks=False):
-                    pending.append((None, str(path.relative_to(root))))
+                    pending.append((None, str(relative_target)))
             elif mode not in {None, "100644", "100755"} or not stat.S_ISREG(file_mode):
                 return None
             else:

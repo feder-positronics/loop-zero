@@ -105,3 +105,4 @@ class ReviewResult:
     chunk_count: int = 1
     effort: str | None = None
     fallback: str = ""
+    base: str | None = None  # reviewed delta baseline

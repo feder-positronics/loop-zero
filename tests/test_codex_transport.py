@@ -506,9 +506,9 @@ def test_strict_projection_types_and_bounds(field, value):
 
 def test_non_object_publisher_is_ignored_not_a_crash():
     review = row(SYNTHETIC_NATIVE)
-    assert cli._pr_markers([review], review["commit_id"], ("bot",), repo="acme/widgets", number=7)
+    assert cli._pr_markers([review], ("bot",), repo="acme/widgets", number=7)
     review["user"] = "bot"
-    assert cli._pr_markers([review], review["commit_id"], ("bot",), repo="acme/widgets", number=7) == []
+    assert cli._pr_markers([review], ("bot",), repo="acme/widgets", number=7) == []
 
 
 @pytest.mark.parametrize("rendered, publication, diagnostic", [

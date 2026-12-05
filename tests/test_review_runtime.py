@@ -122,7 +122,7 @@ def test_only_structured_fatal_host_event_is_rejected(fake_bin, tmp_path, mode):
     review = {**row, "body": body, "state": "APPROVED"}
     if mode == "projected_quote":
         assert eligibility.eligible_review([review], row["commit_id"], PUBLISHER, repo="a/b", number=1)
-    markers = cli._pr_markers([review], row["commit_id"], PUBLISHER, repo="a/b", number=1)
+    markers = cli._pr_markers([review], PUBLISHER, repo="a/b", number=1)
     accepted = mode in ("clean", "quoted", "unrelated_error", "quoted_error", "projected_quote")
     assert bool(markers) is accepted
     events = [{"type": "item.completed", "item": {
@@ -148,7 +148,7 @@ def test_retired_target_uses_ordinary_eligibility_and_budget():
         "state": "COMMENTED", "body": cli.review_marker(target, "primary") + "\n" + review_summary(target),
     }
     def markers(history):
-        return cli._pr_markers(history, target, PUBLISHER, repo=repository, number=number)
+        return cli._pr_markers(history, PUBLISHER, repo=repository, number=number)
     assert cli._decide_kind(markers(rows), target) == ("primary", None)
     assert eligibility.eligible_review(
         [*rows, replacement], target, PUBLISHER, repo=repository, number=number
@@ -164,9 +164,26 @@ def test_retired_target_uses_ordinary_eligibility_and_budget():
 
 def test_duplicate_primary_markers_on_one_head_count_as_one():
     reviewed, head = "a" * 40, "b" * 40
-    duplicate = [cli.Marker(reviewed, "primary", "COMMENTED")] * 2
-    assert cli._decide_kind([*duplicate, cli.Marker("c" * 40, "delta", "DISMISSED")], head) == ("delta", reviewed)
+    duplicate = [cli.Marker(reviewed, "primary", "COMMENTED", True)] * 2
+    assert cli._decide_kind([*duplicate, cli.Marker("c" * 40, "delta", "DISMISSED", False)], head) == ("delta", reviewed)
     with pytest.raises(cli.CliError, match="already has a primary"):
         cli._decide_kind(duplicate, reviewed)
     with pytest.raises(cli.CliError, match="review cap reached"):
-        cli._decide_kind([*duplicate, cli.Marker("c" * 40, "primary", "COMMENTED")], head)
+        cli._decide_kind([*duplicate, cli.Marker("c" * 40, "primary", "COMMENTED", True)], head)
+
+
+@pytest.mark.parametrize("state", ["CHANGES_REQUESTED", "PENDING", "DISMISSED", "invalid-projection"])
+def test_delta_baseline_requires_eligible_history(state):
+    reviewed, head = "a" * 40, "b" * 40
+    body = cli.review_marker(reviewed, "primary")
+    if state == "invalid-projection":
+        body += "\n<!-- loopzero:codex-evidence invalid -->"
+    row = {"commit_id": reviewed, "body": body, "user": {"login": PUBLISHER[0]},
+           "state": "APPROVED" if state == "invalid-projection" else state}
+    prior = dict(row, body=cli.review_marker(reviewed, "primary"), state="APPROVED")
+    markers = cli._pr_markers([prior, row], PUBLISHER)
+    if state == "CHANGES_REQUESTED":
+        assert cli._decide_kind(markers, head) == ("delta", reviewed)
+    else:
+        with pytest.raises(cli.CliError, match="no eligible delta baseline"):
+            cli._decide_kind(markers, head)
