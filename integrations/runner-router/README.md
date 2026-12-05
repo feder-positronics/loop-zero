@@ -137,9 +137,9 @@ a host budget that cannot cover the combined reserves on an idle host.
 
 Use `config.read_capacity_config(path)` to load a policy for
 `capacity.fit(config, host, lane, usage)`. Supply busy core charges and job
-counts by lane, already-online idle listener counts by lane, and sampled
-available memory in MiB. Busy jobs are already reflected in that memory
-sample. Each idle listener spends one job's CPU and memory charge and can
+counts by lane, any unattributed busy cores, already-online idle listener
+counts by lane, and sampled available memory in MiB. Busy jobs are already
+reflected in that memory sample. Each idle listener spends one job's CPU and memory charge and can
 use its lane's reserve. A new job or listener must leave the other lanes'
 unused CPU reserves and the host's memory floor free. The fit result supplies
 a boolean and a reason.
@@ -164,4 +164,6 @@ among managers sharing one private lease directory. Keep the returned lease
 open from admission through worker cleanup. A busy slot bearing the same
 broker identity replaces that listener's idle commitment. Busy managed jobs
 charge the greater of their held core charge and their configured lane cost.
-Unclassified work charges the observed total without using any lane reserve.
+Unclassified work charges its observed cores against the host budget. If the
+policy declares the adapter's configured background lane, those cores and jobs
+also count toward that lane's reserve.

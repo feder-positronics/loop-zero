@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from loopzero_runner_router.capacity import BusyUsage, Fit, HostUsage
-from loopzero_runner_router.listener import decide
+from loopzero_runner_router.listener import decide, usage
 from loopzero_runner_router.listener.leases import reserve
 from loopzero_runner_router.listener.probe import probe_source
 
@@ -43,6 +43,15 @@ def test_registration_verdict(policy, memory, busy, expected):
 
     assert decide(policy, "danio-3", "secret-free", read_usage) == expected
 
+
+@pytest.mark.parametrize(("background", "cores", "expected"), [
+    (False, 7, Fit(False, "core-budget")), (True, 2, Fit(True, "fits")),
+    (False, 3, Fit(False, "reserve:merge-queue")), (True, 3, Fit(False, "reserve:merge-queue")),
+])
+def test_unclassified_busy_slots(policy, background, cores, expected):
+    policy.write_text(POLICY + "reserve_jobs = 1\n" if background else POLICY.split("[lanes.background")[0])
+    snapshot = {"memory_mib": 120, "slots": [{"identity": None, "label": "unknown", "cores": cores}]}
+    assert decide(policy, "danio-3", "secret-free", lambda c: usage(c, snapshot, [], {}, "background")) == expected
 
 @pytest.mark.parametrize("contents", [None, "invalid", POLICY.replace("cores = 8", "cores = 3")])
 def test_unavailable_policy_does_not_read_usage(tmp_path, contents):
