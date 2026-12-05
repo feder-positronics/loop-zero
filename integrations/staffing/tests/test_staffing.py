@@ -66,8 +66,11 @@ def test_one_notice_per_excursion(sources, bounds, direction):
     assert repeat["notice"] is None  # same fill sample is not a second reading
     resample(sources[1], 45)
     second = read_staffing(REPO, *sources, previous=repeat)
+    resample(sources[1], 40)
+    older = read_staffing(REPO, *sources, previous=second)
+    assert older["notice"] is None  # an older sample never counts
     resample(sources[1], 59)
-    third = read_staffing(REPO, *sources, previous=second)
+    third = read_staffing(REPO, *sources, previous=older)
     assert first["notice"] is None
     assert second["notice"]["coordinator"] == "Lean"
     assert second["notice"]["status"] == direction
@@ -113,3 +116,11 @@ def test_unknown_staffing_key_and_incomplete_delivery(sources):
     assert "mni" not in result["target"] and result["status"] == "unknown"
     assert result["unreadable"]["workflow_health_delivery"] == "unfinished_runs"
     assert "config" in result["unreadable"]
+
+
+def test_malformed_fallback_cap_is_reported(sources):
+    sources[3].write_text('{"accounts":{"codex-main":{"value":"25"}}}', encoding="utf-8")
+    result = read_staffing(REPO, *sources)
+    assert result["census"]["by_provider_account"]["codex"]["codex-main"]["cap"] is None
+    assert "caps.codex-main" in result["unreadable"]
+    assert result["running"] == 20

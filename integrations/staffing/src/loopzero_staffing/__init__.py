@@ -61,15 +61,19 @@ def count(value):
     return value
 
 
-def account_counts(rows, fallback):
+def account_counts(rows, fallback, unreadable):
     result = {}
     for account, row in rows.items():
         provider = row.get("provider", account.partition("-")[0])
         cap, source = row.get("cap"), "census"
-        if cap is None:
-            entry = fallback.get(account)
+        if cap is None and account in fallback:
+            entry = fallback[account]
             cap = entry.get("value") if isinstance(entry, dict) else None
             cap, source = (cap, "fallback") if type(cap) is int and cap >= 0 else (None, None)
+            if cap is None:
+                unreadable[f"caps.{account}"] = "expected an object with a nonnegative integer value"
+        elif cap is None:
+            source = None
         used = row.get("used_pct")
         result.setdefault(provider, {})[account] = {
             "live": count(row["live"]),
@@ -116,7 +120,7 @@ def census(path, caps_path, now, unreadable):
                 raise ValueError("expected an account mapping")
         except INPUT_ERRORS as exc:
             unreadable["caps"] = str(exc)
-    accounts = account_counts(rows, fallback)
+    accounts = account_counts(rows, fallback, unreadable)
     total = sum(row["live"] for provider in accounts.values() for row in provider.values())
     repos, unassigned = repo_counts(row, total)
     binding = row.get("binding")
@@ -181,8 +185,9 @@ def notice_state(reading, previous):
         return {}, None
     observed = reading["census"]["observed_at"]
     same = previous_state.get("direction") == status
-    if same and previous_state.get("census_at") == observed:
-        return previous_state, None  # the same fill sample is not a second reading
+    seen = previous_state.get("census_at")
+    if same and seen and datetime.fromisoformat(observed) <= datetime.fromisoformat(seen):
+        return previous_state, None  # only a newer fill sample is a second reading
     sent = same and previous_state.get("sent", False)
     coordinator = reading["target"]["coordinator"]
     notice = None
@@ -206,7 +211,7 @@ def read_staffing(repo, config, fill, health, caps=None, *, previous=None, now=N
         if not isinstance(found, dict):
             unreadable["workflow_health_delivery"] = health_data["unavailable_reason"] or "no delivery data"
         elif found.get("complete") is False or found.get("status") == "unknown":
-            reasons = found.get("incomplete_reasons") or ["delivery status unknown"]
+            reasons = found.get("incomplete_reasons") or ["delivery incomplete"]
             unreadable["workflow_health_delivery"] = ", ".join(map(str, reasons))
     live = None
     if fill_data is not None:
