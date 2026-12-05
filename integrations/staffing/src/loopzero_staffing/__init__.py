@@ -112,12 +112,14 @@ def census(path, caps_path, now, unreadable):
     row = latest_census(path)
     limits = row["limits"]
     rows = limits["accounts"]["per_account"]
-    fallback = {}
+    fallback, caps_age = {}, None
     if caps_path and any(account.get("cap") is None for account in rows.values()):
         try:
-            fallback = json_file(caps_path)["accounts"]
+            fallback = (caps := json_file(caps_path))["accounts"]
             if not isinstance(fallback, dict):
                 raise ValueError("expected an account mapping")
+            stamp = caps.get("updated") or datetime.fromtimestamp(Path(caps_path).stat().st_mtime, UTC).isoformat()
+            caps_age = {"observed_at": stamp, "age_seconds": age_seconds(stamp, now)}
         except INPUT_ERRORS as exc:
             unreadable["caps"] = str(exc)
     accounts = account_counts(rows, fallback, unreadable)
@@ -141,6 +143,7 @@ def census(path, caps_path, now, unreadable):
         "binding": binding,
         "binding_category": binding_category(binding),
         "merge_queue": queue_counts,
+        "caps_fallback": caps_age,
     }
 
 
@@ -194,10 +197,9 @@ def notice_state(reading, previous):
             observed_time == seen_time and previous_state.get("direction") == status
         ):
             return previous_state, None  # an older or repeated fill sample is not a reading
-    if status == "unknown":
-        return previous_state if previous_state.get("sent") else {}, None
-    if status == "within":
-        return {}, None
+    newest = {"census_at": observed or seen} if observed or seen else {}  # keep the older-sample guard
+    if status in ("unknown", "within"):
+        return previous_state if status == "unknown" and previous_state.get("sent") else newest, None
     same = previous_state.get("direction") == status
     sent = same and previous_state.get("sent", False)
     coordinator = reading["target"]["coordinator"]
@@ -255,7 +257,7 @@ def persist(args):
             previous = json_file(args.output)
             if not isinstance(previous, dict) or not isinstance(previous.get("notice_state"), dict):
                 raise ValueError("invalid previous staffing reading")
-            if previous["notice_state"].get("census_at") is not None:
+            if previous.get("repo") == args.repo.lower() and previous["notice_state"].get("census_at") is not None:
                 aware_time(previous["notice_state"]["census_at"])
         except FileNotFoundError:
             result = measure(args)

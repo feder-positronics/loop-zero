@@ -46,11 +46,18 @@ def test_target_reload_and_source_evidence(sources):
         "live": 22, "cap": 25, "cap_source": "fallback", "used_pct": 40,
     }
     assert first["census"]["unassigned"] == 2
+    assert first["census"]["caps_fallback"]["age_seconds"] >= 0
     assert first["census"]["binding_category"] == "merge_queue_depth"
     sources[0].write_text("[staffing]\nmin = 18\nmax = 25\n", encoding="utf-8")
     second = read_staffing(REPO, *sources, previous=first)
     assert second["target"]["min"] == 18
     assert second["status"] == "within"
+    sources[0].write_text('[staffing]\ncoordinator="Lean"\n', encoding="utf-8")
+    resample(sources[1], 20)
+    streak = read_staffing(REPO, *sources, previous=second)
+    resample(sources[1], 25)
+    older = read_staffing(REPO, *sources, previous=streak)  # both samples predate the within reading
+    assert older["notice"] is None and older["notice_state"] == {"census_at": "2026-12-05T05:30:00Z"}
 
 
 def resample(fill, minute):
