@@ -410,10 +410,7 @@ def _check_report_problem(
         expected = ((missing.command,),) if missing else (config.checks[:len(commands)], *((cmd,) for cmd in preparations))
     if commands not in expected:
         return "check receipt's plan differs from the trusted workflow. Run `loopzero check` with the current workflow."
-    if report.settings_sha256 != sandbox.settings_fingerprint(config) and all(
-        report.settings_sha256 != sandbox.settings_fingerprint(config, legacy_allowlist=names, legacy_inputs=True)
-        for names in (None, (), config.env_allowlist, tuple(n for n in config.env_allowlist if n != sandbox.CPU_GRANT_ENV))
-    ):
+    if report.settings_sha256 != sandbox.settings_fingerprint(config):
         problem = "is missing its" if report.settings_sha256 is None else "has an incompatible"
         return (f"check receipt {problem} settings fingerprint. Rerun `loopzero check` "
                 "with the current CLI and the same `--config` (if supplied), then retry.")

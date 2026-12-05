@@ -35,7 +35,7 @@ HEARTBEAT_INTERVAL = 300.0
 SANDBOX_HOME = "/tmp/home"
 CPU_GRANT_ENV = "HEAVY_SLOT_GRANTED_CORES"
 SCRATCH_INDEPENDENT = ":(scratch-independent)"
-_LEGACY_VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
+_VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
 # Only these system directories are exposed read-only by default; home tool paths
 # require explicit `[checks] ro_paths`. Host homes, sockets and processes stay hidden.
 SYSTEM_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc", "/opt")
@@ -235,8 +235,7 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
               head: str) -> tuple[dict[tuple[int, str], CheckResult], bool]:
     try:
         data = json.loads(read_local_state(worktree, "checks.json"))
-        if (data["dirty"] is not False or not isinstance(data["head"], str)
-                or data.get("settings_sha256") not in (settings_sha256, settings_fingerprint(config, legacy_inputs=True))):
+        if data["dirty"] is not False or not isinstance(data["head"], str) or data.get("settings_sha256") != settings_sha256:
             return {}, False
         previous, resuming = {}, False
         for ordinal, result in enumerate(data["results"], 1):
@@ -271,23 +270,18 @@ def _execution_settings(config: Config, base: str | None) -> dict:
             "environment": check_environment(config), **({"base": base} if base is not None else {})}
 
 
-def settings_fingerprint(config: Config, *, legacy_allowlist: tuple[str, ...] | None = None, legacy_inputs: bool = False) -> str:
+def settings_fingerprint(config: Config) -> str:
     # A keyed stage with no paths is distinct from an unkeyed stage.
-    inputs = config.inputs if legacy_inputs or legacy_allowlist is not None else {
+    inputs = {
         command: (tuple(dict.fromkeys(paths)), SCRATCH_INDEPENDENT in config.inputs.get(command, ()))
         for command in config.checks if (paths := _input_paths(config, command)) is not None
     }
     settings = _execution_settings(config, config.base_branch if inputs else None)
     if inputs and len(config.checks) != len(set(config.checks)):
         settings["check_runner"].append("stage-occurrences-v1")
-    if legacy_allowlist is None:
-        settings["env_allowlist"] = sorted(set(config.env_allowlist))
-        settings["environment"] = SANDBOX_ENV | dict(config.env) | {"HOME": SANDBOX_HOME}
-        settings["check_runner"].append("declared-environment-v1")
-    else:  # An empty tuple selects the legacy effective allowlist.
-        settings["env_allowlist"] = legacy_allowlist or [n for n in settings["env_allowlist"] if n != CPU_GRANT_ENV]
-        for name in _LEGACY_VOLATILE_ENV - dict(config.env).keys():
-            settings["environment"].pop(name, None)
+    settings["env_allowlist"] = sorted(set(config.env_allowlist))
+    settings["environment"] = SANDBOX_ENV | dict(config.env) | {"HOME": SANDBOX_HOME}
+    settings["check_runner"].append("declared-environment-v1")
     return hashlib.sha256(json.dumps([settings, inputs], sort_keys=True).encode()).hexdigest()
 
 
@@ -317,7 +311,7 @@ def _read_input_digest(path: str, info: os.stat_result, digests: InputDigests | 
 def check_inputs_match(config: Config, worktree: Path, report: CheckReport, *, bytes_only: bool = False,
                        digests: InputDigests | None = None) -> bool:
     # Whole-receipt reuse needs stage keys when additional host values might differ.
-    inherited = set(config.env_allowlist).difference(_LEGACY_VOLATILE_ENV, dict(config.env), {"HOME"})
+    inherited = set(config.env_allowlist).difference(_VOLATILE_ENV, dict(config.env), {"HOME"})
     base = None if bytes_only else _check_base(config, worktree, pinned=False)
     if not bytes_only and (not base or base != report.base or base != (config.trusted_base_revision or base)):
         return False
