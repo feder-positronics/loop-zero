@@ -154,7 +154,7 @@ def test_degraded_lease_scan_still_leases_and_stale_lanes_are_skipped(policy, tm
     (directory / "listener-stale").write_text('["removed-lane", "old"]')
     (directory / "listener-broken").write_text("{")
     args = policy, "danio-3", "secret-free"
-    sample = lambda: {"memory_mib": 120, "slots": []}  # noqa: E731
+    sample = lambda: {"memory_mib": 120, "slots": [{"label": "old", "cores": 1, "identity": None}]}  # noqa: E731
     with (directory / "listener-stale").open() as stale, (directory / "listener-broken").open() as broken:
         fcntl.flock(stale, fcntl.LOCK_EX)
         fcntl.flock(broken, fcntl.LOCK_EX)
@@ -162,7 +162,7 @@ def test_degraded_lease_scan_still_leases_and_stale_lanes_are_skipped(policy, tm
         assert (verdict, lease is not None) == (Fit(True, "usage-unavailable"), True)
         lease.close()
         broken.close()
-        verdict, lease = reserve(directory, *args, "fresh", sample, {}, "background")
+        verdict, lease = reserve(directory, *args, "fresh", sample, {"old": "gone"}, "background")
         assert verdict == Fit(True, "fits")
         lease.close()
     assert directory.stat().st_mode & 0o777 == 0o700

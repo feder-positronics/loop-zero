@@ -35,6 +35,8 @@ def usage(config, snapshot, leases, aliases, background):
     memory = snapshot["memory_mib"]
     for row in snapshot["slots"]:
         lane = aliases.get(row["label"], background)
+        if lane not in config.lanes:
+            lane = background  # a stale alias must not fail every admission
         charge = Fraction(str(row["cores"]))
         if charge <= 0:
             raise ValueError("invalid busy charge")

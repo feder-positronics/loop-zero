@@ -6,16 +6,17 @@ import inspect
 def held_flocks():
     # List granted flock locks without taking any: a probe that tried the live
     # slot locks would make a concurrent non-blocking job start see a free slot
-    # as busy. Waiter lines ("->") are not holders.
+    # as busy. Waiter lines ("->") are not holders. Key on the inode alone:
+    # btrfs and overlayfs stat() devices differ from the superblock device the
+    # kernel prints, and a stray inode match only makes admission stricter.
     from pathlib import Path
 
-    keys = set()
+    inodes = set()
     for line in Path("/proc/locks").read_text().splitlines():
         parts = line.split()
         if len(parts) > 5 and parts[1] == "FLOCK":
-            major, minor, inode = parts[5].split(":")
-            keys.add((int(major, 16), int(minor, 16), int(inode)))
-    return keys
+            inodes.add(int(parts[5].rsplit(":", 1)[1]))
+    return inodes
 
 
 def slot_snapshot(local_slot_pattern):
@@ -36,7 +37,7 @@ def slot_snapshot(local_slot_pattern):
             stat = path.stat()
         except FileNotFoundError:
             return None
-        if (os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino) not in locked:
+        if stat.st_ino not in locked:
             return None
         try:
             job = json.loads(path.with_suffix(".lock.job.json").read_text())
