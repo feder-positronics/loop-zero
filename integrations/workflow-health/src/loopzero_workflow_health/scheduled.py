@@ -68,8 +68,8 @@ def issue_body(repo: str, row: dict) -> str:
 
 
 def eligible_issue(issue: dict) -> bool:
-    # Public issue authors can copy a marker. Only accept repository writers
-    # and GitHub's verified bot accounts, including installation-token writers.
+    # Public issue authors can copy a marker. Accept owners, members,
+    # collaborators and GitHub's verified bot accounts, including token writers.
     association = issue.get("author_association")
     return "pull_request" not in issue and (
         association in {"OWNER", "MEMBER", "COLLABORATOR"}

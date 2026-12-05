@@ -2886,6 +2886,13 @@ def test_ready_waitability_ignores_reason_wording(wt, gh, capsys, monkeypatch, h
         assert without_accepted_receipt(out) == "not ready: no checks run yet\nnext: loopzero ready --wait\n"
 
 
+def test_merge_wait_refuses_draft_with_missing_check_without_activation(wt, gh, capsys, head):
+    arm_approved_pr(gh, head, wt, conclusion=None, isDraft=True)
+    expect_cli(capsys, 1, "merge", "--wait=0",
+               stderr="loopzero merge: PR #7 is still a draft; next: loopzero ready --wait\n")
+    assert not any(is_ready_call(call) for call in gh.calls)
+
+
 def test_repeated_required_check_keeps_each_reason(wt, gh, capsys, head):
     publish_workflow(wt, WORKFLOW.replace('["checks"]', '["checks", "checks"]'))
     arm_approved_pr(gh, head, wt, isDraft=False)
@@ -2920,7 +2927,8 @@ def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head,
         assert without_accepted_receipt(out) == ""
         next_command = "merge" if conclusion == "pending" else "ready" if draft else None
         hint = f"; next: loopzero {next_command} --wait" if next_command else ""
-        assert err == f"loopzero merge: not ready to merge: {reason}{hint}\n"
+        assert err == ("loopzero merge: PR #7 is still a draft; next: loopzero ready --wait\n" if draft
+                       else f"loopzero merge: not ready to merge: {reason}{hint}\n")
     else:
         out, _ = expect_cli(capsys, 3 if draft or conclusion == "pending" else 1, "ready", stderr="")
         if draft:
@@ -2937,8 +2945,7 @@ def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head,
     ("resume", ("ready", "--wait=30"), ("skipped", "skipped", "skipped", "pending", "success")),
     ("resume-timeout", ("ready", "--wait=0"), ("skipped",)),
     ("auto-merged", ("ready", "--wait=0"), ("skipped",)),
-    ("merge-timeout", ("merge", "--wait=1"), ("pending", "skipped")),
-], ids=["uninterrupted", "resume", "resume-timeout", "auto-merged", "merge-timeout"])
+], ids=["uninterrupted", "resume", "resume-timeout", "auto-merged"])
 def test_wait_after_draft_transition(wt, gh, capsys, monkeypatch, head, git_calls, scenario, args, snapshots):
     arm_approved_pr(gh, head, wt, "skipped")
     if scenario == "auto-merged":
@@ -5496,7 +5503,7 @@ def test_mergify_resume_bounds_first_membership_read(wt, gh, monkeypatch, capsys
     mergify_opener(open_request)
     monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
     monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
-    pr = SimpleNamespace(number=7, base_ref="main", state="OPEN")
+    pr = SimpleNamespace(number=7, base_ref="main", state="OPEN", is_draft=False)
     monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
     out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
     assert budgets == [1] and "timed out waiting for Mergify to land PR #7" in out

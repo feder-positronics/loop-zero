@@ -1961,6 +1961,8 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         return 0
     pr, readiness = _pr_readiness(wt, config, branch, allow_merged=True, workflow_wait=args.wait is not None,
                                   mergify_deadline=admit_by)
+    if pr.state == "OPEN" and pr.is_draft:
+        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
     if readiness is not None and args.wait is not None and _pending_checks(readiness):
         waited = _wait_with_deadline(wt, config, pr, kicked=False, started=started,
                                      args=args, initial=readiness,
