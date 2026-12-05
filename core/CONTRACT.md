@@ -29,7 +29,7 @@ own delivery state; `.loopzero/` holds task text and local receipts.
 4. `loopzero review` requires an exact-head check receipt before launching a
    native review and posting its inline findings to GitHub. A failed receipt
    matching the trusted plan requires green required hosted checks on that head,
-   excluding the review eligibility status. On a draft, review also accepts
+   excluding the review eligibility status; at least one such check must be configured. On a draft, review also accepts
    skipped checks and checks missing from an uncapped listing. The
    [owner queue route](#blockers)
    still governs queue admission.
@@ -85,7 +85,8 @@ own delivery state; `.loopzero/` holds task text and local receipts.
 
 **Recovery and withdrawal (rare paths)**
 
-- **Withdraw (`loopzero merge --cancel`):** withdraw only to stop unsafe
+- **Withdraw (Mergify: `loopzero merge --cancel`; GitHub merge queue: the PR's
+  **Remove from queue** control):** withdraw only to stop unsafe
   delivery, honor an owner stop, repair a confirmed delivery blocker,
   [change findings or review thread state](../SETUP.md#hosted-review-eligibility)
   or [replace an exhausted PR](#review-budget). `--cancel` requests removal
@@ -275,7 +276,8 @@ configured `[checks].ro_paths`/`[checks].writable` home paths, no network unless
 Default forwarded variables are `PATH LANG LC_ALL TERM`; the allowlisted
 `HOME` is replaced with `/tmp/home`.
 
-Local checks and native reviews require working `bwrap` and fail without it.
+Fresh check stages and native reviews require working `bwrap` and fail without it;
+a matching passing receipt returns 0 (`already passed`) without invoking it.
 Checks and reviews recheck HEAD and dirtiness after running. Changes during the
 run invalidate results.
 

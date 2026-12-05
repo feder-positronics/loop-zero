@@ -27,8 +27,8 @@ and setup.
   ![loop-zero interactive concepts and architecture hub preview](hub/loop-zero-hub.png)
 - [MERGIFY.md](MERGIFY.md) — optional Mergify queue setup, protection and
   recovery.
-- [BACKLOG.md](BACKLOG.md) — readable-backlog convention: three issue kinds,
-  one to-do number, a pinned summary and a short next-up list.
+- [BACKLOG.md](BACKLOG.md) — readable-backlog convention: two issue kinds and an
+  unclassified count, one to-do number, a pinned summary and a short next-up list.
 - [CODE-HEALTH.md](CODE-HEALTH.md) — code-health convention: recurring audits,
   new-finding comparison, confidence tiers and commissioned cleanup.
 - [T3-UPSTREAM.md](T3-UPSTREAM.md) — event-triggered T3 Code/Orchestrator reading,
