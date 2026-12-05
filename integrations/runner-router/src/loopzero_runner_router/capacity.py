@@ -1,7 +1,7 @@
 """Pure admission checks for busy jobs and promised listener capacity."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 
@@ -40,6 +40,7 @@ class HostUsage:
     available_memory_mib: int
     busy: Mapping[str, BusyUsage] = field(default_factory=dict)
     idle: Mapping[str, int] = field(default_factory=dict)
+    unattributed_cores: int | float | Fraction = 0
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,7 @@ def _remaining(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
     _check_names(config, host, usage.busy.keys() | usage.idle.keys() | {lane})
     budget = config.hosts[host]
     free_memory = _count(usage.available_memory_mib, "available memory") - budget.memory_floor_mib
-    free_cores = budget.cores
+    free_cores = budget.cores - _cores(usage.unattributed_cores)
     reserves = {}
     for name in sorted(usage.busy.keys() | usage.idle.keys() | config.lanes.keys()):
         cost = config.lanes[name]
@@ -116,9 +117,7 @@ def listener_limits(
     ordered = sorted(desired, key=lambda lane: (-config.lanes[lane].priority, lane))
     for lane in ordered:
         current = idle.get(lane, 0)
-        remaining = _remaining(config, host, lane, HostUsage(
-            usage.available_memory_mib, usage.busy, idle,
-        ))
+        remaining = _remaining(config, host, lane, replace(usage, idle=idle))
         additional = max(0, _count(desired[lane], f"{lane} desired listeners") - current)
         for _, free, cost in remaining:
             if cost:

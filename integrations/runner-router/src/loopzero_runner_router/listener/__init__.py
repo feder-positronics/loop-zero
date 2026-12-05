@@ -49,4 +49,8 @@ def usage(config, snapshot, leases, aliases, background):
         # A lease from before a policy edit must not fail every admission.
         if lane in config.lanes and slots.get(identity) != lane:
             idle[lane] += 1
-    return HostUsage(memory, {lane: BusyUsage(cores, jobs[lane]) for lane, cores in busy.items()}, idle)
+    unattributed_cores = busy.pop(background, 0) if background not in config.lanes else 0
+    return HostUsage(
+        memory, {lane: BusyUsage(cores, jobs[lane]) for lane, cores in busy.items()},
+        idle, unattributed_cores=unattributed_cores,
+    )
