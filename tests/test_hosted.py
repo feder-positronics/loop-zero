@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from loopzero import eligibility, github, hosted
 from loopzero.candidate import CandidateError, CandidateRaceError
@@ -476,13 +477,25 @@ def test_privileged_workflow_runs_only_the_trusted_default_branch_package():
     assert f"MERGIFY_API_KEY: {secret}" in candidate
     assert re.search(r"LOOPZERO_PUBLISHER: .*github.repository == 'feder-positronics/loop-zero' && '\.' \|\| "
                      r"'git\+https://github.com/feder-positronics/loop-zero@[0-9a-f]{40}'", workflow)
-    for job in (source, candidate):
+    jobs = yaml.safe_load(workflow)["jobs"]
+    for job_id, job in (("source-eligibility", source), ("candidate-eligibility", candidate)):
         assert "ref: ${{ github.event.repository.default_branch }}" in job
         assert "ref: ${{ github.event.pull_request.head" not in job
         assert "persist-credentials: false" in job
         assert "permissions:\n      contents: read\n      pull-requests: read\n      statuses: write" in job
-        assert "PYTHONPATH" not in job and "uv run --no-project" in job and '--with "$LOOPZERO_PUBLISHER"' in job
-        assert "python -P -m loopzero.hosted" in job
+        assert "PYTHONPATH" not in job
+        assert "env" not in jobs[job_id]
+        install, publish = jobs[job_id]["steps"][-2:]
+        assert install.get("name") == "Install publisher"
+        assert "env" not in install
+        assert "GH_TOKEN" not in install["run"] and "MERGIFY_API_KEY" not in install["run"]
+        assert "--build-constraints build-constraints.txt --require-hashes" in install["run"]
+        assert "uv export --locked --no-dev --no-emit-project" in install["run"]
+        assert '--require-hashes -r "$RUNNER_TEMP/runtime.txt"' in install["run"]
+        assert '--no-deps dist/*.whl' in install["run"]
+        assert 'uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" "$LOOPZERO_PUBLISHER"' in install["run"]
+        assert publish["env"]["GH_TOKEN"] == "${{ github.token }}"
+        assert publish["run"] == '"$RUNNER_TEMP/lz-env/bin/python" -P -m loopzero.hosted'
     ruleset = json.loads((Path(__file__).parents[1] / ".github/rulesets/main.json").read_text())
     status_rule = next(rule for rule in ruleset["rules"] if rule["type"] == "required_status_checks")
     assert [check["context"] for check in status_rule["parameters"]["required_status_checks"]] == [
