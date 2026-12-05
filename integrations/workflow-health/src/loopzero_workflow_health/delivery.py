@@ -282,11 +282,7 @@ def figures(request, repo, config, start, end, report, reasons):
         with evidence(reasons, *affected) as issues:
             path = f"actions/workflows/{workflow}/runs"
             runs = workflow_runs(request, path, start, end, truncated, issues)
-            matching = (
-                run for run in runs
-                if run["path"].rsplit("/", 1)[-1].split("@", 1)[0] == workflow
-            )
-            rows, stale = settled_runs(request, repo, matching, end, config, is_candidate, reasons)
+            rows, stale = settled_runs(request, repo, runs, end, config, is_candidate, reasons)
             obsolete += stale
             groups.append((rows, is_candidate))
             if is_candidate:
