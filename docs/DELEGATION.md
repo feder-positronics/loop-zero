@@ -236,31 +236,34 @@ loop-zero has no advisory stages. Prefer fixing; one logged retry in place is
 allowed, no suite-wide skip or hidden xfail.
 
 **Liveness.** Owners route and workers build: an owner commissions build work to
-a worker and never builds in a turn that answers a message. Measure progress by
-work output on the commissioned deliverable (a commit, push, PR or checks
-started on a new head), never by turns. Acknowledgements, unrelated commits,
-check reruns the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority) do not require, and uncommitted changes older than 60 minutes are
-not output; workers commit at every green step and push at least hourly. A
-stream holding addressable work is stalled after 60 minutes without output or
-after three acknowledgement-only or empty turns in a row: push it once with an
-instruction to act in that turn, naming the next command. A campaign owner
-holding addressable build work never ends a turn with only an acknowledgement.
-At every wake and handover, parents check live delegates for waiting questions or
-permission prompts by reading their thread state, including the pending-request count and
-pending-request list. Answer within authority or route the request to the owner.
+a worker and never builds in a turn that answers a message.
+- **Output, not turns:** measure progress by work output on the commissioned
+  deliverable (a commit, push, PR or checks started on a new head), never by
+  turns; workers commit at every green step and push at least hourly.
+  Acknowledgements, unrelated commits, unrequired check reruns under
+  [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority),
+  and uncommitted changes older than 60 minutes are not output.
+- **Stalls and wakes:** addressable work stalls after 60 minutes without output
+  or three acknowledgement-only/empty turns in a row — push it once naming the
+  next command to run in that turn. A campaign owner holding addressable build
+  work never ends a turn with only an acknowledgement. At every wake and
+  handover, parents check live delegates for waiting questions or permission
+  prompts by reading their thread state (`pendingRequestCount` and
+  pending-request list), and answer within authority or route to the owner.
 
-**Event-triggered wake.** Check progress when evidence shows something is
-off, not on a clock. Host policy decides which signals wake an owner (for
-example startable work waiting while slots are free, a Liveness stall, a
-merge-authorised green PR left unqueued, or a merge-authority hold whose end
-condition is met) and wakes only the owner concerned, with that one finding.
-An unchanged finding does not wake again, and an unreadable source is unknown.
-On a wake, read every claim the decision rests on from the remote: reported work
-shortages, "in the queue", the change class from the PR file list. A stale draft is not
-ownership. Record one entry: the outcome and its current condition, the
-obstacle, the next step with its predicted effect and check time, and at that
-check the actual result. Judge these wakes by changed next actions and shortened
-blockages; each adjustment goes to the weekly retro for its verdict.
+**Event-triggered wake.** Check progress when evidence shows something is off,
+not on a clock. Host policy picks signals (e.g. startable work with free slots,
+a Liveness stall, an unqueued merge-authorized green PR, or a merge-authority
+hold whose end condition is met) and wakes only the concerned owner with that
+one finding (an unchanged finding never wakes again; an unreadable source is
+unknown).
+- **Verify live remote state:** re-read every claim a decision rests on from the
+  remote (work shortages, queue status, PR file list for change class; a stale
+  draft is not ownership).
+- **Log and evaluate:** record one entry with outcome/condition, obstacle, next
+  step with predicted effect and check time, and actual result at check time.
+  Judge wakes by changed next actions and shortened blockages; each adjustment
+  goes to the weekly retro for its verdict.
 
 **Retrospectives.** The outcome owner records a retro, in loop-zero and in
 consumers, when any of these occurs:
@@ -330,18 +333,19 @@ evidence file) is unknown: never a PASS, and not by itself proof that the
 product failed. The owner decides whether that unknown blocks the next
 operation or another observation suffices.
 
-Bound dispatch by shared resource slots and host guards, never by agent count.
-Implementation work does not require or reserve a test slot; a heavy command
-(more than one core for more than a minute, including builds, type checks,
-formatters and parallel tests) acquires one only while it runs.
-Host slot counts, load thresholds and quota guards belong in host policy.
-Tune dispatch from useful output, startable work supply, review/test wait, rework
-and merge service; reduce new commissions when downstream work piles up.
-Commission whole startable outcomes; do not slice an outcome to occupy an idle
-worker, and sequence tasks likely to edit the same files.
-Give every addressable issue a next-action owner or a named dependency. Work on
-the current bottleneck gets dispatch and shared test slots first; other running
-work finishes or checkpoints its current heavy command and releases its slot.
+**Dispatch and slots.** Bound dispatch by shared resource slots and host guards
+(slot counts, load thresholds and quota guards live in host policy), never by
+agent count.
+- Implementation work does not require or reserve a test slot; a heavy command
+  (>1 core for >1 minute, including builds, type checks, formatters and parallel
+  tests) acquires a slot only while running.
+- Tune dispatch from useful output, startable work supply, review/test wait,
+  rework and merge service, reducing new commissions when downstream piles up.
+  Commission whole startable outcomes (never slice to occupy an idle worker),
+  sequence tasks likely to edit the same files, and give every addressable issue
+  a next-action owner or named dependency.
+- Bottleneck work gets dispatch and shared test slots first; other running work
+  finishes or checkpoints its current heavy command and releases its slot.
 
 **Schedules.** A recurring schedule belongs to its role owner (the coordinator for delivery),
 never to a worker or one-day owner; workers get one-shot wakeups only. Each run
@@ -479,28 +483,31 @@ use a CLI delegate with `--sandbox read-only`.
 Launch independent tasks in small concurrent batches within host guards. Retain
 each delegate task ID and verify the batch concurrently.
 
-Running or working status does not prove progress. After a launch, and again
-when a delegate stops producing output, read its activity: a completed tool call,
-no pending request (T3 `pendingRequestCount` 0) and its terminal task state,
-including provider/capacity failures. Answer a request only within your
-authority; otherwise cancel, relaunch correctly or report the block in that
-turn. Inspect what ran before resuming interrupted work. A cancelled or declined
-tool call counts as a human stop only when the run is marked interrupted or the
-human owner says so; otherwise retry it once. Held automation messages release
-on the next successful run; for held human messages and runs after an explicit
-stop (T3 `queueHeld=true`), save the full text, cancel with `t3_queue cancel`,
-combine still-needed messages into one fresh resend and confirm it arrived. For
-a terminal delegated task, launch a new task with the prior brief and result.
-Before yielding on any delegate or long command, arrange a
-wakeup whose timeout covers the awaited event: a completion notice plus a
-fallback timer, or a bounded blocking wait. Rely on T3 delegate completion
-delivery; when this turn needs a thread's result, call `t3_thread_wait`
-(`untilDelegatedWorkSettled:true` when nested work matters), follow its `next`
-and read the final result once. A finite retry uses a one-time schedule
-(`schedule_task` with `schedule:{type:once,runAt:<ISO time>}`), not an interval.
-Before arming or rearming a wait, reconcile the awaited task's existing terminal
-result and current remote state; after a superseding message or restart, check
-again before concluding "still waiting".
+**Monitoring, interruptions and wakeups.** Running or working status does not
+prove progress:
+- **Verify activity:** after launch and whenever output stops, read delegate
+  activity (a completed tool call, T3 `pendingRequestCount` 0, and terminal
+  state including provider/capacity failures). Answer pending requests only
+  within authority; otherwise cancel, relaunch correctly or report the block in
+  that turn.
+- **Interruptions and held queues:** inspect what ran before resuming
+  interrupted work. A cancelled or declined tool call counts as a human stop
+  only when the run is marked interrupted or the human owner says so; otherwise
+  retry once. Held automation messages release on the next successful run; for
+  held human messages and runs after an explicit stop (T3 `queueHeld=true`),
+  save full text, run `t3_queue cancel`, combine still-needed messages into one
+  fresh resend and confirm arrival. For a terminal delegated task, launch a new
+  task with the prior brief and result.
+- **Wakeups and reconciliation:** before yielding on any delegate or long
+  command, arrange a wakeup covering the awaited event (completion notice plus
+  fallback timer, or bounded blocking wait). Rely on T3 completion delivery;
+  when this turn needs a thread's result, call `t3_thread_wait`
+  (`untilDelegatedWorkSettled:true` when nested work matters), follow its `next`
+  and read the final result once. Use a one-time schedule (`schedule_task` with
+  `schedule:{type:once,runAt:<ISO time>}`), never an interval, for finite
+  retries. Before arming or rearming a wait, reconcile the awaited task's
+  existing terminal result and current remote state; after a superseding message
+  or restart, check again before concluding "still waiting".
 
 Split oversized scope in the plan rather than imposing brief line limits. Resume
 unfinished delegate sessions instead of restarting; reassess repeated repairs as
