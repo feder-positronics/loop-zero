@@ -244,8 +244,8 @@ a worker and never builds in a turn that answers a message.
 - **Stalls and wakes:** addressable work stalls after 60 minutes without output
   or three acknowledgement-only/empty turns in a row — push it once naming the
   next command to run in that turn. A campaign owner holding addressable build
-  work never ends a turn with only an acknowledgement. At every wake and
-  handover, parents check live delegates for waiting questions or permission
+  work never ends a turn with only an acknowledgement. At every wake (except a
+  running-only delegate notice, which ends the turn without calls) and handover, parents check live delegates for waiting questions or permission
   prompts by reading their thread state (`pendingRequestCount` and
   pending-request list), and answer within authority or route to the owner.
 

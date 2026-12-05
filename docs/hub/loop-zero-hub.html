@@ -1247,7 +1247,7 @@
           src: 'docs/ARCHITECTURE.md#components-and-boundaries',
           owns: 'Required status checks, hosted Loop-zero Eligibility attestation, and base-branch merge rules.',
           forges: 'Evaluates against the trusted base branch workflow.toml — PR edits to workflow.toml cannot relax the gate judging that PR.',
-          guarantees: 'Enforces exact-head checks, eligible publisher review, and zero unresolved blocking findings at merge time.',
+          guarantees: 'Enforces exact-head checks, eligible publisher review, and zero unresolved blocking findings as of the last evaluated Loop-zero Eligibility verdict for the PR head; metadata edits after it need withdrawal, refresh and readmission (SETUP.md → Hosted review eligibility).',
           lost: 'Without branch protection, CLI readiness is advisory only.'
         },
         {
@@ -1742,9 +1742,9 @@
 
         const out = document.getElementById('budget-outcome');
         if (b.conflictOutcome === 'changes') {
-          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if requested or queued (loopzero merge --cancel), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
+          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if requested or queued (Mergify: loopzero merge --cancel; GitHub merge queue: Remove from queue on the PR), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
         } else if (b.round >= 3 && !b.conflictUsed && b.ordinaryApprovedAt === null) {
-          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if requested or queued (loopzero merge --cancel), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
+          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if requested or queued (Mergify: loopzero merge --cancel; GitHub merge queue: Remove from queue on the PR), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
         } else if (b.lane >= 3) {
           out.textContent = 'Outcome: Exit 4 (no reviewer). Restore a configured reviewer and retry, or report the blocker.';
         } else if (b.conflictOutcome === 'approved' || (b.ordinaryApprovedAt !== null && !b.conflictUsed)) {
@@ -1856,7 +1856,7 @@
           const b = state.budget;
           if (b.conflictUsed && b.conflictOutcome === null) {
             b.conflictOutcome = 'changes';
-            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head, or withdraw if requested or queued (loopzero merge --cancel), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.');
+            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head, or withdraw if requested or queued (Mergify: loopzero merge --cancel; GitHub merge queue: Remove from queue on the PR), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.');
           } else if (!b.conflictUsed && b.ordinaryApprovedAt === null && b.round < 3) {
             const label = ['Primary', 'Delta 1', 'Delta 2'][b.round];
             b.round += 1;
