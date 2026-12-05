@@ -124,13 +124,10 @@ def test_tach_enforces_module_boundaries(tmp_path):
     assert tach.exists(), f"tach not installed next to {sys.executable}"
     shutil.copy2(repo_root / "tach.toml", tmp_path / "tach.toml")
     shutil.copytree(repo_root / "src", tmp_path / "src")
-    baseline = subprocess.run([str(tach), "check"], cwd=tmp_path,
-                              text=True, capture_output=True, check=False)
-    assert baseline.returncode == 0, baseline.stdout + baseline.stderr
+    subprocess.run([str(tach), "check"], cwd=tmp_path, check=True)
     types_py = tmp_path / "src/loopzero/types.py"
     types_py.write_text("from loopzero import cli\n" + types_py.read_text())
     broken = subprocess.run([str(tach), "check"], cwd=tmp_path,
                             text=True, capture_output=True, check=False)
-    output = broken.stdout + broken.stderr
     assert broken.returncode != 0, "tach check must reject reverse imports into types.py"
-    assert "Module 'loopzero.types' cannot depend on 'loopzero.cli'." in output, output
+    assert "Module 'loopzero.types' cannot depend on 'loopzero.cli'." in broken.stdout + broken.stderr

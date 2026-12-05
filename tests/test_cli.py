@@ -2886,12 +2886,11 @@ def test_ready_waitability_ignores_reason_wording(wt, gh, capsys, monkeypatch, h
         assert without_accepted_receipt(out) == "not ready: no checks run yet\nnext: loopzero ready --wait\n"
 
 
-@pytest.mark.parametrize("transition", [False, True], ids=["already-draft", "draft-during-wait"])
-def test_merge_wait_refuses_draft_without_activation(wt, gh, capsys, head, monkeypatch, transition):
-    arm_approved_pr(gh, head, wt, "pending" if transition else None, isDraft=not transition)
+def test_merge_wait_refuses_draft_during_wait(wt, gh, capsys, head, monkeypatch):
+    arm_approved_pr(gh, head, wt, "pending", isDraft=False)
     gh.respond_pr_view(pr_json(headRefOid=head, isDraft=True))
     poll_clock(monkeypatch, after_sleep=lambda: arm_check_runs(gh, head, []))
-    expect_cli(capsys, 1, "merge", f"--wait={60 if transition else 0}",
+    expect_cli(capsys, 1, "merge", "--wait=60",
                stderr="loopzero merge: PR #7 is still a draft; next: loopzero ready --wait\n")
     assert not any(is_ready_call(call) for call in gh.calls)
 
@@ -2917,7 +2916,7 @@ def test_check_state_drives_failure_hints_and_wait_keys(capsys):
     assert capsys.readouterr().out == f"cleared: {name}\n"
 
 
-@pytest.mark.parametrize("conclusion,draft", [("pending", False), ("skipped", False), ("skipped", True)])
+@pytest.mark.parametrize("conclusion,draft", [("pending", False), ("skipped", False), ("skipped", True), (None, True)])
 @pytest.mark.parametrize("command", ["ready", "merge"])
 def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head, conclusion, draft, command):
     arm_approved_pr(gh, head, wt, conclusion, isDraft=draft)
@@ -2925,11 +2924,10 @@ def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head,
         arm_check_progress(gh, head, conclusion)
     reason = f"required check 'checks' is {conclusion}"
     if command == "merge":
-        wait = ("--wait=0",) if conclusion == "skipped" else ()
+        wait = ("--wait=0",) if conclusion in ("skipped", None) else ()
         out, err = expect_cli(capsys, 1, "merge", *wait)
         assert without_accepted_receipt(out) == ""
-        next_command = "merge" if conclusion == "pending" else "ready" if draft else None
-        hint = f"; next: loopzero {next_command} --wait" if next_command else ""
+        hint = "; next: loopzero merge --wait" if conclusion == "pending" else ""
         assert err == ("loopzero merge: PR #7 is still a draft; next: loopzero ready --wait\n" if draft
                        else f"loopzero merge: not ready to merge: {reason}{hint}\n")
     else:

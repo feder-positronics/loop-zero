@@ -1515,14 +1515,9 @@ def _check_reasons(readiness: github.Readiness, *states: str) -> dict[str, str]:
     return {reason: name for reason, (name, state) in readiness.checks.items() if state in states}
 
 
-def _refuse_open_draft(pr: github.PR) -> None:
-    if pr.state == "OPEN" and pr.is_draft:
-        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
-
-
 def _refuse_merge_draft(args: argparse.Namespace, pr: github.PR) -> None:
-    if args.command == "merge":
-        _refuse_open_draft(pr)
+    if args.command == "merge" and pr.state == "OPEN" and pr.is_draft:
+        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
 
 
 def _draft_checks_waiting(config: Config, pr: github.PR, readiness: github.Readiness) -> tuple[str, ...]:
@@ -1923,8 +1918,6 @@ def _merge_with_mergify(
     assert queue is not None
     if not readiness.ready:
         return _follow_blocked_mergify(config, pr, readiness, queue, deadline, bounded=admit_by is not None)
-    if pr.is_draft:
-        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
     with worktree.lock_local_state(wt, wait=lambda delay: _sleep(github.read_timeout(delay))), github.pr_lock(config.repo, pr.number):
         attempt = mergify.queue_attempt(config.repo, pr.number, pr.head_sha, queue)
         state = mergify.membership(config.repo, pr.number, queue, admit_by)
@@ -1961,10 +1954,8 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
     branch = worktree.branch(wt)
     if args.cancel:
         if config.merge_strategy != "mergify":
-            raise CliError(
-                "merge --cancel is only available with delivery.merge = 'mergify'. "
-                "For a GitHub queue entry, use Remove from queue on the pull request."
-            )
+            raise CliError("merge --cancel is only available with delivery.merge = 'mergify'. "
+                           "For a GitHub queue entry, use Remove from queue on the pull request.")
         pr = github.pr_for_branch(config.repo, branch)
         if pr is None:
             raise CliError(f"No PR for branch {branch!r}. "
@@ -1981,7 +1972,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         return 0
     pr, readiness = _pr_readiness(wt, config, branch, allow_merged=True, workflow_wait=args.wait is not None,
                                   mergify_deadline=admit_by)
-    _refuse_open_draft(pr)
+    _refuse_merge_draft(args, pr)
     if readiness is not None and args.wait is not None and _pending_checks(readiness):
         waited = _wait_with_deadline(wt, config, pr, kicked=False, started=started,
                                      args=args, initial=readiness,
@@ -1989,7 +1980,6 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         if waited is None:
             return 3
         pr, readiness, _ = waited
-    _refuse_open_draft(pr)
     if pr.state == "CLOSED":
         print(f"PR #{pr.number} closed without merging", file=sys.stderr)
         _cleanup(wt, pr, closed=True)
@@ -2013,10 +2003,8 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         _require_receipt(wt, config, pr.head_sha)
         sha = _merge_and_follow(config, pr, deadline, admit_by)
         if sha is None:
-            if deadline is not None:
-                print(f"timed out waiting for the merge queue to land PR #{pr.number}")
-            else:
-                print(f"PR #{pr.number} is queued for merge into {config.base_branch}; {_FOLLOW_QUEUE}")
+            print(f"timed out waiting for the merge queue to land PR #{pr.number}" if deadline is not None
+                  else f"PR #{pr.number} is queued for merge into {config.base_branch}; {_FOLLOW_QUEUE}")
     if sha is None:
         return 3 if deadline is not None else 0
     _cleanup_remote_refs(wt, config, branch, pr.head_sha)
