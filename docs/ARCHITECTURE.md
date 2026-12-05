@@ -438,6 +438,10 @@ its own CLI. It writes local readings for operations views and owns the
 evidence in marked scheduled-workflow problem issues. People own issue
 closure. Delivery readiness and merge do not consume its readings.
 
+The optional [staffing integration](../integrations/staffing/README.md) reads
+consumer targets and host census data through its own CLI. Its local readings
+carry notice state. The caller owns scheduling and publication.
+
 ## Direction and historical evidence
 
 The [September 24 architecture note](design/2026-09-24-delivery-system-architecture.md)
