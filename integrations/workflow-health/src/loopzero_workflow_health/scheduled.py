@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+from time import sleep
 from datetime import datetime
 
 from .config import Scheduled
@@ -37,9 +38,7 @@ def observe(github, watch: Scheduled, now: datetime) -> dict:
         "status": status,
         "age_hours": round(age, 4) if age is not None else None,
         "conclusion": conclusions[0] if latest else None,
-        "latest_run": (
-            {key: latest[key] for key in ("id", "created_at", "html_url")} if latest else None
-        ),
+        "latest_run": {key: latest[key] for key in ("id", "created_at", "html_url")} if latest else None,
     }
 
 
@@ -89,9 +88,7 @@ def find_open(github, by_marker):
                 raise GitHubError("An open issue contains multiple workflow health markers")
             for identity in markers:
                 if identity in existing:
-                    raise GitHubError(
-                        f"Multiple open issues match {by_marker[identity]['workflow']}"
-                    )
+                    raise GitHubError(f"Multiple open issues match {by_marker[identity]['workflow']}")
                 existing[identity] = issue
     return existing
 
@@ -108,8 +105,13 @@ def publish(github, repo: str, readings: list[dict]) -> None:
                 github.request(f"issues/{int(issue['number'])}", method="PATCH",
                                payload={"body": body})
         elif row["status"] != "ok":
-            github.request(
-                "issues", method="POST",
-                payload={"title": f"Scheduled workflow {row['workflow']} needs attention",
-                         "body": body},
-            )
+            title = f"Scheduled workflow {row['workflow']} needs attention"
+            created = github.request("issues", method="POST", payload={"title": title, "body": body})
+            # An immediate second publisher can see a pre-creation issue list.
+            for delay in (0, 1, 2, 4, 8, 16, 32):
+                sleep(delay)
+                visible = find_open(github, {identity: row}).get(identity)
+                if visible and visible["number"] == created["number"]:
+                    break
+            else:
+                raise GitHubError(f"Created issue {created['number']} is not visible in open issues")

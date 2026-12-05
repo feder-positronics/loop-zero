@@ -69,6 +69,9 @@ class GitHubStub:
             return []
         if path == "issues" and method == "GET":
             assert params["state"] == "open"
+            if getattr(self, "lagging", False) and self.issues:
+                self.lagging = False
+                return []
             return [issue for issue in self.issues if issue["state"] == "open"]
         pytest.fail(f"unexpected call {method} {path}")
 
@@ -99,6 +102,7 @@ def invocation(tmp_path, monkeypatch):
 
 def test_stale_rerun_reuses_issue_and_updates_changed_evidence(invocation):
     client, output, call = invocation
+    client.lagging = True
     client.runs = [run_record(10)]
     assert cli.main(call) == 0
     assert client.writes == [("POST", "issues")]
@@ -199,15 +203,11 @@ class DeliveryStub:
             assert params["per_page"] == params["page"] == 1
             return {"total_count": 4}
         if path.startswith("actions/workflows/"):
-            rows = [
-                {**run_record(3), "path": ".github/workflows/ci.yml",
-                 "head_branch": "mergify/merge-queue/main/pr-1"},
-                {**run_record(4, "failure"), "path": ".github/workflows/ci.yml",
-                 "head_branch": "mergify/merge-queue/main/pr-2"},
-                {**run_record(5), "path": ".github/workflows/eligibility.yml"},
-                {**run_record(6), "path": ".github/workflows/unpriced.yml"},
-            ]
-            rows = [row for row in rows if row["path"].split("/")[-1] == path.split("/")[2]]
+            rows = {
+                "ci.yml": [{**run_record(3), "head_branch": "mergify/merge-queue/main/pr-1"},
+                           {**run_record(4, "failure"), "head_branch": "mergify/merge-queue/main/pr-2"}],
+                "eligibility.yml": [run_record(5)],
+            }[path.split("/")[2]]
             return {"total_count": len(rows), "workflow_runs": rows}
         if path == "pulls":
             return [
