@@ -21,8 +21,10 @@ to assumptions after merge. Use compact state tables for material transitions an
 reversible choices during implementation.
 
 Before proposing a new mechanism, measure the cause, label any inference and first try removing waste.
-In IntelFlo #16762, two collectors repeated ~1,250 GitHub reads each hour. Deduplicating the reads would reduce
-the quota pressure without another App credential. Before choosing a design or deriving targets, use raw events or logs to distinguish retries from distinct work
+For example, two hourly workflow-health collections each made the same ~1,250 GitHub reads.
+The proposed fix was to run one collection and measure remaining quota before adding an App credential.
+
+Before choosing a design or deriving targets, use raw events or logs to distinguish retries from distinct work
 in baseline counts. Verify the assumed path runs using effective config and runtime evidence. Record each task's objective, observable
 acceptance, paths, owners, constraints and proving `workflow.toml` checks. Add checks only where existing
 checks cannot cover the behavior.
