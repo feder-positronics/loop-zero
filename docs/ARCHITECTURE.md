@@ -139,7 +139,7 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
 4. `review` requires a matching check receipt before launching a native review
    of the exact authored SHA. A failed receipt requires green required hosted
    checks on that SHA, excluding the review eligibility status that depends on
-   the review itself. On drafts, review also accepts skipped checks and checks
+   the review itself; at least one such hosted check must be configured. On drafts, review also accepts skipped checks and checks
    missing from an uncapped listing. The failed receipt must match a check
    prefix, preparation or preflight failure from the trusted plan.
    The owner queue route still governs queue admission.
@@ -571,7 +571,9 @@ leaving this guide evergreen.
   without a matching saved result. Adding `:(scratch-independent)` to a
   command's own input list (excluded from Git pathspecs) allows reusing a
   matching pass inside that prefix; such a command must run without reading
-  scratch and leave no scratch output for other stages.
+  scratch and leave no scratch output for other stages. A keyed stage that
+  consumes scratch output must declare its producer's determining inputs in its
+  own key, or stay unkeyed when those inputs cannot be represented.
 - On same-head resume, checkpoints drop the reuse key of any stage whose scratch
   metadata changed or could not be inspected. Preparations rerun on resume;
   files they create are already present in the first check's scratch snapshot so
