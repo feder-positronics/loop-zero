@@ -372,9 +372,12 @@ through publication to reserve the round across overlapping local invocations.
   and [eligibility](../src/loopzero/eligibility.py) evaluate trusted review
   evidence. Consumer copyable Actions publishers install loop-zero at an
   immutable upstream revision and read configuration from the trusted
-  default-branch checkout; in loop-zero itself both jobs install from that
-  checkout so publisher fixes take effect when they land. Local readiness and
-  hosted source and candidate eligibility reject PRs with merge-authority holds
+  default-branch checkout. In loop-zero itself both jobs install a wheel from
+  that checkout with hash-verified build and runtime inputs, so publisher fixes
+  take effect when they land. Both jobs install before exposing publisher API
+  credentials and invoke the installed module directly in the credentialed step.
+  Local readiness and hosted source and candidate eligibility reject PRs with
+  merge-authority holds
   (adding or removing a hold refreshes source eligibility even when the head
   stays the same; merge admission rechecks the live hold). Hosted evaluation uses the source
   snapshot already fetched by dispatch or candidate attestation, with the caller

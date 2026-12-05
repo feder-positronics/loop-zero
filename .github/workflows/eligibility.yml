@@ -55,13 +55,21 @@ jobs:
         with:
           version: "0.11.28"
           checksum: e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224
+      - name: Install publisher
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/lz-env"
+          if [ "$GITHUB_REPOSITORY" = "feder-positronics/loop-zero" ]; then
+            uv build --python 3.14 --build-constraints build-constraints.txt --require-hashes --wheel -q
+            uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/runtime.txt"
+            uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" --require-hashes -r "$RUNNER_TEMP/runtime.txt"
+            uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" --no-deps dist/*.whl
+          else
+            uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" "$LOOPZERO_PUBLISHER"
+          fi
       - name: Evaluate live source metadata
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >-
-          uv run --no-project --python 3.14
-          --with "$LOOPZERO_PUBLISHER"
-          python -P -m loopzero.hosted
+        run: '"$RUNNER_TEMP/lz-env/bin/python" -P -m loopzero.hosted'
 
   candidate-eligibility:
     # Only candidate creation and head-update events need attestation.
@@ -92,11 +100,19 @@ jobs:
         with:
           version: "0.11.28"
           checksum: e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224
+      - name: Install publisher
+        run: |
+          uv venv --python 3.14 "$RUNNER_TEMP/lz-env"
+          if [ "$GITHUB_REPOSITORY" = "feder-positronics/loop-zero" ]; then
+            uv build --python 3.14 --build-constraints build-constraints.txt --require-hashes --wheel -q
+            uv export --locked --no-dev --no-emit-project -o "$RUNNER_TEMP/runtime.txt"
+            uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" --require-hashes -r "$RUNNER_TEMP/runtime.txt"
+            uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" --no-deps dist/*.whl
+          else
+            uv pip install --python "$RUNNER_TEMP/lz-env/bin/python" "$LOOPZERO_PUBLISHER"
+          fi
       - name: Attest live candidate metadata
         env:
           GH_TOKEN: ${{ github.token }}
           MERGIFY_API_KEY: ${{ secrets.MERGIFY_API_KEY }}
-        run: >-
-          uv run --no-project --python 3.14
-          --with "$LOOPZERO_PUBLISHER"
-          python -P -m loopzero.hosted
+        run: '"$RUNNER_TEMP/lz-env/bin/python" -P -m loopzero.hosted'
