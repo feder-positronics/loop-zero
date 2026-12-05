@@ -247,8 +247,9 @@ a worker and never builds in a turn that answers a message.
   or three acknowledgement-only/empty turns in a row — push it once naming the
   next command to run in that turn. A campaign owner holding addressable build
   work never ends a turn with only an acknowledgement. At every wake and
-  handover, parents check live delegates' thread state (`pendingRequestCount`
-  and pending-request list) and answer within authority or route to the owner.
+  handover, parents check live delegates for waiting questions or permission
+  prompts by reading their thread state (`pendingRequestCount` and
+  pending-request list), and answer within authority or route to the owner.
 
 **Event-triggered wake.** Check progress when evidence shows something is off,
 not on a clock. Host policy picks signals (e.g. startable work with free slots,
@@ -343,7 +344,7 @@ agent count.
   Commission whole startable outcomes (never slice to occupy an idle worker),
   sequence tasks likely to edit the same files, and give every addressable issue
   a next-action owner or named dependency.
-- Bottleneck work gets dispatch and test slots first; other running work
+- Bottleneck work gets dispatch and shared test slots first; other running work
   finishes or checkpoints its current heavy command and releases its slot.
 
 **Schedules.** A recurring schedule belongs to its role owner (the coordinator for delivery),

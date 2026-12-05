@@ -331,10 +331,10 @@ through publication to reserve the round across overlapping local invocations.
 - **Remote and tracking refs:** After confirming a merge, cleanup reads the
   remote branch ref and deletes it only when its SHA matches the merged PR head
   (an absent ref completes that step; a moved ref stays in place with a
-  warning). The Git push lease checks the expected SHA at deletion time using a
-  temporary bare repository that ignores local, global and system Git config so
-  URL rewrites cannot alter its destination. After confirmed remote deletion or
-  absence, cleanup deletes the matching `origin/lz/<slug>` tracking ref only if
+  warning). The Git push lease checks the expected SHA at deletion time even if
+  the ref changes after the REST read, using a temporary bare repository that
+  ignores local, global and system Git config so URL rewrites cannot alter its
+  destination. After confirmed remote deletion or absence, cleanup deletes the matching `origin/lz/<slug>` tracking ref only if
   it still points to the merged head.
 - **Local worktree and branch removal:** Local removal requires a linked
   checkout in the primary repository's managed worktree directory carrying the
@@ -373,8 +373,8 @@ through publication to reserve the round across overlapping local invocations.
   default-branch checkout; in loop-zero itself both jobs install from that
   checkout so publisher fixes take effect when they land. Local readiness and
   hosted source and candidate eligibility reject PRs with merge-authority holds
-  (adding or removing a hold refreshes source eligibility on the same head;
-  merge admission rechecks the live hold). Hosted evaluation uses the source
+  (adding or removing a hold refreshes source eligibility even when the head
+  stays the same; merge admission rechecks the live hold). Hosted evaluation uses the source
   snapshot already fetched by dispatch or candidate attestation, with the caller
   rechecking verdict-affecting source fields before publication; standalone
   evaluation performs its own PR reads. The size budget runs in the local
@@ -403,9 +403,9 @@ through publication to reserve the round across overlapping local invocations.
   still newest, outside the failure handler; a publish retry for the same merged
   source head also restores the preceding verdict if a refresh marker is still
   newest, and when no preceding verdict exists a failure status records that the
-  source merged without one. After GitHub acknowledges a pending status, SIGTERM during
-  evaluation triggers a bounded failure write for that SHA; once the final write
-  starts, publication recovery owns its verdict.
+  source merged without one. After GitHub acknowledges a pending status,
+  SIGTERM during evaluation triggers a bounded failure write for that SHA; once
+  the final write starts, publication recovery owns its verdict.
 
 
 Agent sessions and T3 runs own interaction, execution and workspace management.
@@ -566,8 +566,9 @@ leaving this guide evergreen.
   remote ref is absent; without either base, local stages run fresh.
 - **Shared inputs (`"*"`) and consumer ownership:** `"*"` adds shared inputs to
   listed commands; unlisted commands reuse only when `"*"` includes `"."` (the
-  whole tree), otherwise staying unkeyed. Consumers own complete declarations,
-  including ignored generated files that affect a check.
+  whole tree), otherwise staying unkeyed. Consumers own complete declarations:
+  declare any file a check depends on that Git status does not report (such as
+  ignored generated files) so its changes invalidate a passing receipt.
 
 **Scratch mounts and same-head resume.**
 - With scratch mounts, a fresh check reruns the prefix through the last stage
