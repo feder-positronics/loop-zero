@@ -231,12 +231,12 @@ def test_review_marker_counts_only_in_the_leading_block(gh: FakeGh, source: str)
         (payload,) = github.review_payloads(REPO, 7, head, result, [(marker(head, "primary"), "current", False)])
         review = rev(head, "primary", state="COMMENTED") | payload
         assert quote in review["body"]
-        eligible, markers = review, [cli.Marker(head, "primary", "COMMENTED")]
+        eligible, markers = review, [cli.Marker(head, "primary", "COMMENTED", True)]
 
     assert cli.eligibility.eligible_review([review], head, (LOGIN,)) is eligible
     assert cli.eligibility.readiness_review(
         [review], head, (LOGIN,), repo=REPO, number=7, base_branch="main") is eligible
-    assert cli._pr_markers([review], head, (LOGIN,)) == markers
+    assert cli._pr_markers([review], (LOGIN,)) == markers
 
 
 @pytest.mark.parametrize("changed, publisher", [
@@ -2075,7 +2075,7 @@ def test_repost_refuses_a_saved_review_for_the_wrong_round(wt, gh, capsys, head,
     monkeypatch.setattr(cli, "_select_review_round", lambda *_args: ("delta", None))
     monkeypatch.setattr(cli, "_delta_patch", lambda *_args: pytest.fail("processed a mismatched review"))
 
-    expect_cli(capsys, 1, "review", "--repost", stderr_contains=("saved review kind differs",))
+    expect_cli(capsys, 1, "review", "--repost", stderr_contains=("saved review round or base changed",))
 
 
 @pytest.mark.parametrize("saved_state", ["missing", "stale", "hand-written", "retired"])
@@ -2213,9 +2213,9 @@ def test_review_repost_requires_valid_fallback(wt, gh, fake_bin, capsys, family,
 
 @pytest.mark.parametrize("kind", ["primary", "delta"])
 def test_current_dismissed_review_names_recovery(kind, head):
-    previous = [cli.Marker("e" * 40, "primary", "APPROVED")] if kind == "delta" else []
+    previous = [cli.Marker("e" * 40, "primary", "APPROVED", True)] if kind == "delta" else []
     with pytest.raises(cli.CliError, match=r"dismissed.*open a replacement PR"):
-        cli._decide_kind([*previous, cli.Marker(head, kind, "DISMISSED")], head)
+        cli._decide_kind([*previous, cli.Marker(head, kind, "DISMISSED", False)], head)
 
 
 def test_empty_primary_diff_refuses_before_launching_reviewer(wt, gh, fake_bin, capsys):
@@ -2377,7 +2377,7 @@ def test_review_extra_delta_after_base_conflict(wt, repo, gh, fake_bin, capsys, 
 
 def test_review_ignores_forged_history(wt: Path, gh: FakeGh, fake_bin, capsys, head) -> None:
     history = [rev(head, "primary", login="stranger"), rev(head, "delta", commit="2" * 40)]
-    assert cli._pr_markers([*history, rev("b" * 40, "primary", commit=head)], head, (LOGIN,)) == []
+    assert cli._pr_markers([*history, rev("b" * 40, "primary", commit=head)], (LOGIN,)) == []
     prepare_review(wt, gh, fake_bin, history=history)
     expect_cli(capsys, 0, "review", stdout_contains=("primary review by claude",))
 

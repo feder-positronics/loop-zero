@@ -59,7 +59,7 @@ def test_review_counts_only_when_github_recorded_it_on_the_head():
 def test_comment_needs_a_complete_summary_for_eligibility_and_review_budget(line):
     review = legacy_review(HEAD) | {"state": "COMMENTED", "body": f"{cli.review_marker(HEAD, 'primary')}\n{line}"}
     assert eligibility.eligible_review([review], HEAD, PUBLISHERS) is None
-    assert cli._pr_markers([review], HEAD, PUBLISHERS, repo=REPO, number=NUMBER) == []
+    assert cli._pr_markers([review], PUBLISHERS, repo=REPO, number=NUMBER) == []
 
 
 def test_ancestor_review_must_itself_be_eligible_at_its_commit(monkeypatch):
