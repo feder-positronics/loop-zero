@@ -1225,16 +1225,16 @@ def _run_review(  # noqa: C901 - reviewer fallback across families
 ) -> ReviewResult:
     lineage_base = _primary_base(wt, config)
     since = reviewed if kind == "delta" else lineage_base
-    patch = (_delta_patch(wt, config, since, head, number)
-             if kind == "delta" else worktree.diff_since(wt, since))
+    patch = _delta_patch(wt, config, since, head, number) if kind == "delta" else worktree.diff_since(wt, since)
+    if kind == "primary" and not patch:
+        raise CliError(f"nothing to review against {since[:12]}; commit changes before running `loopzero review`")
     diff = runners.render_patch(patch)
     task = worktree.task_text(wt)
     authors = runners.author_families(wt, head, lineage_base)
     candidates = [family for family in config.reviewers if family not in authors]
     excluded = [family for family in config.reviewers if family in authors]
     errors: dict[str, tuple[str, str]] = {}
-    review = partial(runners.review_with, cwd=wt, head=head, kind=kind, task_text=task,
-                     reviewer_ro_paths=config.reviewer_ro_paths)
+    review = partial(runners.review_with, cwd=wt, head=head, kind=kind, task_text=task, reviewer_ro_paths=config.reviewer_ro_paths)
     selected: list[tuple[str, Callable[..., ReviewResult] | CliError]] = []
     for family in candidates + excluded:
         settings = config.review.get(family, ReviewConfig())

@@ -1918,6 +1918,7 @@ def test_runtime_pinning_uses_only_verified_workflow(
     missing = source in {"missing_default", "missing_ref", "bootstrap"}
     if source == "base":
         git(wt, "update-ref", "refs/remotes/origin/main", head_of(wt))
+        commit_file(wt, "task.py", "x = 1\n", "task edit")
     elif source == "missing_default":
         git(wt, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
     elif missing:
@@ -2172,27 +2173,19 @@ def test_review_chunks_oversized_diff_with_same_family(
     assert "reviewing" in err and "chunks" in err
     payload = posted_review(gh)
     assert "Reviewed in " in payload["body"] and " chunks" in payload["body"]
-    saved = json.loads(
-        cli._review_file(wt, head, "primary").read_text()
-    )
+    saved = json.loads(cli._review_file(wt, head, "primary").read_text())
     assert saved["chunk_count"] > 1
     assert len(saved["provenance"]["session_ids"]) == saved["chunk_count"]
 
 
 @pytest.mark.parametrize("family,configured,note,code,diagnostic,no_post", [
     pytest.param("claude", None, "", 4, "saved reviewer family claude contributed", True, id="missing-fallback"),
-    pytest.param("claude", None, "independent reviewers failed: codex: unavailable",
-                 0, "", False, id="disclosed-fallback"),
-    pytest.param("codex", None, "independent reviewers failed: claude: unavailable",
-                 1, "codex is not a configured reviewer family", False, id="independent-family"),
-    pytest.param("claude", None, "independent reviewers failed: /home/u/secret: boom",
-                 1, "not in the published form", True, id="legacy-raw-note"),
-    pytest.param("claude", '["codex"]', "independent reviewers failed: codex: unavailable",
-                 1, "claude is not a configured reviewer family", True, id="unconfigured-author"),
-    pytest.param("claude", None, "every configured family contributed (claude)",
-                 1, "not in the published form", True, id="wrong-contributors"),
-    pytest.param("claude", None, "independent reviewers failed: claude: unavailable",
-                 1, "not in the published form", True, id="wrong-failed-family"),
+    pytest.param("claude", None, "independent reviewers failed: codex: unavailable", 0, "", False, id="disclosed-fallback"),
+    pytest.param("codex", None, "independent reviewers failed: claude: unavailable", 1, "codex is not a configured reviewer family", False, id="independent-family"),
+    pytest.param("claude", None, "independent reviewers failed: /home/u/secret: boom", 1, "not in the published form", True, id="legacy-raw-note"),
+    pytest.param("claude", '["codex"]', "independent reviewers failed: codex: unavailable", 1, "claude is not a configured reviewer family", True, id="unconfigured-author"),
+    pytest.param("claude", None, "every configured family contributed (claude)", 1, "not in the published form", True, id="wrong-contributors"),
+    pytest.param("claude", None, "independent reviewers failed: claude: unavailable", 1, "not in the published form", True, id="wrong-failed-family"),
 ])
 def test_review_repost_requires_valid_fallback(wt, gh, fake_bin, capsys, family, configured,
                                               note, code, diagnostic, no_post):
@@ -2225,6 +2218,14 @@ def test_current_dismissed_review_names_recovery(kind, head):
         cli._decide_kind([*previous, cli.Marker(head, kind, "DISMISSED")], head)
 
 
+def test_empty_primary_diff_refuses_before_launching_reviewer(wt, gh, fake_bin, capsys):
+    git(wt, "reset", "--hard", "main")
+    git(wt, "commit", "--allow-empty", "-qm", "empty primary")
+    prepare_review(wt, gh, fake_bin)
+    expect_cli(capsys, 1, "review", stderr_contains=("nothing to review against", "commit changes"))
+    assert not (fake_bin / "claude.stdin").exists()
+
+
 def test_empty_non_merge_delta_keeps_blocking_findings(wt, monkeypatch, head):
     git(wt, "commit", "--allow-empty", "-qm", "empty fix")
     monkeypatch.setattr(cli.github, "login", lambda **_: LOGIN)
@@ -2248,12 +2249,9 @@ def conflict_merge(wt, repo):
 
 @pytest.mark.parametrize("case,diagnostics", [
     ("verified", ()), ("second delta", ()), ("empty commit", ()), ("missing", ("git fetch origin {reviewed}",)),
-    ("empty", ("nothing to review since {short}", "`loopzero ready`")),
-    ("empty with blocker", ("empty delta leaves blocking findings in the review body",)),
-    ("rewritten", ("reviewed head {short} is not an ancestor", "git reflog", "open a new PR",
-                   "merge `origin/main` into the restored branch", "`loopzero check`, `loopzero pr` and `loopzero review`")),
-    *((case, ("{short} must be on the first-parent history", "GitHub objects may be unavailable or exceed verification limits",
-              "Open a new PR from the current base")) for case in ("unverified", "second parent")),
+    ("empty", ("nothing to review since {short}", "`loopzero ready`")), ("empty with blocker", ("empty delta leaves blocking findings in the review body",)),
+    ("rewritten", ("reviewed head {short} is not an ancestor", "git reflog", "open a new PR", "merge `origin/main` into the restored branch", "`loopzero check`, `loopzero pr` and `loopzero review`")),
+    *((case, ("{short} must be on the first-parent history", "GitHub objects may be unavailable or exceed verification limits", "Open a new PR from the current base")) for case in ("unverified", "second parent")),
 ])
 def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isolated_git, case, diagnostics, head):
     if case == "second parent":
@@ -2397,8 +2395,7 @@ def test_review_refuses_third_ordinary_delta_after_rewrite(wt, gh, fake_bin, cap
 
 
 def configure_review_publisher(wt, publisher):
-    commit_file(wt, "workflow.toml", WORKFLOW_BASE + f'\nreview_publishers = ["{publisher}"]\n', "configure publisher")
-    git(wt, "update-ref", "refs/remotes/origin/main", "HEAD")
+    publish_workflow(wt, WORKFLOW_BASE + f'\nreview_publishers = ["{publisher}"]\n', "configure publisher")
 
 
 @pytest.mark.parametrize("publisher, allowed", [("app[bot]", True), (LOGIN, False), ("other[bot]", False)])
