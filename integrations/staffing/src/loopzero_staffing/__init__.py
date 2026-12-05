@@ -249,24 +249,44 @@ def measure(args, previous=None):
     return read_staffing(args.repo, args.config, args.fill, args.health, args.caps, previous=previous)
 
 
+def previous_reading(path, repo):
+    """Recover the excursion state and the outbox independently."""
+    previous = {"repo": repo, "pending_notices": []}
+    errors = []
+    try:
+        saved = json_file(path)
+        if saved["repo"] != repo:
+            raise ValueError("previous staffing reading belongs to a different repository")
+        pending = saved.get("pending_notices", [])
+        if not isinstance(pending, list):
+            errors.append("invalid pending notices")
+        else:
+            for notice in pending:
+                if (isinstance(notice, dict) and notice.get("repo") == repo
+                        and isinstance(notice.get("target"), dict)
+                        and {"min", "max"} <= notice["target"].keys()
+                        and {"coordinator", "status", "running"} <= notice.keys()):
+                    previous["pending_notices"].append(notice)
+                else:
+                    errors.append("invalid pending notice")
+        state = saved["notice_state"]
+        if state.get("census_at") is not None:
+            aware_time(state["census_at"])
+        previous["notice_state"] = state
+    except FileNotFoundError:
+        pass
+    except INPUT_ERRORS as exc:
+        errors.append(str(exc))
+    return previous, errors
+
+
 def persist(args):
     with args.output.with_name(args.output.name + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            previous = json_file(args.output)
-            if previous.get("repo") != args.repo.lower():
-                previous = {"notice_state": {}}
-            if not isinstance(previous.get("notice_state"), dict):
-                raise ValueError("invalid previous staffing reading")
-            if previous["notice_state"].get("census_at") is not None:
-                aware_time(previous["notice_state"]["census_at"])
-        except FileNotFoundError:
-            result = measure(args)
-        except INPUT_ERRORS as exc:
-            result = measure(args)
-            result["unreadable"]["previous"] = str(exc)
-        else:
-            result = measure(args, previous)
+        previous, errors = previous_reading(args.output, args.repo.lower())
+        result = measure(args, previous)
+        if errors:
+            result["unreadable"]["previous"] = ", ".join(errors)
         with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
             temporary = Path(directory) / "reading.json"
             temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")

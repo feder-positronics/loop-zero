@@ -156,10 +156,21 @@ def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
 def test_bad_previous_census_time_is_reported_not_fatal(sources, tmp_path, census_at):
     config, fill, health, caps = sources
     output = tmp_path / "staffing.json"
+    notice = dict(repo=REPO, coordinator="Lean", status="below", running=20, target=dict(min=30, max=45))
     output.write_text(json.dumps({
-        "repo": REPO, "notice_state": {"direction": "below", "sent": True, "census_at": census_at},
+        "repo": REPO, "pending_notices": [notice], "notice_state": {"direction": "below", "sent": True, "census_at": census_at},
     }), encoding="utf-8")
     args = Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output)
     result = persist(args)
+    assert result["pending_notices"] == [notice]
     assert "previous" in result["unreadable"]
     assert json.loads(output.read_text(encoding="utf-8"))["status"] == "below"
+
+@pytest.mark.parametrize("saved", [{}, {"repo": "other/repo", "notice_state": 5},
+                                    {"repo": REPO, "notice_state": {}, "pending_notices": 1}])
+def test_bad_previous_reading_recovers(sources, tmp_path, saved):
+    config, fill, health, caps = sources
+    output = tmp_path / "staffing.json"
+    output.write_text(json.dumps(saved))
+    result = persist(Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output))
+    assert "previous" in result["unreadable"] and result["pending_notices"] == []
