@@ -25,7 +25,6 @@ An unknown `workflow.toml` key blocks every command and hosted eligibility, so
 order upgrades: before adding a key to the base `workflow.toml`, advance every
 pin that reads it (host CLI and CI); before upgrading past a release that
 removes a key, delete the key from the base with the old CLI.
-The `v0.4.x` tags refer to the retired tool.
 `loopzero --version` prints the revision of a Git-URL install; the verified
 install below prints `unknown revision`, so record its checked-out SHA. Never
 edit the installed package: a hotfix is a branch, a PR, and a reinstall from

@@ -7,17 +7,12 @@ agent runtimes instead of becoming another task database or agent platform.
 
 This is the current architecture guide. The [delivery contract](../core/CONTRACT.md)
 owns operational rules; [setup](../SETUP.md) owns installation; the
-[module map](REWRITE-SPEC.md) owns module responsibilities. Configuration keys
+[module map](MODULES.md) owns module responsibilities. Configuration keys
 belong to the [example workflow](../workflow.example.toml), their validated
 [schema](../src/loopzero/config.py) and [types](../src/loopzero/types.py).
 [Model preferences](../models.toml) and [delegation guidance](DELEGATION.md)
 own model selection. Follow those sources when a detail changes rather than
 copying their tables here.
-
-The [deterministic delivery design assumptions](design/2026-10-07-deterministic-delivery-design-assumptions.md)
-record the rationale, dated reviewer evidence and version-specific native
-compatibility investigation. Its delivered changes are in code; this guide and the
-delivery contract describe current behavior.
 
 ## Philosophy and authority
 
@@ -305,9 +300,7 @@ person / agent session / T3 workspace
   before launch). Repository conventions reach reviewers only as evidence;
   `delivery.reviewer_ro_paths` mounts reviewer CLI runtime files only.
   Structural transport tests do not prove injection immunity, reviewer quality
-  or backend identity; the
-  [dated design note](design/2026-10-07-deterministic-delivery-design-assumptions.md#r3-native-comparison--october-7-2026)
-  owns the implementation history, native comparison results and their limits.
+  or backend identity.
 
 Reviewer provenance keeps requested, launch-configured and natively reported
 model/effort settings apart. Only native evidence becomes a CLI-reported claim:
@@ -460,26 +453,20 @@ The optional [staffing integration](../integrations/staffing/README.md) reads
 consumer targets and host census data through its own CLI. Its local readings
 carry notice state. The caller owns scheduling and publication.
 
-## Direction and historical evidence
+## Direction and design constraints
 
-The [September 24 architecture note](design/2026-09-24-delivery-system-architecture.md)
-is dated consumer evidence and its accepted principles.
-
-The October 5 direction keeps this guide as the current entry point, preserves
-the small delivery toolkit, and makes architecture upkeep part of contribution
-and review. Early owning tests, truthful model attribution, independent review
-by default with a disclosed same-family fallback, changed-only writes and explicit
-ownership remain the design constraints.
+This guide is the current architecture entry point, keeping a small delivery
+toolkit with upkeep as part of contribution and review. Early owning tests,
+truthful model attribution, independent review by default with a disclosed
+same-family fallback, changed-only writes and explicit ownership remain the
+design constraints.
 The approved execution direction is T3 V2 for coordination, with loop-zero
 retaining checks, formal native review under that policy, readiness and verified
 merge authority. This boundary is durable; verify runtime compatibility and
 deployment status when adopting or updating an external executor.
 
-The [October 5 T3 verification snapshot](design/2026-10-07-deterministic-delivery-design-assumptions.md#t3-verification-snapshot--october-5-2026)
-records the runtime evidence behind this boundary: at-least-once notifications,
-and watcher limits. A new daemon, scheduler,
-reminder issue or metrics ledger would add state without improving the current
-authority boundary and is outside this direction.
+A new daemon, scheduler, reminder issue or metrics ledger would add state
+without improving the current authority boundary and is outside this direction.
 
 ## Keeping the guide current
 
