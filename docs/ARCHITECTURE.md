@@ -179,9 +179,8 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    - **Receipt vs. stage-reuse boundary:** The settings fingerprint covers
      declared sandbox settings, check inputs and allowlist names (ignoring order
      and duplicates), excluding inherited host values so review and readiness
-     can run on another host. A settings change or older receipt without a
-     fingerprint requires a fresh check; historical fingerprints match under
-     their original environment and allowlist rules. The saved stage key pairs a
+     can run on another host. A settings change, missing fingerprint, or
+     incompatible older receipt requires a fresh check. The saved stage key pairs a
      byte digest with its execution digest; only stage reuse compares the
      execution digest (which binds inherited host values and the exact base
      revision).

@@ -3701,20 +3701,16 @@ def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, selection):
     expect_cli(capsys, 1, "ready")
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_ready_checks_declared_cpu_grant_allowlist(wt, capsys, monkeypatch, check_environment, legacy):
+def test_ready_checks_declared_cpu_grant_allowlist(wt, capsys, monkeypatch, check_environment):
     path, _, args = check_environment
     monkeypatch.delenv("ZZ_LZ_UNUSED", raising=False)
     allowlist = ("HOME", "PATH", "LANG", "LC_ALL", "TERM", "ZZ_LZ_UNUSED")
     policy = WORKFLOW.replace("[checks]", "[checks]\nenv_allowlist = LZ_ALLOWLIST")
     path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps(allowlist)))
     expect_cli(capsys, 0, *args, "check")
-    if legacy:
-        cli._save_report(wt, cli.dataclasses.replace(cli._load_report(wt),
-            settings_sha256="55d37760fc170d550b75a2d25d8e1c5bee0e519724b2c1b19aeda5a2713bbb47"))
     monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
     path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps((*allowlist, "HEAVY_SLOT_GRANTED_CORES"))))
-    expect_cli(capsys, int(not legacy), *args, "ready")
+    expect_cli(capsys, 1, *args, "ready")
 
 
 @pytest.mark.parametrize("worker", ["legacy", "raw-inputs", "different-environment", "matching"])
@@ -3734,9 +3730,9 @@ def test_ready_checks_transferred_whole_job_receipt(wt, gh, capsys, head, tmp_pa
         # 1cf48f7de hashed the raw inputs table for the policy above.
         raw_inputs = "9f87d5517c11cd8953ab25c1327a067f3335aa21581310bc8983cfb1d12e8693"
         cli._save_report(wt, replace(cli._load_report(wt), settings_sha256=raw_inputs if worker == "raw-inputs" else None))
-    assert run(capsys, "ready")[0] == int(worker == "legacy")
+    assert run(capsys, "ready")[0] == int(worker in {"legacy", "raw-inputs"})
     code, out, _ = run(capsys, "check")
-    assert code == 0 and out.startswith("already passed at ") == (worker in {"matching", "raw-inputs"})
+    assert code == 0 and out.startswith("already passed at ") == (worker == "matching")
     assert run(capsys, "ready")[0] == 0
 
 
