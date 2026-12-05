@@ -426,7 +426,10 @@ selects managed credentials and reports usage. It supplies no delivery evidence
 and never replays `loopzero` commands.
 The optional runner router lives outside core in `integrations/runner-router`.
 It switches consumer runner lanes through repository Actions variables and
-can read a configured host spend log for status. It supplies no delivery
+can read a configured host spend log for status. The JIT manager uses its
+listener admission module to check host capacity before registration. The
+manager owns SSH access and the reservation lifetime, and the runner's job
+hook enforces host admission at job start. The router supplies no delivery
 evidence.
 
 The optional [workflow health integration](../integrations/workflow-health/README.md)

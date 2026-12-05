@@ -151,3 +151,17 @@ get first choice of capacity, with lane name breaking ties. The helper
 leaves existing listeners accounted for even if they exceed a desired
 total or the latest capacity snapshot. A manager can use the difference
 between returned and existing counts to decide how many listeners to start.
+
+### JIT listener admission
+
+`listener.decide(path, host, lane, read_usage)` loads the capacity policy and
+checks one new listener. The usage callback receives the parsed policy and
+returns `HostUsage`. A verdict of `config-unavailable` or `usage-unavailable`
+allows registration and tells the caller to log degraded admission.
+
+The Linux JIT adapter in `listener.leases` serializes snapshots and commitments
+among managers sharing one private lease directory. Keep the returned lease
+open from admission through worker cleanup. A busy slot bearing the same
+broker identity replaces that listener's idle commitment. Busy managed jobs
+charge the greater of their held core charge and their configured lane cost.
+Unclassified work charges the observed total without using any lane reserve.
