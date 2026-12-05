@@ -380,13 +380,10 @@ audit findings with the other provider before acting is a separate step.
 
 Gemini 4 Neon at High is a peer option to Astra and Fable for critical
 analysis and an option for substantial coding of the kind suited to Opus.
-Use `root_cause_analysis` for a failure whose cause is still unknown. Prefer
-Neon when the user prompts Antigravity directly, and use the profile default
-for agent-driven diagnosis. Google supports directly prompted Antigravity
-sessions in ACP editors such as T3 Code. With a consumer Antigravity login,
-select Neon only for direct use. This restriction also applies when a human
-supervises delegation.
-[Google's Antigravity delegation guidance](https://discuss.ai.google.dev/t/tos-clarification-is-human-supervised-codex-to-antigravity-acp-delegation-permitted/200697)
+Use `root_cause_analysis` for a failure whose cause is still unknown. Agents
+may use Neon through `agy` on the owner's Antigravity account, on the owner's
+behalf (owner rulings of 1 and 5 Dec 2026;
+[1 Dec ruling](https://github.com/feder-positronics/intelflo/issues/13749#issuecomment-7301682208)).
 
 ## Profiles are starting points
 
@@ -606,10 +603,10 @@ benchmark gate.
 Apply the same writer–designer discipline to human docs, skills and model prompts:
 
 - **Route by craft, not habit.** Draft human documentation and rewrites of
-  architecture guides with **Gemini 4 Neon** (high, direct) or **Claude Opus 5.5**
+  architecture guides with **Gemini 4 Neon** (high) or **Claude Opus 5.5**
   (`docs`, delegated), then have **GPT-6.2 Astra** (`deep`) verify invariants
   and tighten phrasing cross-family. Draft model-facing instructions with
-  **GPT-6.2 Astra** (`deep`) or **Gemini 4 Neon** (high, direct). Keep
+  **GPT-6.2 Astra** (`deep`) or **Gemini 4 Neon** (high). Keep
   **GPT-6.2 Sol** off documentation and prompt writing (measured flat-prose and
   nuance-wall failure mode).
 - **Optimize one bottleneck at a time.** Start from an observed wrong decision,
