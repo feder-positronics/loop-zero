@@ -13,7 +13,7 @@ REPO = "feder-positronics/intelflo"
 
 @pytest.fixture
 def sources(tmp_path):
-    config = tmp_path / "health.toml"
+    config = tmp_path / "staffing.toml"
     config.write_text('[staffing]\ncoordinator = "Lean"\n', encoding="utf-8")
     fill = tmp_path / "fill.jsonl"
     row = {
@@ -41,7 +41,7 @@ def test_target_reload_and_source_evidence(sources):
     assert first["status"] == "below"
     assert first["running"] == 20
     assert first["census"]["by_provider_account"]["codex"]["codex-main"] == {
-        "live": 22, "cap": 25, "used_pct": 40,
+        "live": 22, "cap": 25, "cap_source": "fallback", "used_pct": 40,
     }
     assert first["census"]["unassigned"] == 2
     assert first["census"]["binding_category"] == "merge_queue_depth"
@@ -51,11 +51,22 @@ def test_target_reload_and_source_evidence(sources):
     assert second["status"] == "within"
 
 
+def resample(fill, minute):
+    lines = fill.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[0])
+    row["ts"] = f"2026-12-05T05:{minute:02d}:00Z"
+    fill.write_text("\n".join([json.dumps(row), *lines[1:]]) + "\n", encoding="utf-8")
+
+
 @pytest.mark.parametrize(("bounds", "direction"), [("", "below"), ("min=0\nmax=10\n", "above")])
 def test_one_notice_per_excursion(sources, bounds, direction):
     sources[0].write_text(f'[staffing]\ncoordinator="Lean"\n{bounds}', encoding="utf-8")
     first = read_staffing(REPO, *sources)
-    second = read_staffing(REPO, *sources, previous=first)
+    repeat = read_staffing(REPO, *sources, previous=first)
+    assert repeat["notice"] is None  # same fill sample is not a second reading
+    resample(sources[1], 45)
+    second = read_staffing(REPO, *sources, previous=repeat)
+    resample(sources[1], 59)
     third = read_staffing(REPO, *sources, previous=second)
     assert first["notice"] is None
     assert second["notice"]["coordinator"] == "Lean"
@@ -90,3 +101,15 @@ def test_unreadable_census_breaks_pending_streak(sources):
     fill.write_text(content, encoding="utf-8")
     recovered = read_staffing(REPO, *sources, previous=missing)
     assert recovered["notice"] is None
+
+
+def test_unknown_staffing_key_and_incomplete_delivery(sources):
+    sources[0].write_text("[staffing]\nmni = 10\n", encoding="utf-8")
+    sources[2].write_text(json.dumps({
+        "repo": REPO, "generated_at": "2026-12-05T05:30:00Z",
+        "delivery": {"status": "unknown", "complete": False, "incomplete_reasons": ["unfinished_runs"]},
+    }), encoding="utf-8")
+    result = read_staffing(REPO, *sources)
+    assert "mni" not in result["target"] and result["status"] == "unknown"
+    assert result["unreadable"]["workflow_health_delivery"] == "unfinished_runs"
+    assert "config" in result["unreadable"]

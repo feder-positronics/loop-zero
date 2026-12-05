@@ -18,6 +18,8 @@ INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
 def target(path):
     with path.open("rb") as stream:
         table = tomllib.load(stream).get("staffing", {})
+    if not isinstance(table, dict) or set(table) - set(DEFAULT_TARGET):
+        raise ValueError(f"staffing accepts only {', '.join(DEFAULT_TARGET)}")
     result = {key: table.get(key, default) for key, default in DEFAULT_TARGET.items()}
     low, high, coordinator = result.values()
     if type(low) is not int or type(high) is not int or not 0 <= low <= high:
@@ -63,13 +65,16 @@ def account_counts(rows, fallback):
     result = {}
     for account, row in rows.items():
         provider = row.get("provider", account.partition("-")[0])
-        cap = row.get("cap")
+        cap, source = row.get("cap"), "census"
         if cap is None:
-            cap = fallback.get(account, {}).get("value")
+            entry = fallback.get(account)
+            cap = entry.get("value") if isinstance(entry, dict) else None
+            cap, source = (cap, "fallback") if type(cap) is int and cap >= 0 else (None, None)
         used = row.get("used_pct")
         result.setdefault(provider, {})[account] = {
             "live": count(row["live"]),
             "cap": count(cap) if cap is not None else None,
+            "cap_source": source,
             "used_pct": used if type(used) is int or (type(used) is float and math.isfinite(used)) else None,
         }
     return result
@@ -174,7 +179,10 @@ def notice_state(reading, previous):
         return previous_state if previous_state.get("sent") else {}, None
     if status == "within":
         return {}, None
+    observed = reading["census"]["observed_at"]
     same = previous_state.get("direction") == status
+    if same and previous_state.get("census_at") == observed:
+        return previous_state, None  # the same fill sample is not a second reading
     sent = same and previous_state.get("sent", False)
     coordinator = reading["target"]["coordinator"]
     notice = None
@@ -182,7 +190,7 @@ def notice_state(reading, previous):
         notice = {key: reading[key] for key in ("repo", "status", "running", "target")}
         notice["coordinator"] = coordinator
         sent = True
-    return {"direction": status, "sent": sent}, notice
+    return {"direction": status, "sent": sent, "census_at": observed}, notice
 
 
 def read_staffing(repo, config, fill, health, caps=None, *, previous=None, now=None):
@@ -193,10 +201,13 @@ def read_staffing(repo, config, fill, health, caps=None, *, previous=None, now=N
     bounds = read_source(unreadable, "config", target, config)
     fill_data = read_source(unreadable, "census", census, fill, caps, now, unreadable)
     health_data = read_source(unreadable, "workflow_health", delivery, health, repo, now)
-    if health_data is not None and not isinstance(health_data["delivery"], dict):
-        unreadable["workflow_health_delivery"] = (
-            health_data["unavailable_reason"] or "no delivery data"
-        )
+    if health_data is not None:
+        found = health_data["delivery"]
+        if not isinstance(found, dict):
+            unreadable["workflow_health_delivery"] = health_data["unavailable_reason"] or "no delivery data"
+        elif found.get("complete") is False or found.get("status") == "unknown":
+            reasons = found.get("incomplete_reasons") or ["delivery status unknown"]
+            unreadable["workflow_health_delivery"] = ", ".join(map(str, reasons))
     live = None
     if fill_data is not None:
         if not fill_data["unassigned"] or repo in fill_data["exact_repo_counts"]:
