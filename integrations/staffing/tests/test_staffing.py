@@ -6,7 +6,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from loopzero_staffing import read_staffing
+from argparse import Namespace
+
+from loopzero_staffing import persist, read_staffing
 
 REPO = "feder-positronics/intelflo"
 
@@ -124,3 +126,32 @@ def test_malformed_fallback_cap_is_reported(sources):
     assert result["census"]["by_provider_account"]["codex"]["codex-main"]["cap"] is None
     assert "caps.codex-main" in result["unreadable"]
     assert result["running"] == 20
+
+
+def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
+    first = read_staffing(REPO, *sources)
+    resample(sources[1], 45)
+    second = read_staffing(REPO, *sources, previous=first)
+    assert second["notice"] is not None
+    resample(sources[1], 40)
+    sources[0].write_text('[staffing]\ncoordinator="Lean"\nmin=0\n', encoding="utf-8")
+    older = read_staffing(REPO, *sources, previous=second)
+    assert older["status"] == "within"
+    assert older["notice_state"] == second["notice_state"]
+    sources[0].write_text('[staffing]\ncoordinator="Lean"\n', encoding="utf-8")
+    resample(sources[1], 50)
+    later = read_staffing(REPO, *sources, previous=older)
+    assert later["notice"] is None
+
+
+@pytest.mark.parametrize("census_at", [7, "not a time", "2026-12-05T05:30:00"])
+def test_bad_previous_census_time_is_reported_not_fatal(sources, tmp_path, census_at):
+    config, fill, health, caps = sources
+    output = tmp_path / "staffing.json"
+    output.write_text(json.dumps({
+        "repo": REPO, "notice_state": {"direction": "below", "sent": True, "census_at": census_at},
+    }), encoding="utf-8")
+    args = Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output)
+    result = persist(args)
+    assert "previous" in result["unreadable"]
+    assert json.loads(output.read_text(encoding="utf-8"))["status"] == "below"

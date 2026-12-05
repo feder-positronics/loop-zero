@@ -174,20 +174,31 @@ def classify(live, bounds):
     return "within"
 
 
+def aware_time(value):
+    moment = datetime.fromisoformat(value)
+    if moment.tzinfo is None:
+        raise ValueError("expected a timezone-aware timestamp")
+    return moment
+
+
 def notice_state(reading, previous):
     previous_state = {}
     if previous.get("repo") == reading["repo"]:
         previous_state = previous.get("notice_state", {})
     status = reading["status"]
+    observed = (reading["census"] or {}).get("observed_at")
+    seen = previous_state.get("census_at")
+    if observed and seen:
+        observed_time, seen_time = aware_time(observed), aware_time(seen)
+        if observed_time < seen_time or (
+            observed_time == seen_time and previous_state.get("direction") == status
+        ):
+            return previous_state, None  # an older or repeated fill sample is not a reading
     if status == "unknown":
         return previous_state if previous_state.get("sent") else {}, None
     if status == "within":
         return {}, None
-    observed = reading["census"]["observed_at"]
     same = previous_state.get("direction") == status
-    seen = previous_state.get("census_at")
-    if same and seen and datetime.fromisoformat(observed) <= datetime.fromisoformat(seen):
-        return previous_state, None  # only a newer fill sample is a second reading
     sent = same and previous_state.get("sent", False)
     coordinator = reading["target"]["coordinator"]
     notice = None
@@ -244,6 +255,8 @@ def persist(args):
             previous = json_file(args.output)
             if not isinstance(previous, dict) or not isinstance(previous.get("notice_state"), dict):
                 raise ValueError("invalid previous staffing reading")
+            if previous["notice_state"].get("census_at") is not None:
+                aware_time(previous["notice_state"]["census_at"])
         except FileNotFoundError:
             result = measure(args)
         except INPUT_ERRORS as exc:
