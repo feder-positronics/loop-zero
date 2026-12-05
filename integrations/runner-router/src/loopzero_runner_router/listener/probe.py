@@ -1,11 +1,25 @@
-"""Read the remote heavy-slot lock records without installing a remote agent."""
+"""Read the remote heavy-slot lock records and held locks without taking any lock."""
 
 import inspect
 
 
+def held_flocks():
+    # List granted flock locks without taking any: a probe that tried the live
+    # slot locks would make a concurrent non-blocking job start see a free slot
+    # as busy. Waiter lines ("->") are not holders.
+    from pathlib import Path
+
+    keys = set()
+    for line in Path("/proc/locks").read_text().splitlines():
+        parts = line.split()
+        if len(parts) > 5 and parts[1] == "FLOCK":
+            major, minor, inode = parts[5].split(":")
+            keys.add((int(major, 16), int(minor, 16), int(inode)))
+    return keys
+
+
 def slot_snapshot(local_slot_pattern):
     # This function is sent as standalone source to the existing runner account.
-    import fcntl
     import json
     import os
     import re
@@ -18,28 +32,29 @@ def slot_snapshot(local_slot_pattern):
         raise ValueError("MemAvailable is missing")
 
     def record(path):
-        with path.open() as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return None
-            except BlockingIOError:
-                pass
-            try:
-                job = json.loads(path.with_suffix(".lock.job.json").read_text())
-                cost = job["cost"]
-                if type(cost) not in (int, float) or not 0 < cost <= cores:
-                    raise ValueError("invalid slot charge")
-            except (FileNotFoundError, KeyError, TypeError, ValueError):
-                return {"label": None, "cores": cores, "identity": None}
-            managed = job.get("kind") in ("jit-job", "jit-api-light")
-            return {
-                "label": job.get("label") if managed else None,
-                "cores": cost,
-                "identity": job.get("capacity_identity") if managed else None,
-            }
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return None
+        if (os.major(stat.st_dev), os.minor(stat.st_dev), stat.st_ino) not in locked:
+            return None
+        try:
+            job = json.loads(path.with_suffix(".lock.job.json").read_text())
+            cost = job["cost"]
+            if type(cost) not in (int, float) or not 0 < cost <= cores:
+                raise ValueError("invalid slot charge")
+        except (FileNotFoundError, KeyError, TypeError, ValueError):
+            return {"label": None, "cores": cores, "identity": None}
+        managed = job.get("kind") in ("jit-job", "jit-api-light")
+        return {
+            "label": job.get("label") if managed else None,
+            "cores": cost,
+            "identity": job.get("capacity_identity") if managed else None,
+        }
 
     before = available()
     cores = os.cpu_count() or 1
+    locked = held_flocks()
     root = Path.home() / "heavy-slot"
     local = Path.home() / ".cache/intelflo-scratch/locks"
     paths = [
@@ -54,6 +69,7 @@ def slot_snapshot(local_slot_pattern):
 def probe_source(local_slot_pattern):
     return (
         "import json\n"
+        + inspect.getsource(held_flocks)
         + inspect.getsource(slot_snapshot)
         + f"\nprint(json.dumps(slot_snapshot({local_slot_pattern!r})))\n"
     )

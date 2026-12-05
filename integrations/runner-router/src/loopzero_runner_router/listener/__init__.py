@@ -44,6 +44,7 @@ def usage(config, snapshot, leases, aliases, background):
         busy[lane] += max(charge, config.lanes[lane].cores) if lane != background else charge
         jobs[lane] += 1
     for lane, identity in leases:
-        if slots.get(identity) != lane:
+        # A lease from before a policy edit must not fail every admission.
+        if lane in config.lanes and slots.get(identity) != lane:
             idle[lane] += 1
     return HostUsage(memory, {lane: BusyUsage(cores, jobs[lane]) for lane, cores in busy.items()}, idle)

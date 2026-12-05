@@ -23,17 +23,23 @@ def _active(directory):
 
 def reserve(directory, path, host, lane, identity, snapshot, aliases, background):
     """Return a verdict and, if admitted, an open lease file the caller must close."""
+    if not identity:
+        raise ValueError("a listener lease needs its capacity identity")
     directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.stat().st_uid != os.getuid():
+        raise PermissionError(f"{directory} is not owned by this account")
+    directory.chmod(0o700)
     with (directory / "admission.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             active = list(_active(directory))
         except (OSError, ValueError):
-            return Fit(True, "usage-unavailable"), None
-        verdict = decide(
-            path, host, lane,
-            lambda config: usage(config, snapshot(), active, aliases, background),
-        )
+            verdict = Fit(True, "usage-unavailable")
+        else:
+            verdict = decide(
+                path, host, lane,
+                lambda config: usage(config, snapshot(), active, aliases, background),
+            )
         if not verdict.fits:
             return verdict, None
         fd, name = tempfile.mkstemp(dir=directory, prefix="listener-")

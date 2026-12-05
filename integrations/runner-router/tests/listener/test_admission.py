@@ -68,7 +68,7 @@ def test_unavailable_usage_allows_registration(policy):
 def test_concurrent_mints_share_one_remaining_promise(policy, tmp_path):
     def attempt(_index):
         return reserve(
-            tmp_path / "leases", policy, "danio-3", "secret-free", None,
+            tmp_path / "leases", policy, "danio-3", "secret-free", f"listener-{_index}",
             lambda: {"memory_mib": 120, "slots": []}, {}, "background",
         )
 
@@ -125,6 +125,8 @@ def test_remote_probe_reads_live_locks(tmp_path, monkeypatch):
     # Execute the same standalone script sent over SSH.
     with held.open("w") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
+        # The probe must find held locks without trying the live slot locks.
+        monkeypatch.setattr(fcntl, "flock", lambda *_: pytest.fail("probe took a slot lock"))
         captured = []
         exec(probe_source(r"heavy-tests\.lock"), {"print": captured.append})
     snapshot, = map(json.loads, captured)
@@ -136,9 +138,33 @@ def test_disabled_policy_reclaims_finished_leases(tmp_path):
     directory = tmp_path / "leases"
     for _ in range(2):
         verdict, lease = reserve(
-            directory, tmp_path / "missing", "danio-3", "secret-free", None,
+            directory, tmp_path / "missing", "danio-3", "secret-free", "listener",
             lambda: pytest.fail("disabled policy should bypass sampling"), {}, "background",
         )
         assert verdict == Fit(True, "config-unavailable")
         lease.close()
     assert len(list(directory.glob("listener-*"))) == 1
+
+
+def test_degraded_lease_scan_still_leases_and_stale_lanes_are_skipped(policy, tmp_path):
+    import fcntl
+
+    directory = tmp_path / "leases"
+    directory.mkdir(mode=0o755)
+    (directory / "listener-stale").write_text('["removed-lane", "old"]')
+    (directory / "listener-broken").write_text("{")
+    args = policy, "danio-3", "secret-free"
+    sample = lambda: {"memory_mib": 120, "slots": []}  # noqa: E731
+    with (directory / "listener-stale").open() as stale, (directory / "listener-broken").open() as broken:
+        fcntl.flock(stale, fcntl.LOCK_EX)
+        fcntl.flock(broken, fcntl.LOCK_EX)
+        verdict, lease = reserve(directory, *args, "next", sample, {}, "background")
+        assert (verdict, lease is not None) == (Fit(True, "usage-unavailable"), True)
+        lease.close()
+        broken.close()
+        verdict, lease = reserve(directory, *args, "fresh", sample, {}, "background")
+        assert verdict == Fit(True, "fits")
+        lease.close()
+    assert directory.stat().st_mode & 0o777 == 0o700
+    with pytest.raises(ValueError):
+        reserve(directory, *args, None, sample, {}, "background")
