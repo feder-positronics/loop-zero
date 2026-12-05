@@ -3,9 +3,12 @@
 import json
 import math
 import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from operator import gt, lt
+from threading import Lock
+from time import sleep
 from urllib.parse import quote
 
 from .config import Delivery
@@ -27,11 +30,22 @@ class Budget:
         self.github = github
         self.limit = limit
         self.used = 0
+        self.lock = Lock()
 
     def request(self, path, *, params=None):
-        if self.used == self.limit:
-            raise RequestLimit
-        self.used += 1
+        try:
+            return self.attempt(path, params)
+        except GitHubError as exc:
+            if exc.retry_after is None:
+                raise
+            sleep(exc.retry_after)
+        return self.attempt(path, params)
+
+    def attempt(self, path, params):
+        with self.lock:
+            if self.used == self.limit:
+                raise RequestLimit
+            self.used += 1
         return self.github.request(path, params=params)
 
 
@@ -83,17 +97,26 @@ def merged_pulls(request, start, end, excluded):
     return merged
 
 
+def parallel(function, items):
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = [pool.submit(function, item) for item in items]
+    if any(isinstance(future.exception(), RequestLimit) for future in futures):
+        raise RequestLimit
+    return (future.result() for future in futures)
+
+
 def merged_latencies(request, merged):
-    latencies = []
-    for number, pull in merged.items():
+    def latency(item):
+        number, pull = item
         events = pages(request, f"issues/{int(number)}/timeline")
         ready = (
             instant(event["created_at"])
             for batch in events for event in batch if event.get("event") == "ready_for_review"
         )
         ready_at = min(ready, default=instant(pull["created_at"]))
-        latencies.append((instant(pull["merged_at"]) - ready_at).total_seconds() / 3600)
-    return sorted(latencies)
+        return (instant(pull["merged_at"]) - ready_at).total_seconds() / 3600
+
+    return sorted(parallel(latency, merged.items()))
 
 
 def percentile(values, fraction):
@@ -201,15 +224,19 @@ def group_usage(request, runs, config, *, candidate, reasons):
     ordered = sorted(runs, key=lambda run: (instant(run["created_at"]), run["id"]))
     size = len(ordered)
     limit = size if candidate else config.policy_sample_limit
-    sampled = ordered
-    if size > limit:
-        sampled = [ordered[i * (size - 1) // (limit - 1)] for i in range(limit)]
+    sampled = ordered if size <= limit else [
+        ordered[i * (size - 1) // (limit - 1)] for i in range(limit)
+    ]
     scale = size / len(sampled) if sampled else 1
     cost = minutes = job_count = 0
-    for run in sampled:
-        if run.get("conclusion") == "skipped" and not candidate:
-            continue
-        jobs = jobs_for_run(request, run, reasons)
+
+    def fetch(run):
+        issues = set()
+        return jobs_for_run(request, run, issues), issues
+
+    eligible = (run for run in sampled if candidate or run.get("conclusion") != "skipped")
+    for jobs, issues in parallel(fetch, eligible):
+        reasons.update(issues)
         for job in jobs:
             job_cost, job_minutes, self_hosted = job_usage(job, reasons)
             cost += job_cost
@@ -321,7 +348,6 @@ def collect(github, repo: str, config: Delivery, now: datetime) -> dict:
         "coverage_start": timestamp(start), "coverage_end": timestamp(end),
         "truncated_windows": [], **dict.fromkeys(METRICS),
     }
-    # The lease costs one request and must not be lost when the figures use up the budget.
     production_lease = lease(budget.request, config, now)
     figures(budget.request, repo, config, start, end, report, reasons)
 

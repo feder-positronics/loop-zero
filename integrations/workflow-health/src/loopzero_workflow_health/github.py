@@ -6,11 +6,13 @@ import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.parser import Parser
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode
 
 
 class GitHubError(RuntimeError):
-    pass
+    retry_after = None
 
 
 def timestamp(value: datetime) -> str:
@@ -34,7 +36,7 @@ class GitHub:
             endpoint += f"/{path}"
         if params:
             endpoint += "?" + urlencode(params)
-        command = ["gh", "api", "--hostname", "github.com", "--method", method, endpoint]
+        command = ["gh", "api", "--hostname", "github.com", "--include", "--method", method, endpoint]
         if payload is not None:
             command.extend(["--input", "-"])
         try:
@@ -44,14 +46,34 @@ class GitHub:
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise GitHubError(f"{method} {path or 'repository'} failed via gh") from exc
+        headers, _, body = result.stdout.partition("\n\n")
         if result.returncode:
             status = re.search(r"\(HTTP (\d{3})\)\s*$", result.stderr)
             detail = f"HTTP {status[1]}" if status else f"gh exit {result.returncode}"
-            raise GitHubError(f"{method} {path or 'repository'} failed ({detail})")
+            error = GitHubError(f"{method} {path or 'repository'} failed ({detail})")
+            retry = Parser().parsestr(headers.partition("\n")[2]).get("Retry-After", "")
+            code = int(status[1]) if status else 0
+            if code == 429 or 500 <= code < 600 or (
+                code == 403 and (retry or "secondary rate limit" in result.stderr.lower())
+            ):
+                error.retry_after = retry_delay(retry)
+            raise error
         try:
-            return json.loads(result.stdout)
+            return json.loads(body)
         except ValueError as exc:
             raise GitHubError(f"{method} {path or 'repository'} returned invalid JSON") from exc
+
+
+def retry_delay(value: str) -> float:
+    if value.isascii() and value.isdecimal():
+        return min(int((value.lstrip("0") or "0")[:3]), 60)
+    if value:
+        try:
+            delay = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
+            return max(0, min(delay, 60))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 1
 
 
 def objects(payload, path: str) -> list[dict]:
