@@ -1506,6 +1506,16 @@ def _check_reasons(readiness: github.Readiness, *states: str) -> dict[str, str]:
     return {reason: name for reason, (name, state) in readiness.checks.items() if state in states}
 
 
+def _refuse_open_draft(pr: github.PR) -> None:
+    if pr.state == "OPEN" and pr.is_draft:
+        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
+
+
+def _refuse_merge_draft(args: argparse.Namespace, pr: github.PR) -> None:
+    if args.command == "merge":
+        _refuse_open_draft(pr)
+
+
 def _draft_checks_waiting(config: Config, pr: github.PR, readiness: github.Readiness) -> tuple[str, ...]:
     reasons = set(readiness.reasons) - {github.MERGEABILITY_PENDING}
     if not pr.is_draft or not reasons or not reasons <= (expected := _check_reasons(readiness, "missing", "skipped")).keys():
@@ -1668,6 +1678,7 @@ def _wait_for_checks(
             current, previous, readiness = _read_wait_poll(poll, deadline)
         if readiness is None:
             return current, None, kicked
+        _refuse_merge_draft(args, current)
         if not kicked and _draft_checks_waiting(config, current, readiness):
             github.read_timeout(0, scoped=bounded)
             _mark_ready(wt, config, pr.number, current.head_sha, args, deadline if bounded else None)
@@ -1961,8 +1972,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         return 0
     pr, readiness = _pr_readiness(wt, config, branch, allow_merged=True, workflow_wait=args.wait is not None,
                                   mergify_deadline=admit_by)
-    if pr.state == "OPEN" and pr.is_draft:
-        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
+    _refuse_open_draft(pr)
     if readiness is not None and args.wait is not None and _pending_checks(readiness):
         waited = _wait_with_deadline(wt, config, pr, kicked=False, started=started,
                                      args=args, initial=readiness,
@@ -1970,6 +1980,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         if waited is None:
             return 3
         pr, readiness, _ = waited
+    _refuse_open_draft(pr)
     if pr.state == "CLOSED":
         print(f"PR #{pr.number} closed without merging", file=sys.stderr)
         _cleanup(wt, pr, closed=True)

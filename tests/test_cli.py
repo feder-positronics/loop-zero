@@ -2886,9 +2886,12 @@ def test_ready_waitability_ignores_reason_wording(wt, gh, capsys, monkeypatch, h
         assert without_accepted_receipt(out) == "not ready: no checks run yet\nnext: loopzero ready --wait\n"
 
 
-def test_merge_wait_refuses_draft_with_missing_check_without_activation(wt, gh, capsys, head):
-    arm_approved_pr(gh, head, wt, conclusion=None, isDraft=True)
-    expect_cli(capsys, 1, "merge", "--wait=0",
+@pytest.mark.parametrize("transition", [False, True], ids=["already-draft", "draft-during-wait"])
+def test_merge_wait_refuses_draft_without_activation(wt, gh, capsys, head, monkeypatch, transition):
+    arm_approved_pr(gh, head, wt, "pending" if transition else None, isDraft=not transition)
+    gh.respond_pr_view(pr_json(headRefOid=head, isDraft=True))
+    poll_clock(monkeypatch, after_sleep=lambda: arm_check_runs(gh, head, []))
+    expect_cli(capsys, 1, "merge", f"--wait={60 if transition else 0}",
                stderr="loopzero merge: PR #7 is still a draft; next: loopzero ready --wait\n")
     assert not any(is_ready_call(call) for call in gh.calls)
 
