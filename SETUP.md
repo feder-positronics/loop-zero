@@ -508,6 +508,11 @@ Copy the [Actions publisher workflow](.github/workflows/eligibility.yml)
 to `.github/workflows/eligibility.yml` in the consumer repository. Both jobs
 install the revision pinned by `LOOPZERO_PUBLISHER` and run from the trusted
 default branch checkout. Update that pin when adopting a newer publisher.
+In public repositories, create an active [Actions event policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution)
+scoped to `.github/workflows/eligibility.yml`. Allow its three triggers
+(`pull_request_target`, `workflow_run`, and `workflow_dispatch`). GitHub blocks
+`pull_request_target` by default before either job can start.
+
 Create an environment named
 `mergify-metadata`, restrict its deployment branches to the protected default
 branch, and store `MERGIFY_API_KEY` as an environment secret rather than a
