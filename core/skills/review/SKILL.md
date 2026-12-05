@@ -21,8 +21,10 @@ consequence, and a concrete direction.
 
 Use a concise opinion pass for directional requests: assessment, highest-value
 concerns, recommended direction. Use findings for requested audits or exhaustive
-assessment. For each audit subject, stop after the first round with no
-behaviour-changing finding. Run at most three rounds per subject per week.
+assessment. Follow the non-PR consult and artifact
+[review budget](../../../docs/DELEGATION.md#briefs-and-ownership) (one primary
+review and at most one delta per artifact; stop after the first round with no
+behaviour-changing finding).
 
 Select relevant lenses:
 

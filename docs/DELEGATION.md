@@ -8,18 +8,18 @@ or exception record is required.
 
 ## Coordinator rollover
 
-This section applies to every owner role. Each role runs in one permanent T3
-thread that resets its session in place. At a delivery milestone or the host
-context hook's nudge, overwrite the role's one fixed handoff file (never a new
-file per reset), then send the same thread
-`freshContext: true` with only "Read <handoff path>". Another owner can send
-the reset if that thread cannot act. Keep the handoff current after consequential
-decisions so recovery can use it if the session ends unexpectedly. The thread keeps its
-schedules, PR watches and delegate completions, so a reset rebinds, retargets
-and settles nothing; it changes no address, so it sends no routing notices,
-though state broadcasts still reach every owner. Before resetting, start heavy or long-running jobs as
-described in [Long-running jobs](#long-running-jobs) and name the unit, log and
-exit file in the handoff.
+Applies to every owner role: each runs in one permanent T3 thread that resets
+its session in place.
+- **Reset procedure:** at a delivery milestone or context-hook nudge, overwrite
+  the role's one fixed handoff file (never a new file per reset) and send the
+  same thread `freshContext: true` with only `"Read <handoff path>"` (another
+  owner may send the reset if that thread cannot act). Keep the handoff current
+  after consequential decisions for unexpected recovery.
+- **State and jobs:** resetting keeps schedules, PR watches, delegate
+  completions and thread address — rebind/retarget/settle nothing and send no
+  routing notices (state broadcasts still reach every owner). Before resetting,
+  start heavy or long-running jobs per [Long-running jobs](#long-running-jobs)
+  and name the unit, log and exit file in the handoff.
 
 ### Handoff and output caps
 
@@ -47,27 +47,25 @@ confirm as a blocker.
 
 ### Provider-portable handoff
 
-If an owner's provider is exhausted or unavailable,
-move the role to a new thread on another provider or model only within an
-explicit standing route; preserve commissioned choices and runtime permissions.
-Otherwise report the unavailable route and wait for owner direction. Confirm the
-old writer and its tool tree have stopped or are fenced before the new thread
-acts. Link owning
-issue/PR, evidence, authority and holds; worktree/branch/head/dirty state;
-checks and interrupted tool outcomes; live delegate/task IDs, schedules and
-wakeups. Include the next authorized action. Git/GitHub and the handoff own
-state, not provider memory or resume tokens.
-The new thread first reconciles live remote state and uncertain external
-effects; a lost tool response is not proof the write failed. Adopt partial work
-without resetting or cleaning away the diff, and never replay whole commands
-blindly. Revalidate holds and recipients, rebind the old thread's schedules and
-wakeups, and wait for each of its running delegates to finish (their
-completions still go to it: `t3_thread_wait` or a one-shot wakeup), reading each
-result once; then archive the old thread. Whenever a send, schedule or delegate
-completion revives it, it ends that turn without acting or replying;
-never send through it.
-Start with read-only coordination. A provider change grants no new authority
-or review exception.
+- **Move only within an explicit standing route:** when an owner's provider is
+  exhausted or unavailable, move the role to a new thread on another
+  provider/model preserving commissioned choices and runtime permissions;
+  otherwise report the unavailable route and wait for owner direction. Confirm
+  the old writer and its tool tree have stopped or are fenced before acting.
+- **Handoff contents:** link owning issue/PR, evidence, authority and holds;
+  worktree/branch/head/dirty state; checks and interrupted tool outcomes; live
+  delegate/task IDs, schedules and wakeups; and the next authorized action.
+  Git/GitHub and the handoff own state, not provider memory or resume tokens.
+- **Reconcile and retire the old thread:** start with read-only coordination; a
+  provider change grants no new authority or review exception. Reconcile live
+  remote state and uncertain external effects first (a lost tool response is not
+  proof a write failed), adopt partial work without resetting or cleaning away
+  the diff, and never replay whole commands blindly. Revalidate holds and
+  recipients, rebind schedules/wakeups, and wait for each running delegate to
+  finish (their completions still go to the old thread: use `t3_thread_wait` or
+  a one-shot wakeup), reading each result once before archiving the old thread.
+  If a send, schedule or delegate completion revives the old thread, it ends
+  that turn without acting or replying; never send through it.
 
 ### Long-running jobs
 
