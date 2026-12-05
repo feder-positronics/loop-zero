@@ -115,11 +115,12 @@ def census(path, caps_path, now, unreadable):
     fallback, caps_age = {}, None
     if caps_path and any(account.get("cap") is None for account in rows.values()):
         try:
-            fallback = (caps := json_file(caps_path))["accounts"]
-            if not isinstance(fallback, dict):
+            accounts = (caps := json_file(caps_path))["accounts"]
+            if not isinstance(accounts, dict):
                 raise ValueError("expected an account mapping")
             stamp = caps.get("updated") or datetime.fromtimestamp(Path(caps_path).stat().st_mtime, UTC).isoformat()
             caps_age = {"observed_at": stamp, "age_seconds": age_seconds(stamp, now)}
+            fallback = accounts
         except INPUT_ERRORS as exc:
             unreadable["caps"] = str(exc)
     accounts = account_counts(rows, fallback, unreadable)

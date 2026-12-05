@@ -127,11 +127,12 @@ def test_unknown_staffing_key_and_incomplete_delivery(sources):
     assert "config" in result["unreadable"]
 
 
-def test_malformed_fallback_cap_is_reported(sources):
-    sources[3].write_text('{"accounts":{"codex-main":{"value":"25"}}}', encoding="utf-8")
+@pytest.mark.parametrize("caps", ['"value":"25"}}}', '"value":25}},"updated":"yesterday"}', '"value":25}},"updated":17}'])
+def test_malformed_fallback_cap_is_reported(sources, caps):
+    sources[3].write_text('{"accounts":{"codex-main":{' + caps, encoding="utf-8")
     result = read_staffing(REPO, *sources)
     assert result["census"]["by_provider_account"]["codex"]["codex-main"]["cap"] is None
-    assert "caps.codex-main" in result["unreadable"]
+    assert any(key.startswith("caps") for key in result["unreadable"])
     assert result["running"] == 20
 
 
