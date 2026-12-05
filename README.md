@@ -111,7 +111,7 @@ Settings and semantics the example does not spell out:
 - [core/skills/](core/skills) — core agent skills and their routing.
 - [integrations/](integrations/) — optional vendor integration skills.
 - [SETUP.md](SETUP.md) — install, configure, first run.
-- [docs/REWRITE-SPEC.md](docs/REWRITE-SPEC.md) — contributor module map.
+- [docs/MODULES.md](docs/MODULES.md) — contributor module map.
 - [docs/BACKLOG.md](docs/BACKLOG.md) — count work with a finish condition
   and find standing duties in Operations.
 - [docs/CODE-HEALTH.md](docs/CODE-HEALTH.md) — keeping a repository lean:

@@ -15,11 +15,7 @@ and setup.
 - [../core/skills/](../core/skills) — core skills; the [index](../core/skills/README.md#skill-routing) names the
   entry skills.
 - [../integrations/](../integrations/) — optional vendor integration skills.
-- [REWRITE-SPEC.md](REWRITE-SPEC.md) — contributor module map.
-- [design/2026-09-24-delivery-system-architecture.md](design/2026-09-24-delivery-system-architecture.md) —
-  dated consumer evidence and accepted principles.
-- [design/2026-10-07-deterministic-delivery-design-assumptions.md](design/2026-10-07-deterministic-delivery-design-assumptions.md) —
-  design rationale, dated reviewer evidence and native compatibility limits.
+- [MODULES.md](MODULES.md) — contributor module map.
 - [DELEGATION.md](DELEGATION.md) — handoffs, team roles, liveness, retros,
   model selection, briefs and delegate verification.
 - [WORKFLOW.md](WORKFLOW.md) — plain-language diagrams: idea to merged, review
@@ -32,7 +28,4 @@ and setup.
   new-finding comparison, confidence tiers and commissioned cleanup.
 - [T3-UPSTREAM.md](T3-UPSTREAM.md) — event-triggered T3 Code/Orchestrator reading,
   version-aware source verification, ownership and bounded adoption.
-- [2026-11-25 loop-zero optimization and hardening roadmap](design/2026-11-25-loop-zero-optimization-hardening-roadmap.md) —
-  dated audit and trial findings, the rules agreed then, and the Horizon 3
-  proposals.
 - [../models.toml](../models.toml) — current model/effort preferences and category defaults.

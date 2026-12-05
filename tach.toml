@@ -1,5 +1,5 @@
 # Module dependency boundaries for loop-zero; enforced by `tach check`.
-# Module responsibilities live in docs/REWRITE-SPEC.md.
+# Module responsibilities live in docs/MODULES.md.
 source_roots = ["src"]
 exact = true
 forbid_circular_dependencies = true

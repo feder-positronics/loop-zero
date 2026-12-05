@@ -179,8 +179,6 @@ non-critical monitoring failures outside the change without freezing unrelated
 merges. Exact-SHA review, receipts, owner queue conditions and merge-authority
 holds still apply.
 
-<a id="gate-execution-and-delivery-priority"></a>
-
 ## Check reuse and delivery priority
 
 **Expensive suites run where the change is.** Browser and slow integration
