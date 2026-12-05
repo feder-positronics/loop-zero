@@ -73,30 +73,33 @@ for a consumer example.
 
 ### Anti-slop checks and Rule of Two
 
-When `loopzero review` catches the same mechanically detectable defect or
-structural-erosion pattern in two independent PRs, promote it into a
-deterministic linter rule, type check, complexity ratchet or test in the owning
-repository instead of adding prompt prose—respecting the
-[findings rule](../core/CONTRACT.md#findings) by encoding the defect class, never
-copying raw PR findings into files or backlogs. Prefer one maintained, pinned
-tool per job inside `[checks].commands`: for Python, Ruff
-(`UP/B/SIM/PIE/PERF/RUF/RET/ERA/ARG/PGH003/PGH004/C901`, `ARG` off in tests,
-existing complexity offenders marked `# noqa: C901` with a reason), `tach` for declared module boundaries, and, where the
-repository adopts one, a type checker (`ty` or `basedpyright`; loop-zero itself
-runs none yet); for TypeScript, `tsc --noEmit` and Oxlint
-with `@cloudflare/oxlint-config` (plus restricted-import rules or
-`dependency-cruiser` when a consumer needs graph-wide layer rules). Entry-point
-graph checks (`knip` for dead files, exports and dependencies; `deptry` for
-Python dependency hygiene) start in the consumer's audit collector and graduate
-to `[checks].commands` per finding class once an advisory trial demonstrates
-reliable results for that repository's entry points and declarations (for
-example promoting missing or unlisted dependencies before unused exports or
-packages). Heuristic detectors (`vulture`, duplicate finders such as `jscpd`)
-stay in audit collectors, never blocking gates. Pin exact versions, keep checks
-runnable offline, and fix findings rather than suppress them (any suppression
-carries its reason). When introducing a new check to a consuming repository,
-trial it advisory-first on historical and live PRs in one repository to measure
-true catches against false alarms before making it blocking.
+- **Rule of Two:** when `loopzero review` catches the same mechanically
+  detectable defect or structural-erosion pattern in two independent PRs,
+  promote it into a deterministic linter rule, type check, complexity ratchet or
+  test in the owning repository instead of adding prompt prose — respecting the
+  [findings rule](../core/CONTRACT.md#findings) by encoding the defect class,
+  never copying raw PR findings into files or backlogs.
+- **Prefer one maintained, pinned tool per job in `[checks].commands`:**
+  - *Python:* Ruff (`UP/B/SIM/PIE/PERF/RUF/RET/ERA/ARG/PGH003/PGH004/C901`,
+    `ARG` off in tests, existing complexity offenders marked `# noqa: C901` with
+    a reason), `tach` for declared module boundaries, and where adopted a type
+    checker (`ty` or `basedpyright`; loop-zero itself runs none yet).
+  - *TypeScript:* `tsc --noEmit` and Oxlint with `@cloudflare/oxlint-config`
+    (plus restricted-import rules or `dependency-cruiser` when a consumer needs
+    graph-wide layer rules).
+- **Advisory graduation vs. audit-only detectors:** entry-point graph checks
+  (`knip` for dead files, exports and dependencies; `deptry` for Python
+  dependency hygiene) start in the consumer's audit collector and graduate to
+  `[checks].commands` per finding class once an advisory trial proves reliable
+  results for that repository's entry points and declarations (e.g. missing or
+  unlisted dependencies before unused exports or packages). Heuristic detectors
+  (`vulture`, duplicate finders such as `jscpd`) stay in audit collectors, never
+  blocking gates.
+- **Rollout discipline:** pin exact versions, keep checks runnable offline, and
+  fix findings rather than suppress them (any suppression carries its reason).
+  Trial every new consumer check advisory-first on historical and live PRs in
+  one repository to measure true catches against false alarms before making it
+  blocking.
 
 ## Delivery retrospectives
 

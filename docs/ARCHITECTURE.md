@@ -47,33 +47,35 @@ provide the hosted enforcement. Readiness is a checklist over these sources,
 not a tamper-proof security boundary: repository writers can edit PR evidence,
 and branch protection remains essential.
 
-Local `.loopzero/task.md` is working handoff context, rendered into the PR.
-The PR body carries hidden task text fingerprints for narrative sync. Using
-the same body for the text and fingerprints keeps the comparison baseline
-with the published update. The delivery contract defines the sync rule.
-The CLI also writes a head-bound checks receipt and saved review output in
-`.loopzero/` for local readiness and reposting. The CLI rejects tracked state
-and symlinks and uses the worktree's state directory descriptor for receipt I/O.
-GitHub retains authoritative delivery history. Local readiness requires
-its current successful check receipt; hosted eligibility evaluates GitHub
-review evidence using trusted base configuration. Local readiness and merge fetch
-the configured origin base before loading its publisher policy. Source-check waiters refresh
-the trusted policy on each poll. A base advance requires a new receipt only
-when it changes the effective check settings.
-Losing local artifacts may require rerunning checks or review, and never creates
-a hosted approval.
-Saved runner artifacts also retain the repository, PR and actual request publisher
-before publication. A lost POST reply triggers a read-only reconciliation bounded
-by one 30-second transport deadline. Recovery regenerates
-the exact review body and finding locations, checks the complete review/comment
-pages and unchanged head, and rereads review evidence before returning the saved
-verdict. Pending, dismissed, conflicting or changing evidence blocks recovery.
-When no diff line can anchor a blocker, the review body carries it behind a
-leading marker older readers reject. It blocks readiness until an eligible
-review covers the fixes.
-`review --repost` reconciles before enforcing the remaining publication budget;
-only an explicit retry after complete absence may publish again. The existing
-self-review rejection fallback to COMMENT remains a separate transport rule.
+**Local `.loopzero/` state and publication recovery.**
+- **Task handoff and receipts:** Local `.loopzero/task.md` is working handoff
+  context rendered into the PR; the PR body carries hidden task text
+  fingerprints so the text and baseline stay together (the delivery contract
+  defines the sync rule). The CLI also writes a head-bound checks receipt and
+  saved review output in `.loopzero/` for local readiness and reposting,
+  rejecting tracked state and symlinks and using the worktree's state directory
+  descriptor for receipt I/O.
+- **Authoritative history and policy refresh:** GitHub retains authoritative
+  delivery history. Local readiness requires its current successful check
+  receipt; hosted eligibility evaluates GitHub review evidence using trusted
+  base configuration. Local readiness and merge fetch the configured origin base
+  before loading its publisher policy, and source-check waiters refresh the
+  trusted policy on each poll. A base advance requires a new receipt only when
+  it changes the effective check settings. Losing local artifacts may require
+  rerunning checks or review and never creates a hosted approval.
+- **Lost-POST reconciliation and body blockers:** Saved runner artifacts also
+  retain the repository, PR and actual request publisher before publication. A
+  lost POST reply triggers a read-only reconciliation bounded by one 30-second
+  transport deadline: recovery regenerates the exact review body and finding
+  locations, checks the complete review/comment pages and unchanged head, and
+  rereads review evidence before returning the saved verdict (pending,
+  dismissed, conflicting or changing evidence blocks recovery). When no diff
+  line can anchor a blocker, the review body carries it behind a leading marker
+  older readers reject; it blocks readiness until an eligible review covers the
+  fixes. `review --repost` reconciles before enforcing the remaining publication
+  budget, and only an explicit retry after complete absence may publish again.
+  The existing self-review rejection fallback to COMMENT remains a separate
+  transport rule.
 
 Tests use disposable user and reviewer homes. Credential refresh tests bind
 only the synthetic files they create. The generic fake reviewer has no
@@ -239,65 +241,69 @@ person / agent session / T3 workspace
                             → verified landed commit
 ```
 
-The [sandbox](../src/loopzero/sandbox.py) bounds check writes, credentials,
-network access and resources. Checks and their Bubblewrap probes pass
-sandbox environment settings over a private file descriptor, keeping
-forwarded values out of process arguments. [Reviewer runners](../src/loopzero/runners.py)
-bound source access while allowing the network required by model CLIs; see the
-contract's [sandbox rules](../core/CONTRACT.md#sandbox-rules-for-checks) for what that
-network permits.
-For a reviewer executable installed inside protected native state, the implicit
-runtime mount exposes only the resolved executable, read-only; for Codex it also
-exposes the existing sibling `codex-code-mode-host`, read-only. Neighboring history and configuration remain
-hidden; helper aliases into protected state and explicit state mounts fail closed,
-and explicit runtime paths get no such exception.
-Every command except `start` uses the workflow at one remote-tracking
-delivery revision selected by the workflow at Git's local `origin/HEAD`.
-Trusted revision resolution and workflow reads disable Git object replacement.
-Missing trusted refs or workflows block these commands. An explicit
-`--config` supplies validated policy for bootstrap or operator overrides.
-Runners validate the complete mount plan against private review state and
-known standard/custom native state roots. Existing file-backed auth mounts remain
-explicit exceptions. Claude's environment routes are `ANTHROPIC_API_KEY` and
-`CLAUDE_CODE_OAUTH_TOKEN`: a nonempty value (whitespace included) is forwarded
-unchanged, omits host config/global-state binds and uses disposable private state;
-the runner never adopts disk auth after an environment error, and native Claude
-owns route precedence and billing. Empty or absent values retain the file-backed
-binds of `~/.claude` (or `CLAUDE_CONFIG_DIR`) and `~/.claude.json`, with their broad
-config and mixed global-state exposure. Codex keeps its `auth.json` bind under
-`CODEX_HOME` or `~/.codex`, including when `OPENAI_API_KEY` is forwarded.
-File-backed binds preserve in-place writes, without guaranteeing host replacement
-visibility or shared-lock coordination. This boundary is route-specific, not full
-filesystem privacy.
-The contract states the agent-facing consequences.
+**Sandboxing, trusted policy and auth binds.**
+- **Check and runner sandboxes:** The [sandbox](../src/loopzero/sandbox.py)
+  bounds check writes, credentials, network access and resources, passing
+  sandbox environment settings for checks and Bubblewrap probes over a private
+  file descriptor (keeping forwarded values out of process arguments).
+  [Reviewer runners](../src/loopzero/runners.py) bound source access while
+  allowing the network required by model CLIs (see the contract's
+  [sandbox rules](../core/CONTRACT.md#sandbox-rules-for-checks)). For a reviewer
+  executable installed inside protected native state, the implicit runtime mount
+  exposes only the resolved executable read-only (and for Codex its existing
+  sibling `codex-code-mode-host` read-only); neighboring history and config stay
+  hidden, helper aliases into protected state and explicit state mounts fail
+  closed, and explicit runtime paths get no such exception.
+- **Trusted workflow pinning:** Every command except `start` uses the workflow
+  at one remote-tracking delivery revision selected by the workflow at Git's
+  local `origin/HEAD`, disabling Git object replacement during resolution and
+  workflow reads. Missing trusted refs or workflows block these commands; an
+  explicit `--config` supplies validated policy for bootstrap or operator
+  overrides.
+- **Auth mounts (route-specific, not full filesystem privacy):** Runners
+  validate the complete mount plan against private review state and known
+  standard/custom native state roots, keeping existing file-backed auth mounts
+  as explicit exceptions. For Claude, any nonempty `ANTHROPIC_API_KEY` or
+  `CLAUDE_CODE_OAUTH_TOKEN` (whitespace included) is forwarded unchanged, omits
+  host config/global-state binds and uses disposable private state (never
+  adopting disk auth after an environment error; native Claude owns route
+  precedence and billing); empty or absent values retain the file-backed binds
+  of `~/.claude` (or `CLAUDE_CONFIG_DIR`) and `~/.claude.json` with their broad
+  config and mixed global-state exposure. Codex keeps its `auth.json` bind under
+  `CODEX_HOME` or `~/.codex`, including when `OPENAI_API_KEY` is forwarded.
+  File-backed binds preserve in-place writes without guaranteeing host
+  replacement visibility or shared-lock coordination. The contract states the
+  agent-facing consequences.
 
-Each reviewer runner separates fixed reviewer policy from supplied material
-inside the existing runner adapters. A fixed ASCII paragraph and validated scope
-enter Claude's append-system-prompt or Codex's developer_instructions override;
-commit identity stays in the JSON material header. Explicit UTF-8 stdin carries
-that header, a newline and the Git patch, including carriage returns and the
-final newline. UTF-8 patches are supplied verbatim. For other patches, the
-prompt escapes invalid bytes and literal backslashes so the changes stay
-visible. The evidence diff digest always binds the original Git bytes. Git forces
-text hunks for every file (overriding `-diff`, `binary` and NUL detection) and
-runs no external diff command or text conversion, so changed lines stay visible.
-Chunked review summarizes only files whose Git header reports a deletion.
-Unsupported Claude options follow existing native failure handling.
-Native defaults and read-only tools remain enabled. Neither reviewer loads
-instructions from the reviewed head, which the PR controls: Claude runs with
-`--setting-sources ""`, `--restricted` (file tools confined to the checkout, so
-host files and auto-memory stay out) and `includeGitInstructions` off (no
-PR-controlled branch names or commit subjects in its context), and Codex runs
-with a private HOME, no MCP servers and `project_doc_max_bytes=0` (no
-AGENTS.md or AGENTS.override.md) and a `skills.config` entry disabling every
-skill under the checkout's `.agents/skills` and `.codex/skills`; a skill
-directory linking outside the checkout, or more skills than one argument can
-disable, fails the attempt before launch. Repository conventions reach
-reviewers only as evidence; `delivery.reviewer_ro_paths` mounts reviewer CLI
-runtime files only. Structural transport tests do
-not prove injection immunity, reviewer quality or backend identity.
-The [dated design note](design/2026-10-07-deterministic-delivery-design-assumptions.md#r3-native-comparison--october-7-2026)
-owns the implementation history, native comparison results and their limits.
+**Reviewer policy framing and checkout isolation.**
+- **Policy vs. material:** Each reviewer runner separates fixed reviewer policy
+  from supplied material inside the existing runner adapters: a fixed ASCII
+  paragraph and validated scope enter Claude's `--append-system-prompt` or
+  Codex's `developer_instructions` override, while commit identity stays in the
+  JSON material header. Explicit UTF-8 stdin carries that header, a newline and
+  the Git patch (including carriage returns and final newline); UTF-8 patches
+  pass verbatim while other patches escape invalid bytes and literal backslashes
+  (the evidence diff digest always binds the original Git bytes). Git forces
+  text hunks for every file (overriding `-diff`, `binary` and NUL detection)
+  with no external diff command or text conversion. Chunked review summarizes
+  only files whose Git header reports a deletion. Unsupported Claude options
+  follow existing native failure handling; native defaults and read-only tools
+  remain enabled.
+- **Blocking PR-controlled instructions:** Neither reviewer loads instructions
+  from the reviewed head. Claude runs with `--setting-sources ""`,
+  `--restricted` (confining file tools to the checkout so host files and
+  auto-memory stay out) and `includeGitInstructions` off (keeping PR-controlled
+  branch names and commit subjects out of context). Codex runs with a private
+  `HOME`, no MCP servers, `project_doc_max_bytes=0` (no `AGENTS.md` or
+  `AGENTS.override.md`) and a `skills.config` entry disabling every skill under
+  `.agents/skills` and `.codex/skills` (a skill directory linking outside the
+  checkout, or more skills than one argument can disable, fails the attempt
+  before launch). Repository conventions reach reviewers only as evidence;
+  `delivery.reviewer_ro_paths` mounts reviewer CLI runtime files only.
+  Structural transport tests do not prove injection immunity, reviewer quality
+  or backend identity; the
+  [dated design note](design/2026-10-07-deterministic-delivery-design-assumptions.md#r3-native-comparison--october-7-2026)
+  owns the implementation history, native comparison results and their limits.
 
 Reviewer provenance keeps requested, launch-configured and natively reported
 model/effort settings apart. Only native evidence becomes a CLI-reported claim:
