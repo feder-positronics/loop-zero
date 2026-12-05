@@ -44,25 +44,59 @@ own delivery state; `.loopzero/` holds task text and local receipts.
    mergeability on the same head. Both waiters take `--wait[=SECONDS]` (default 5400).
    Green can precede CI scheduling. After two minutes of missing checks with
    none pending, inspect scheduling, triggers and permissions, then retry.
-6. **Merge.** After step 5 exits `0`, run from *outside* the task worktree using its absolute path:
+6. **Merge.** After step 5 exits `0`, run from *outside* the task worktree
+   using its absolute path:
 
    ```sh
    (cd "/absolute/path/to/task-worktree" && loopzero merge --wait)
    ```
 
-   Merge rechecks readiness. With `--wait`, source checks, mergeability and landing share one budget. After verifying landing, it prints the full merge SHA and attempts branch and worktree cleanup (automatic local removal applies to worktrees recorded by `start`; follow any cleanup warning). Without `--wait`, a queue request or entry can exit `0` before landing (`merge --wait=0` can enqueue). A Mergify departure without a merge exits `1` and prints available [departure details](../docs/MERGIFY.md#failed-candidate-checks).
+   Merge rechecks readiness. With `--wait`, source checks, mergeability and
+   landing share one budget. After verifying landing, it prints the full merge
+   SHA and attempts branch and worktree cleanup (automatic local removal applies
+   to worktrees recorded by `start`; follow any cleanup warning). Without
+   `--wait`, a queue request or entry can exit `0` before landing (`merge --wait=0`
+   can enqueue). A Mergify departure without a merge exits `1` and prints
+   available [departure details](../docs/MERGIFY.md#failed-candidate-checks).
 
-   > **While requested or queued, do not touch the PR.** Let the waiter follow slow checks, base movement and speculative rebuilds. Leave queue commands, head pushes (including `loopzero pr`), hold labels and draft toggles alone. Leave Mergify's batch PR **open** — closing it discards CI for the whole batch.
+   > **While delivery is active (including requested or queued), do not touch
+   > the PR.** Let the waiter follow slow checks, base movement and speculative
+   > rebuilds. Leave queue commands, head pushes (including `loopzero pr`), hold
+   > labels and draft toggles alone. Leave Mergify's batch PR **open** — closing
+   > it discards CI for the whole batch.
 
-**Recovery, withdrawal and yielding (rare paths)**
+**Every session (start, resume and yielding)**
 
-- **Withdraw (`loopzero merge --cancel`):** withdraw only to stop unsafe delivery, honor an owner stop, repair a confirmed delivery blocker, [change findings or review thread state](../SETUP.md#hosted-review-eligibility) or [replace an exhausted PR](#review-budget). `--cancel` requests removal asynchronously; confirm removal on the PR **before editing** (a timeout or CLI error never confirms removal). Before readmitting, refresh eligibility and get fresh checks and eligible review for any changed head.
-- **Closed without merging:** run `loopzero merge` via the same external subshell. It verifies the closed PR, removes the clean managed worktree at the exact PR head, keeps both branches and exits `1` because the PR did not merge.
-- **Start or resume:** run `loopzero status` and resume any pending `--wait` before yielding (notifications never replace the waiter). After ejection, follow the [Mergify recovery steps](../SETUP.md#requeue-after-cancellation-or-ejection). If cleanup removed the worktree, verify the merge in GitHub.
-- **Yielding (PR owners only):** record head, last exit code, awaited event and next command in **one PR comment per PR owner** (delivering session, or coordinator once adopted). Post on first yield; on later yields replace the full Markdown from `body_file`:
+- **Start or resume:** run `loopzero status` and resume any pending `--wait`
+  before yielding (notifications never replace the waiter). If cleanup removed
+  the worktree, verify the merge in GitHub.
+- **Yielding (PR owners only):** record head, last exit code, awaited event and
+  next command in **one PR comment per PR owner** (delivering session, or
+  coordinator once adopted). Post on first yield; on later yields replace the
+  full Markdown from `body_file`:
   `gh api --method PATCH "repos/$owner/$repo/issues/comments/$comment_id" -f "body=$(cat "$body_file")"`
-- **Separate comments & delegates:** post separately only for a human request, blocker, stall or final result. A delegate under a brief **never yields**: it ends its turn only with a final result, blocker or question ([Briefs and ownership](../docs/DELEGATION.md#briefs-and-ownership)).
-- **Delivery responses:** end with **complete**, **blocked** (exact dependency/decision), or **waiting** (event, next action, automatic resume or requester needed).
+- **Separate comments and delegates:** post separately only for a human request,
+  blocker, stall or final result. A delegate under a brief **never yields**: it
+  ends its turn only with a final result, blocker or question
+  ([Briefs and ownership](../docs/DELEGATION.md#briefs-and-ownership)).
+- **Delivery responses:** end with **complete**, **blocked** (exact
+  dependency/decision), or **waiting** (event, next action, automatic resume or
+  requester needed).
+
+**Recovery and withdrawal (rare paths)**
+
+- **Withdraw (`loopzero merge --cancel`):** withdraw only to stop unsafe
+  delivery, honor an owner stop, repair a confirmed delivery blocker,
+  [change findings or review thread state](../SETUP.md#hosted-review-eligibility)
+  or [replace an exhausted PR](#review-budget). `--cancel` requests removal
+  asynchronously; confirm removal on the PR **before editing** (a timeout or CLI
+  error never confirms removal). Before readmitting, refresh eligibility and get
+  fresh checks and eligible review for any changed head.
+- **After ejection:** follow the
+  [Mergify recovery steps](../SETUP.md#requeue-after-cancellation-or-ejection).
+- **Closed without merging:** run `loopzero merge` via the same external
+  subshell. It verifies the closed PR, removes the clean managed worktree at the
+  exact PR head, keeps both branches and exits `1` because the PR did not merge.
 
 ## Reporting
 
@@ -78,8 +112,9 @@ and delegation templates' fields and apply these rules to their prose.
   blocks instead of walls of prose. Cut or move implementation trivia that does
   not change the reader's decision to code comments or docstrings.
 - **Plain, grounded prose.** Use plain names and links; omit session/batch labels,
-  opaque IDs and unexplained terms. Ground conclusions in a command and result,
-  number, file or example; label inferences, assumptions, skipped checks and failures.
+  opaque IDs and unexplained terms. Define domain terms from sources you read or
+  describe what they do here. Ground conclusions in a command and result, number,
+  file or example; label inferences, assumptions, skipped checks and failures.
 - **Clear decisions, minimal process.** Name who decides, the exact question,
   recommendation, default without an answer and real alternatives. Include
   process only when it affects what to trust.
@@ -91,36 +126,58 @@ and delegation templates' fields and apply these rules to their prose.
 
 ## Merge authority
 
-Merge, draft removal and queueing are authorized by default outside **six reserved classes**: auth, public API, destructive migrations, CI/required checks, production lease (the consumer's lock on who may change production) and spending beyond current accounts.
+Merge, draft removal and queueing are authorized by default outside **six
+reserved classes**: auth, public API, destructive migrations, CI/required
+checks, production lease (the consumer's lock on who may change production) and
+spending beyond current accounts.
 
-- Put a `hold` label on the **PR** (the CLI reads PR labels only, so copy any issue hold to its PR) plus one issue comment naming the hazard and end condition.
-- Only the [decisions owner](../docs/DELEGATION.md#team-roles) or human owner resolves a hold; holds are never renewed. No separate per-PR go-ahead is needed outside these classes.
+- Put a `hold` label on the **PR** (the CLI reads PR labels only, so copy any
+  issue hold to its PR) plus one issue comment naming the hazard and end condition.
+- Only the [decisions owner](../docs/DELEGATION.md#team-roles) or human owner
+  resolves a hold; holds are never renewed. No separate per-PR go-ahead is needed
+  outside these classes.
 
 ## Blockers
 
-`loopzero ready` and normal `loopzero merge` require explicit `[checks].required_ci` and nonempty `[delivery].review_publishers` in the effective workflow (`--config` overrides pinned policy for bootstrap/operators and reports the override). Readiness blocks on any row below:
+`loopzero ready` and normal `loopzero merge` require explicit
+`[checks].required_ci` and nonempty `[delivery].review_publishers` in the
+effective workflow (`--config` overrides pinned policy for bootstrap/operators
+and reports the override). Readiness blocks on any row below:
 
 | Blocker | Next action |
 | --- | --- |
-| No passing local check receipt for this head and check inputs | Fix the cause and rerun `loopzero check` (or see **Owner queue route** below if it is the *only* blocker). |
+| No passing local check receipt for this head and effective check inputs | Fix the cause and rerun `loopzero check` (or see **Owner queue route** below if it is the *only* blocker). |
 | [Merge-authority hold](#merge-authority) on the PR | Stop. Wait for the decisions or human owner to resolve it. |
 | Unresolved `critical`/`important` thread | Push fixes or run `loopzero resolve <id> "<reason>"` per finding (no bulk/silent resolution or waiver file). Outdated threads marked for another head do not block unless using ancestor review, where every unresolved blocking thread counts. |
 | Missing eligible review of current head | Obtain an eligible review (pending/dismissed reviews never count; `request_changes` primaries also need blocking findings resolved). Ancestor reviews qualify only across verified clean merges from configured `repo.base`. Hosted eligibility uses authored SHA, reviewed ancestry and trusted-base `workflow.toml` publishers. |
-| Wrong target or `BEHIND` | Target configured `repo.base`. Update if `BEHIND`, unless configured Mergify integration is verified source-preserving (its temporary queue candidate preserves authored-head review across base movement). Source edits need fresh checks and eligible review. |
-| `UNKNOWN` mergeability or conflict | Let local waiters retry `UNKNOWN` on open PRs. Resolve confirmed conflicts immediately. |
+| Wrong target or `BEHIND` | Target configured `repo.base`. Update if `BEHIND`, unless configured Mergify integration is verified source-preserving (advancing the base never rewrites the queued PR head); its temporary queue candidate preserves authored-head review across base movement. Source edits need fresh checks and eligible review. |
+| `UNKNOWN` mergeability or conflict | Let local waiters retry `UNKNOWN` on open PRs. Confirmed conflicts block immediately (no waiter retry); resolve them. |
 | Missing or non-green `[checks].required_ci` on exact head | Get required CI green on the exact head. **Suite-limit trap:** if a check is absent and GitHub returns runs from 1,000+ distinct suites, wait until the verdict is visible (missing-run grace and early out-of-draft do not apply). |
 
 Writers can edit or resolve evidence; branch protection and CI enforce blockers.
 
-**Owner queue route.** The merge queue's required checks are the evidence. A PR covered by an eligible review under [Review budget](#review-budget) and green required hosted checks, with no other readiness blockers above and no merge-authority hold, is taken out of draft and queued by its PR owner. When **only** the local check receipt is not green, state **ONE** qualifying reason in a PR comment, then take the PR out of draft and queue it directly in GitHub:
+**Owner queue route.** The merge queue's required checks are the evidence. A PR
+covered by an eligible review under [Review budget](#review-budget) and green
+required hosted checks, with no other readiness blockers above and no
+merge-authority hold, is taken out of draft and queued by its PR owner. When
+**only** the local check receipt is not green, state **ONE** qualifying reason
+in a PR comment, then take the PR out of draft and queue it directly in GitHub:
 
 - The failure also occurs on main or is on the consumer's documented flake list.
 - The failing stage is a guard, not a test, and the stage it guards passed.
 - The head moved only by a clean base merge and the old head was green.
 
-> A red receipt **still blocks `loopzero ready` and `loopzero merge`**. Where a repository rule queues ready PRs, taking a PR out of draft *is* the queue request regardless of tool: after a receipt refusal, post the one reason **first**, or fix the cause and rerun `loopzero check`.
+> A red receipt **still blocks `loopzero ready` and `loopzero merge`**. Where a
+> repository rule queues ready PRs, taking a PR out of draft *is* the queue
+> request regardless of tool: after a receipt refusal, post the one reason
+> **first**, or fix the cause and rerun `loopzero check`.
 
-**Main regressions.** The PR owner repairs or reverts an attributed regression. For a shared critical product, build or deployment hazard, revert the culprit first within 1 h under consumer rollback rules. Assign a repair owner to non-critical monitoring failures outside the change without freezing unrelated merges. Exact-SHA review, receipts, owner queue conditions and merge-authority holds still apply.
+**Main regressions.** The PR owner repairs or reverts an attributed regression.
+For a shared critical product, build or deployment hazard, revert the culprit
+first within 1 h under consumer rollback rules. Assign a repair owner to
+non-critical monitoring failures outside the change without freezing unrelated
+merges. Exact-SHA review, receipts, owner queue conditions and merge-authority
+holds still apply.
 
 <a id="gate-execution-and-delivery-priority"></a>
 

@@ -602,7 +602,7 @@ Apply the same writer–designer discipline to human docs, skills and model prom
 
 - **Route by craft, not habit.** Draft human documentation and rewrites of
   architecture guides with **Gemini 4 Neon** (high, direct) or **Claude Opus 5.5**
-  (`design`, delegated), then have **GPT-6.2 Astra** (`deep`) verify invariants
+  (`docs`, delegated), then have **GPT-6.2 Astra** (`deep`) verify invariants
   and tighten phrasing cross-family. Draft model-facing instructions with
   **GPT-6.2 Astra** (`deep`) or **Gemini 4 Neon** (high, direct). Keep
   **GPT-6.2 Sol** off documentation and prompt writing (measured flat-prose and

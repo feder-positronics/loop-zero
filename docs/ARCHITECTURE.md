@@ -164,16 +164,63 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    An empty base-merge delta cannot bypass unresolved blocking findings.
    Without review coverage, readiness also shows outdated unresolved findings.
 5. **`ready` (readiness gate and draft activation)**
-   - **Six required inputs on the current head:** (1) a clean passing local check receipt for that head, commands and settings fingerprint, (2) an eligible review at that head or across a verified clean-merge ancestor, (3) zero unresolved blocking findings (publisher-opened threads with a head-bound marker), (4) target branch matching configured base, (5) acceptable mergeability (shared with hosted eligibility), and (6) green required CI.
-   - **Fail-fast order:** `ready` and `merge` validate the PR, head and hold before checking the local receipt. An invalid receipt stops both commands before remote fetches (`status` still collects all diagnostics). Writes that advance readiness or merge recheck the receipt first.
-   - **Receipt vs. stage-reuse boundary:** The settings fingerprint covers declared sandbox settings, check inputs and allowlist names (ignoring order and duplicates), excluding inherited host values so review and readiness can run on another host. A settings change or older receipt without a fingerprint requires a fresh check; historical fingerprints match under their original environment and allowlist rules. Only stage reuse compares the execution digest (which binds inherited host values and the exact base revision).
-   - **Draft activation and wait boundary:** A positive `ready --wait` budget covers the first readiness read, a live pre-activation reread (blocking a moved head, changed target, closed PR, hold or conflict), and post-activation revalidation. Waiting is best-effort observation: short grace periods cover CI scheduling and post-review check refresh (constants in [cli.py](../src/loopzero/cli.py)), the check blocks throughout, timeouts can end waiting sooner, and `merge` rechecks readiness again.
+   - **Six required inputs on the current head:** (1) a clean passing local check
+     receipt for that head, commands and settings fingerprint, (2) an eligible
+     review at that head or across a verified clean-merge ancestor, (3) zero
+     unresolved blocking findings (publisher-opened threads with a head-bound
+     marker), (4) target branch matching configured base, (5) acceptable
+     mergeability (shared with hosted eligibility), and (6) green required CI.
+   - **Fail-fast order:** `ready` and `merge` validate the PR, head and hold
+     before checking the local receipt. An invalid receipt stops both commands
+     before remote fetches (`status` still collects all diagnostics). Writes
+     that advance readiness or merge recheck the receipt.
+   - **Receipt vs. stage-reuse boundary:** The settings fingerprint covers
+     declared sandbox settings, check inputs and allowlist names (ignoring order
+     and duplicates), excluding inherited host values so review and readiness
+     can run on another host. A settings change or older receipt without a
+     fingerprint requires a fresh check; historical fingerprints match under
+     their original environment and allowlist rules. The saved stage key pairs a
+     byte digest with its execution digest; only stage reuse compares the
+     execution digest (which binds inherited host values and the exact base
+     revision).
+   - **Draft activation and wait boundary:** A positive `ready --wait` budget
+     covers the first readiness read, a live pre-activation reread (blocking a
+     moved head, changed target, closed PR, hold or conflict), and
+     post-activation revalidation. Waiting is best-effort observation: short
+     grace periods cover CI scheduling and post-review check refresh (constants
+     in [cli.py](../src/loopzero/cli.py)), the check blocks throughout, timeouts
+     can end waiting sooner, and `merge` rechecks readiness again.
 
    *Reference details (keyed inputs, review inheritance, CI verdicts and retries):*
-   - **Keyed receipt inputs:** Input-keyed receipts bind the configured base branch; passing keyed receipts also bind declared file bytes (a keyed receipt without its byte digest requires a fresh check; a missing base revision still permits the byte digest while disabling stage reuse). Configured inputs bind file bytes and symlink text in real worktree directories, including tracked bytes reachable through in-worktree symlinks, resolved regular targets absent from `HEAD` (even if ignored), full tracked trees for root links, and gitlinks plus checkout commit verification for initialized submodules.
-   - **Review carry-forward:** Local readiness and hosted eligibility carry a review forward only across a first-parent chain of verified merges from configured base, reconstructing each merge in an isolated Git repo and matching its tree. Unavailable history blocks coverage. Ancestor coverage counts outdated unresolved blocking threads; a `request_changes` primary also needs its findings resolved at the reviewed head.
-   - **Required CI verdicts and freshness:** Readiness compares parsed instants for verdict freshness (using a valid GitHub response `Date` during waits). It keeps the highest run ID per check name, GitHub App and producer (Actions workflow when identified, else check suite), combines verdicts by required name, and keeps the newest commit status per case-insensitive context. A failed verdict overrides a skipped run of the same required name.
-   - **Waiters, activation transport and retries:** Source-check waiters check policy changes on every poll. Hosted source refresh retries `UNKNOWN` mergeability on the same head before leaving it pending. Draft activation uses the live REST detail's node ID for the GraphQL mutation, falling back to the GitHub CLI activation command when no node ID is present. After a transient activation write failure within budget, the waiter resumes if GitHub applied the write; one backed-off retry requires known mergeability, fresh eligibility and a final PR read matching the snapshot.
+   - **Keyed receipt inputs:** Input-keyed receipts bind the configured base
+     branch; passing keyed receipts also bind declared file bytes (a keyed
+     receipt without its byte digest requires a fresh check; a missing base
+     revision still permits the byte digest while disabling stage reuse).
+     Configured inputs bind file bytes and symlink text in real worktree
+     directories, including tracked bytes reachable through in-worktree
+     symlinks, resolved regular targets absent from `HEAD` (even if ignored),
+     full tracked trees for root links, and gitlinks plus checkout commit
+     verification for initialized submodules.
+   - **Review carry-forward:** Local readiness and hosted eligibility carry a
+     review forward only across a first-parent chain of verified merges from
+     configured base, reconstructing each merge in an isolated Git repo and
+     matching its tree. Unavailable history blocks coverage. Ancestor coverage
+     counts outdated unresolved blocking threads; a `request_changes` primary
+     also needs its findings resolved at the reviewed head.
+   - **Required CI verdicts and freshness:** Readiness compares parsed instants
+     for verdict freshness (using a valid GitHub response `Date` during waits).
+     It keeps the highest run ID per check name, GitHub App and producer
+     (Actions workflow when identified, else check suite), combines verdicts by
+     required name, and keeps the newest commit status per case-insensitive
+     context. A failed verdict overrides a skipped run of the same required name.
+   - **Waiters, activation transport and retries:** Source-check waiters check
+     policy changes on every poll. Hosted source refresh retries `UNKNOWN`
+     mergeability on the same head before leaving it pending. Draft activation
+     uses the live REST detail's node ID for the GraphQL mutation, falling back
+     to the GitHub CLI activation command when no node ID is present. After a
+     transient activation write failure within budget, the waiter resumes if
+     GitHub applied the write; one backed-off retry requires known mergeability,
+     fresh eligibility and a final PR read matching the snapshot.
 6. `merge` recomputes readiness, merges or enters the configured queue, verifies
    the landed SHA and then cleans up the task branch and worktree.
 
