@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loopzero-staffing"
+version = "0.1.0"
+description = "Read staffing targets and host staffing evidence"
+readme = "README.md"
+requires-python = ">=3.14"
+
+[project.scripts]
+loopzero-staffing = "loopzero_staffing:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopzero_staffing"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
