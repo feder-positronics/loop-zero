@@ -22,7 +22,9 @@ and setup.
   budget, who does what.
 - [hub/loop-zero-hub.html](hub/loop-zero-hub.html) — offline interactive
   concepts &amp; architecture hub (readiness simulator, review-budget stepper,
-  trust layers, roles; [static preview](hub/loop-zero-hub.png)).
+  trust layers, roles).
+
+  ![loop-zero interactive concepts and architecture hub preview](hub/loop-zero-hub.png)
 - [MERGIFY.md](MERGIFY.md) — optional Mergify queue setup, protection and
   recovery.
 - [BACKLOG.md](BACKLOG.md) — readable-backlog convention: three issue kinds,

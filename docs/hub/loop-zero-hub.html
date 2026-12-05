@@ -23,12 +23,62 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>loop-zero — Interactive Concepts &amp; Architecture</title>
   <style>
+    :root {
+      --background: #ffffff;
+      --foreground: #111827;
+      --muted-foreground: #4b5563;
+      --card: #f9fafb;
+      --card-foreground: #111827;
+      --secondary: #f3f4f6;
+      --border: #d1d5db;
+      --ring: #2563eb;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --accent: #1d4ed8;
+      --accent-surface: #eff6ff;
+      --destructive: #dc2626;
+      --destructive-surface: #fef2f2;
+      --warning: #b45309;
+      --warning-surface: #fffbeb;
+      --success: #15803d;
+      --info: #0369a1;
+      --code-background: #e5e7eb;
+      --radius: 8px;
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0d1117;
+        --foreground: #f3f4f6;
+        --muted-foreground: #9ca3af;
+        --card: #161b22;
+        --card-foreground: #f3f4f6;
+        --secondary: #1f2937;
+        --border: #30363d;
+        --ring: #60a5fa;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --accent: #60a5fa;
+        --accent-surface: #172554;
+        --destructive: #f87171;
+        --destructive-surface: #450a0a;
+        --warning: #fbbf24;
+        --warning-surface: #451a03;
+        --success: #4ade80;
+        --info: #38bdf8;
+        --code-background: #21262d;
+      }
+    }
+
     *, *::before, *::after { box-sizing: border-box; }
 
     html, body {
       margin: 0;
       padding: 0;
-      font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+      background: var(--background);
+      font-family: var(--font-sans);
       color: var(--foreground);
       line-height: 1.5;
       -webkit-font-smoothing: antialiased;
@@ -38,6 +88,7 @@
       width: 100%;
       max-width: 728px;
       margin: 0 auto;
+      padding: 16px;
       display: flex;
       flex-direction: column;
       gap: 14px;
@@ -1268,10 +1319,10 @@
         role: 'coordinator',
         budget: {
           round: 0,
-          approvedAt: null,
+          ordinaryApprovedAt: null,
           delta2Approved: false,
           conflictUsed: false,
-          conflictFailed: false,
+          conflictOutcome: null, // null | 'approved' | 'changes'
           lane: 0, // 0=independent #1, 1=next independent, 2=same-family fresh, 3=none (exit 4)
           log: ['Ready for primary review on authored head.']
         }
@@ -1515,19 +1566,19 @@
         if (m === 'merge') {
           return {
             cls: 'verdict-ok',
-            badge: 'EXIT 0 (may precede landing)',
-            title: 'Bare merge — merges or enqueues without waiting for landing',
-            body: 'All preconditions and blockers pass.' + spqNote + ' Without --wait, a Mergify queue request or entry can exit 0 before the commit lands on base.',
-            action: 'Use loopzero merge --wait whenever you need verified landing and automatic cleanup.',
+            badge: 'EXIT 0 (non-draft PR; may precede landing)',
+            title: 'Bare merge — requires non-draft PR; merges or enqueues without waiting',
+            body: 'Requires the PR to already be non-draft (run loopzero ready --wait first if still a draft). All preconditions and blockers pass.' + spqNote + ' Without --wait, a Mergify queue request or entry can exit 0 before the commit lands on base.',
+            action: 'Use loopzero merge --wait on a non-draft PR whenever you need verified landing and automatic cleanup.',
             src: 'core/CONTRACT.md#the-six-steps'
           };
         }
         if (m === 'merge-wait') {
           return {
             cls: 'verdict-ok',
-            badge: 'EXIT 0',
-            title: 'Ready & eligible — lands and prints full merge SHA',
-            body: 'All 2 config preconditions and 7 readiness inputs pass.' + spqNote + ' Merge proceeds (or follows Mergify queue) and verifies landing before worktree cleanup.',
+            badge: 'EXIT 0 (non-draft PR)',
+            title: 'Ready & eligible (non-draft PR) — lands and prints full merge SHA',
+            body: 'Requires the PR to already be non-draft (run loopzero ready --wait first if still a draft). All 2 config preconditions and 7 readiness inputs pass.' + spqNote + ' Merge proceeds (or follows Mergify queue) and verifies landing before worktree cleanup.',
             action: 'Wait for verified merge SHA; keep hands off while queued.',
             src: 'core/CONTRACT.md#the-six-steps'
           };
@@ -1632,14 +1683,14 @@
           let cls = 'slot' + (sl.cond ? ' slot-conditional' : '');
           let txt = 'Available';
           if (sl.idx < 3) {
-            if (b.approvedAt === sl.idx) { cls += ' slot-done'; txt = 'Approved'; }
+            if (b.ordinaryApprovedAt === sl.idx) { cls += ' slot-done'; txt = 'Approved'; }
             else if (sl.idx < b.round) { cls += ' slot-spent'; txt = 'Spent (changes)'; }
-            else if (sl.idx === b.round && b.approvedAt === null) { cls += ' slot-active'; txt = 'Current round'; }
-            else if (b.approvedAt !== null) { txt = 'Not needed'; }
+            else if (sl.idx === b.round && b.ordinaryApprovedAt === null) { cls += ' slot-active'; txt = 'Current round'; }
+            else if (b.ordinaryApprovedAt !== null) { txt = 'Not needed'; }
           } else {
             if (b.conflictUsed) {
-              if (b.approvedAt === 3) { cls += ' slot-done'; txt = 'Approved'; }
-              else if (b.conflictFailed) { cls += ' slot-spent'; txt = 'Exhausted'; }
+              if (b.conflictOutcome === 'approved') { cls += ' slot-done'; txt = 'Approved'; }
+              else if (b.conflictOutcome === 'changes') { cls += ' slot-spent'; txt = 'Exhausted'; }
               else { cls += ' slot-active'; txt = 'Current round'; }
             } else if (b.delta2Approved) {
               cls += ' slot-active';
@@ -1654,7 +1705,9 @@
           ]));
         });
 
-        const hasOpenRound = b.approvedAt === null && !b.conflictFailed && (b.round < 3 || b.conflictUsed);
+        const hasOpenRound = b.conflictUsed
+          ? b.conflictOutcome === null
+          : (b.ordinaryApprovedAt === null && b.round < 3);
         const canReview = hasOpenRound && b.lane < 3;
         const canConflict = b.delta2Approved && !b.conflictUsed && b.lane < 3;
 
@@ -1688,13 +1741,13 @@
         });
 
         const out = document.getElementById('budget-outcome');
-        if (b.conflictFailed) {
-          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if queued → close → open replacement PR via loopzero pr.';
-        } else if (b.round >= 3 && !b.conflictUsed && b.approvedAt === null) {
-          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if queued → close → open replacement PR via loopzero pr.';
+        if (b.conflictOutcome === 'changes') {
+          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if queued (loopzero merge --cancel) and confirm removal before editing or closing, then open a replacement PR via loopzero pr.';
+        } else if (b.round >= 3 && !b.conflictUsed && b.ordinaryApprovedAt === null) {
+          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if queued (loopzero merge --cancel) and confirm removal before editing or closing, then open a replacement PR via loopzero pr.';
         } else if (b.lane >= 3) {
           out.textContent = 'Outcome: Exit 4 (no reviewer). Restore a configured reviewer and retry, or report the blocker.';
-        } else if (b.approvedAt !== null) {
+        } else if (b.conflictOutcome === 'approved' || (b.ordinaryApprovedAt !== null && !b.conflictUsed)) {
           out.textContent = b.delta2Approved && !b.conflictUsed
             ? 'Outcome: Approved — continue to loopzero ready --wait (or, with blockers resolved, test a verified base-merge conflict delta).'
             : 'Outcome: Approved — continue to loopzero ready --wait.';
@@ -1791,20 +1844,20 @@
           state.role = target.getAttribute('data-role');
         } else if (action === 'b-approve') {
           const b = state.budget;
-          if (b.conflictUsed && !b.conflictFailed && b.approvedAt === null) {
-            b.approvedAt = 3;
+          if (b.conflictUsed && b.conflictOutcome === null) {
+            b.conflictOutcome = 'approved';
             b.log.push('Conflict delta approved (exit 0) → ready to land.');
-          } else if (b.approvedAt === null && b.round < 3) {
-            b.approvedAt = b.round;
+          } else if (!b.conflictUsed && b.ordinaryApprovedAt === null && b.round < 3) {
+            b.ordinaryApprovedAt = b.round;
             if (b.round === 2) b.delta2Approved = true;
             b.log.push(['Primary', 'Delta 1', 'Delta 2'][b.round] + ' approved (exit 0) → continue to ready.');
           }
         } else if (action === 'b-changes') {
           const b = state.budget;
-          if (b.conflictUsed && !b.conflictFailed && b.approvedAt === null) {
-            b.conflictFailed = true;
-            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head or open replacement PR if another reviewed change is needed.');
-          } else if (b.approvedAt === null && b.round < 3) {
+          if (b.conflictUsed && b.conflictOutcome === null) {
+            b.conflictOutcome = 'changes';
+            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head or confirm queue removal before editing/closing for a replacement PR.');
+          } else if (!b.conflictUsed && b.ordinaryApprovedAt === null && b.round < 3) {
             const label = ['Primary', 'Delta 1', 'Delta 2'][b.round];
             b.round += 1;
             b.lane = 0;
@@ -1812,7 +1865,9 @@
           }
         } else if (action === 'b-noverdict') {
           const b = state.budget;
-          const hasOpen = b.approvedAt === null && !b.conflictFailed && (b.round < 3 || b.conflictUsed);
+          const hasOpen = b.conflictUsed
+            ? b.conflictOutcome === null
+            : (b.ordinaryApprovedAt === null && b.round < 3);
           if (hasOpen && b.lane < 3) {
             b.lane += 1;
             const msgs = [
@@ -1827,13 +1882,12 @@
           const b = state.budget;
           if (b.delta2Approved && !b.conflictUsed && b.lane < 3) {
             b.conflictUsed = true;
-            b.approvedAt = null;
-            b.conflictFailed = false;
+            b.conflictOutcome = null;
             b.lane = 0;
             b.log.push('Δ2 approved + blockers resolved + verified base-merge conflict → unlocked 1x Conflict Delta (fresh independent selection).');
           }
         } else if (action === 'b-reset') {
-          state.budget = { round: 0, approvedAt: null, delta2Approved: false, conflictUsed: false, conflictFailed: false, lane: 0, log: ['Ready for primary review on authored head.'] };
+          state.budget = { round: 0, ordinaryApprovedAt: null, delta2Approved: false, conflictUsed: false, conflictOutcome: null, lane: 0, log: ['Ready for primary review on authored head.'] };
         }
         render();
       });
