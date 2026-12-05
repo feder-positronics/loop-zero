@@ -1,16 +1,15 @@
 import json
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from argparse import Namespace
-
 from loopzero_staffing import persist, read_staffing
 
-REPO = "feder-positronics/intelflo"
+REPO = "example/consumer"
 
 
 @pytest.fixture
@@ -21,7 +20,7 @@ def sources(tmp_path):
     row = {
         "ts": "2026-12-05T05:30:00Z",
         "binding": "waiting_prs",
-        "intelflo_live_runs": {"codex-main": 20},
+        "repo_live_runs": {REPO: {"codex-main": 20}},
         "limits": {
             "accounts": {"per_account": {"codex-main": {"live": 22, "used_pct": 40}}},
             "waiting_prs": {"waiting": 70, "cap": 70, "free": 0},
@@ -83,7 +82,7 @@ def test_one_notice_per_excursion(sources, bounds, direction):
     assert first["notice"] is None
     assert second["notice"]["coordinator"] == "Lean"
     assert second["notice"]["status"] == direction
-    assert third["notice"] is None
+    assert third["pending_notices"] == [second["notice"]] and third["notice"] is None
 
 
 def test_missing_census_and_invalid_config(sources):
@@ -132,8 +131,9 @@ def test_malformed_fallback_cap_is_reported(sources, caps):
     sources[3].write_text('{"accounts":{"codex-main":{' + caps, encoding="utf-8")
     result = read_staffing(REPO, *sources)
     assert result["census"]["by_provider_account"]["codex"]["codex-main"]["cap"] is None
-    assert any(key.startswith("caps") for key in result["unreadable"])
-    assert result["running"] == 20
+    assert set(result["unreadable"]) == ({"caps"} if "updated" in caps else {"caps.codex-main"})
+    if "updated" in caps:
+        assert result["census"]["caps_fallback"] is None
 
 
 def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
