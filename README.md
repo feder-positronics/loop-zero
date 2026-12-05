@@ -95,7 +95,7 @@ Settings and semantics the example does not spell out:
 
 | Key | Meaning |
 | --- | --- |
-| `checks.required_ci` | For each required name, the latest check run per GitHub App and latest commit status, whichever exist, must succeed. |
+| `checks.required_ci` | For each required name, the latest check run per GitHub App and producer workflow or check suite ([Architecture](docs/ARCHITECTURE.md#delivery-and-feedback)) and latest commit status, whichever exist, must succeed. |
 | `checks.writable` | The forbidden-path rules from `checks.ro_paths` apply. |
 | `checks.limits` | Local per-check resource limits applied with `prlimit`: `memory_mb = 4096` (address space) and `file_mb = 2048` (file size), capped at inherited hard limits. Overrides must be positive integers. |
 | `checks.env_allowlist` | Host variables allowed for checks; an explicit list replaces the default. The default and sandbox forwarding are in the [contract](core/CONTRACT.md#sandbox-rules-for-checks). To forward another launcher variable, append its name to `[checks].env_allowlist` in the base branch’s `workflow.toml`. |
