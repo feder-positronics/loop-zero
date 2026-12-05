@@ -18,8 +18,8 @@ or a trust boundary), separate ownership or a diff too wide for reliable review.
 Match planning depth to the cost of reversal. For persisted state, CLI/config interfaces, trust
 boundaries, public APIs and shared abstractions, identify state and callers that must survive changes
 to assumptions after merge. Use compact state tables for material transitions and settle cheap,
-reversible choices during implementation. Make cheap design- or target-changing observations on real
-data or environments first and derive targets from them. Record each task's objective, observable
+reversible choices during implementation. Before choosing a design or deriving targets, use raw events or logs to distinguish retries from distinct work
+in baseline counts. Verify the assumed path runs using effective config and runtime evidence. Record each task's objective, observable
 acceptance, paths, owners, constraints and proving `workflow.toml` checks. Add checks only where existing
 checks cannot cover the behavior.
 
