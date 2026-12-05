@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 DEFAULT_TARGET = {"min": 30, "max": 45, "coordinator": None}
-INTELFLO = "feder-positronics/intelflo"
 INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
 
 
@@ -85,14 +84,9 @@ def account_counts(rows, fallback, unreadable):
 
 
 def repo_counts(row, total):
-    runs = row.get("runs", [])
-    counts = Counter(run["repo"].lower() for run in runs if run.get("repo"))
-    if "intelflo_live_runs" in row:
-        counts[INTELFLO] = sum(count(n) for n in row["intelflo_live_runs"].values())
-    else:
-        counts[INTELFLO] += sum(run.get("intelflo") is True and not run.get("repo") for run in runs)
-        if not counts[INTELFLO]:
-            del counts[INTELFLO]
+    counts = Counter(run["repo"].lower() for run in row.get("runs", []) if run.get("repo"))
+    for repo, accounts in row.get("repo_live_runs", {}).items():
+        counts[repo.lower()] = sum(count(n) for n in accounts.values())
     unassigned = count(total - sum(counts.values()))
     return dict(counts), unassigned
 
@@ -139,7 +133,7 @@ def census(path, caps_path, now, unreadable):
         "running_total": total,
         "by_repo": repos,
         "unassigned": unassigned,
-        "exact_repo_counts": [INTELFLO] if "intelflo_live_runs" in row else [],
+        "exact_repo_counts": [repo.lower() for repo in row.get("repo_live_runs", {})],
         "by_provider_account": accounts,
         "binding": binding,
         "binding_category": binding_category(binding),
@@ -186,9 +180,7 @@ def aware_time(value):
 
 
 def notice_state(reading, previous):
-    previous_state = {}
-    if previous.get("repo") == reading["repo"]:
-        previous_state = previous.get("notice_state", {})
+    previous_state = previous.get("notice_state", {}) if previous.get("repo") == reading["repo"] else {}
     status = reading["status"]
     observed = (reading["census"] or {}).get("observed_at")
     seen = previous_state.get("census_at")
@@ -200,7 +192,9 @@ def notice_state(reading, previous):
             return previous_state, None  # an older or repeated fill sample is not a reading
     newest = {"census_at": observed or seen} if observed or seen else {}  # keep the older-sample guard
     if status in ("unknown", "within"):
-        return previous_state if status == "unknown" and previous_state.get("sent") else newest, None
+        if status == "unknown" and previous_state.get("sent"):
+            return previous_state, None
+        return newest, None
     same = previous_state.get("direction") == status
     sent = same and previous_state.get("sent", False)
     coordinator = reading["target"]["coordinator"]
@@ -244,6 +238,10 @@ def read_staffing(repo, config, fill, health, caps=None, *, previous=None, now=N
         "unreadable": unreadable,
     }
     result["notice_state"], result["notice"] = notice_state(result, previous or {})
+    pending = (previous or {}).get("pending_notices", []) if (previous or {}).get("repo") == repo else []
+    result["pending_notices"] = list(pending)
+    if result["notice"]:
+        result["pending_notices"].append(result["notice"])
     return result
 
 
@@ -251,22 +249,44 @@ def measure(args, previous=None):
     return read_staffing(args.repo, args.config, args.fill, args.health, args.caps, previous=previous)
 
 
+def previous_reading(path, repo):
+    """Recover the excursion state and the outbox independently."""
+    previous = {"repo": repo, "pending_notices": []}
+    errors = []
+    try:
+        saved = json_file(path)
+        if saved["repo"] != repo:
+            raise ValueError("previous staffing reading belongs to a different repository")
+        pending = saved.get("pending_notices", [])
+        if not isinstance(pending, list):
+            errors.append("invalid pending notices")
+        else:
+            for notice in pending:
+                if (isinstance(notice, dict) and notice.get("repo") == repo
+                        and isinstance(notice.get("target"), dict)
+                        and {"min", "max"} <= notice["target"].keys()
+                        and {"coordinator", "status", "running"} <= notice.keys()):
+                    previous["pending_notices"].append(notice)
+                else:
+                    errors.append("invalid pending notice")
+        state = saved["notice_state"]
+        if state.get("census_at") is not None:
+            aware_time(state["census_at"])
+        previous["notice_state"] = state
+    except FileNotFoundError:
+        pass
+    except INPUT_ERRORS as exc:
+        errors.append(str(exc))
+    return previous, errors
+
+
 def persist(args):
     with args.output.with_name(args.output.name + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            previous = json_file(args.output)
-            if not isinstance(previous, dict) or not isinstance(previous.get("notice_state"), dict):
-                raise ValueError("invalid previous staffing reading")
-            if previous.get("repo") == args.repo.lower() and previous["notice_state"].get("census_at") is not None:
-                aware_time(previous["notice_state"]["census_at"])
-        except FileNotFoundError:
-            result = measure(args)
-        except INPUT_ERRORS as exc:
-            result = measure(args)
-            result["unreadable"]["previous"] = str(exc)
-        else:
-            result = measure(args, previous)
+        previous, errors = previous_reading(args.output, args.repo.lower())
+        result = measure(args, previous)
+        if errors:
+            result["unreadable"]["previous"] = ", ".join(errors)
         with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
             temporary = Path(directory) / "reading.json"
             temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")

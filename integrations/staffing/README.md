@@ -21,13 +21,13 @@ Run `loopzero-staffing --repo OWNER/REPO --config PATH --fill PATH --caps PATH
 --health PATH` to print a read-only JSON snapshot. Add `--output PATH` to
 atomically persist a reading and use it as the previous reading on the next
 invocation. Create the parent directory and use a separate output per repo.
-Forward the non-null `notice` from the current invocation. The output file
+Deliver entries in `pending_notices` in order. After successful delivery, remove the entry atomically under the same output lock. The output file
 also carries notice state across invocations. Delivery retries and feed
 publication belong to the caller.
 
 Fill evidence uses the latest line with limits, which can survive a failed
 fill run. The reading reports its timestamp and age. Account totals cover the
-whole census. The fill producer provides an IntelFlo subtotal and may supply
+whole census. The fill producer provides per-repository account subtotals in `repo_live_runs` and may supply
 explicit repository names on run records. Agents left over from those counts
 are unassigned. A repository with incomplete attribution has unknown staffing.
 The quotas shown use computed caps where available; `cap_source` marks caps

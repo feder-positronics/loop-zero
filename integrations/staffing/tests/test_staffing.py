@@ -1,16 +1,15 @@
 import json
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from argparse import Namespace
-
 from loopzero_staffing import persist, read_staffing
 
-REPO = "feder-positronics/intelflo"
+REPO = "example/consumer"
 
 
 @pytest.fixture
@@ -21,7 +20,7 @@ def sources(tmp_path):
     row = {
         "ts": "2026-12-05T05:30:00Z",
         "binding": "waiting_prs",
-        "intelflo_live_runs": {"codex-main": 20},
+        "repo_live_runs": {REPO: {"codex-main": 20}},
         "limits": {
             "accounts": {"per_account": {"codex-main": {"live": 22, "used_pct": 40}}},
             "waiting_prs": {"waiting": 70, "cap": 70, "free": 0},
@@ -83,7 +82,7 @@ def test_one_notice_per_excursion(sources, bounds, direction):
     assert first["notice"] is None
     assert second["notice"]["coordinator"] == "Lean"
     assert second["notice"]["status"] == direction
-    assert third["notice"] is None
+    assert third["pending_notices"] == [second["notice"]] and third["notice"] is None
 
 
 def test_missing_census_and_invalid_config(sources):
@@ -132,8 +131,9 @@ def test_malformed_fallback_cap_is_reported(sources, caps):
     sources[3].write_text('{"accounts":{"codex-main":{' + caps, encoding="utf-8")
     result = read_staffing(REPO, *sources)
     assert result["census"]["by_provider_account"]["codex"]["codex-main"]["cap"] is None
-    assert any(key.startswith("caps") for key in result["unreadable"])
-    assert result["running"] == 20
+    assert set(result["unreadable"]) == ({"caps"} if "updated" in caps else {"caps.codex-main"})
+    if "updated" in caps:
+        assert result["census"]["caps_fallback"] is None
 
 
 def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
@@ -156,10 +156,21 @@ def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
 def test_bad_previous_census_time_is_reported_not_fatal(sources, tmp_path, census_at):
     config, fill, health, caps = sources
     output = tmp_path / "staffing.json"
+    notice = dict(repo=REPO, coordinator="Lean", status="below", running=20, target=dict(min=30, max=45))
     output.write_text(json.dumps({
-        "repo": REPO, "notice_state": {"direction": "below", "sent": True, "census_at": census_at},
+        "repo": REPO, "pending_notices": [notice], "notice_state": {"direction": "below", "sent": True, "census_at": census_at},
     }), encoding="utf-8")
     args = Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output)
     result = persist(args)
+    assert result["pending_notices"] == [notice]
     assert "previous" in result["unreadable"]
     assert json.loads(output.read_text(encoding="utf-8"))["status"] == "below"
+
+@pytest.mark.parametrize("saved", [{}, {"repo": "other/repo", "notice_state": 5},
+                                    {"repo": REPO, "notice_state": {}, "pending_notices": 1}])
+def test_bad_previous_reading_recovers(sources, tmp_path, saved):
+    config, fill, health, caps = sources
+    output = tmp_path / "staffing.json"
+    output.write_text(json.dumps(saved))
+    result = persist(Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output))
+    assert "previous" in result["unreadable"] and result["pending_notices"] == []
