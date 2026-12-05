@@ -1,0 +1,1863 @@
+<!DOCTYPE html>
+<html lang="en">
+<!--
+  loop-zero Interactive Concepts & Architecture Hub (genUI)
+  Pinned source: feder-positronics/loop-zero origin/main @ ea60199ef625
+
+  FROZEN INVARIANTS (cross-family reviewer checks every diff against these):
+  1. Git, GitHub, and CI own delivery truth; local .loopzero/ state is disposable.
+  2. Effective workflow policy comes from the configured base branch's workflow.toml (or an explicit operator/bootstrap --config override), never the PR branch.
+  3. Readiness is a checklist over live evidence, not a tamper-proof security boundary; branch protection remains essential.
+  4. Seven blockers + two config preconditions (explicit required_ci, non-empty review_publishers in the effective workflow) gate readiness.
+  5. Red local receipt still blocks CLI ready/merge; the owner queue route posts one qualifying reason before leaving draft/queueing in GitHub.
+  6. While delivery is active (requested or queued), hands off: no pushes, no queue commands, no hold labels, no draft toggles, never close Mergify's batch PR.
+  7. Run loopzero merge --wait from outside the task worktree via absolute path; never pipe loopzero.
+  8. Review budget: 1 primary + up to 2 ordinary deltas + 1 conditional conflict delta (only after Δ2 approved, blocking findings resolved, verified base-merge conflict).
+  9. No-verdict reviewer failures cost 0 budget; fallback tries remaining eligible independent families, then disclosed fresh same-family, then exit 4.
+  10. Never fabricate a review; review --repost recovers unconfirmed publication only while saved runner output exists in .loopzero/.
+  11. Six reserved merge-authority classes (auth, public API, destructive migrations, CI/required checks, production lease, spending beyond current accounts) require owner approval; merging outside them is permitted by default.
+  12. Optional integrations (runner-router, workflow-health, staffing, typesafe-ai) sit outside core and supply no delivery verdict; ai-accounts is a host tool, not part of loop-zero.
+-->
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>loop-zero — Interactive Concepts &amp; Architecture</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+      color: var(--foreground);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .hub-root {
+      width: 100%;
+      max-width: 728px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .thesis-header {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .thesis-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--foreground);
+    }
+
+    .stamp {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.72rem;
+      color: var(--muted-foreground);
+    }
+
+    .thesis-line {
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--muted-foreground);
+    }
+
+    .thesis-line strong {
+      color: var(--foreground);
+      font-weight: 600;
+    }
+
+    .tablist {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .tab-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted-foreground);
+      border-radius: var(--radius);
+      padding: 9px 10px;
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-align: center;
+      transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--ring);
+      color: var(--foreground);
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .tab-btn:focus-visible,
+    button:focus-visible,
+    summary:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--ring);
+      outline-offset: 2px;
+    }
+
+    .tab-num {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.72rem;
+      opacity: 0.8;
+    }
+
+    .tab-short { display: none; }
+
+    .panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .panel[hidden], .banner[hidden] { display: none; }
+
+    .card {
+      background: var(--card);
+      color: var(--card-foreground, var(--foreground));
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--foreground);
+    }
+
+    .src-tag {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.7rem;
+      color: var(--muted-foreground);
+      background: var(--secondary);
+      padding: 2px 7px;
+      border-radius: calc(var(--radius) * 0.6);
+    }
+
+    .banner {
+      border-radius: var(--radius);
+      padding: 12px 16px;
+      font-size: 0.82rem;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+      border: 1px solid var(--border);
+    }
+
+    .banner-warn {
+      background: var(--warning-surface);
+      border-color: var(--warning);
+      color: var(--foreground);
+    }
+
+    .banner-danger {
+      background: var(--destructive-surface);
+      border-color: var(--destructive);
+      color: var(--foreground);
+    }
+
+    .banner-accent {
+      background: var(--accent-surface);
+      border-color: var(--accent);
+      color: var(--foreground);
+    }
+
+    .banner-icon {
+      font-weight: 700;
+      font-family: var(--font-mono, ui-monospace, monospace);
+      flex-shrink: 0;
+      line-height: 1.4;
+    }
+
+    .banner-warn .banner-icon { color: var(--warning); }
+    .banner-danger .banner-icon { color: var(--destructive); }
+    .banner-accent .banner-icon { color: var(--accent); }
+
+    .step-rail {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .step-chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      border-radius: var(--radius);
+      padding: 10px 6px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      font: inherit;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .step-chip:hover { border-color: var(--ring); }
+
+    .step-chip[aria-pressed="true"] {
+      background: var(--accent-surface);
+      border-color: var(--primary);
+      box-shadow: inset 0 0 0 1px var(--primary);
+    }
+
+    .step-chip-num {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.7rem;
+      color: var(--muted-foreground);
+    }
+
+    .step-chip[aria-pressed="true"] .step-chip-num {
+      color: var(--primary);
+      font-weight: 700;
+    }
+
+    .step-chip-cmd {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .step-chip-sub {
+      font-size: 0.68rem;
+      color: var(--muted-foreground);
+      text-align: center;
+    }
+
+    .rail-note {
+      margin: 8px 0 0;
+      font-size: 0.76rem;
+      color: var(--muted-foreground);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .inspector-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      min-height: 215px;
+    }
+
+    .kv-box {
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.8);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .kv-label {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted-foreground);
+    }
+
+    .kv-value {
+      font-size: 0.83rem;
+      color: var(--foreground);
+      margin: 0;
+    }
+
+    code, .mono {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.78rem;
+      background: var(--code-background);
+      padding: 2px 5px;
+      border-radius: 4px;
+      word-break: break-word;
+    }
+
+    .cmd-block {
+      display: block;
+      padding: 8px 10px;
+      margin-top: 2px;
+      border: 1px solid var(--border);
+      font-size: 0.76rem;
+    }
+
+    .callout-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .mini-rule {
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.75);
+      padding: 10px 12px;
+      font-size: 0.76rem;
+      color: var(--muted-foreground);
+    }
+
+    .mini-rule strong {
+      display: block;
+      color: var(--foreground);
+      margin-bottom: 2px;
+      font-size: 0.78rem;
+    }
+
+    .layers-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .layer-bar {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      border-radius: calc(var(--radius) * 0.85);
+      padding: 10px 14px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font: inherit;
+      transition: border-color 120ms ease, background-color 120ms ease;
+    }
+
+    .layer-bar:hover { border-color: var(--ring); }
+
+    .layer-bar[aria-pressed="true"] {
+      background: var(--accent-surface);
+      border-color: var(--primary);
+      box-shadow: inset 3px 0 0 var(--primary);
+    }
+
+    .layer-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .layer-badge {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+      white-space: nowrap;
+    }
+
+    .layer-bar[aria-pressed="true"] .layer-badge {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .layer-name {
+      font-size: 0.84rem;
+      font-weight: 700;
+    }
+
+    .layer-role {
+      font-size: 0.75rem;
+      color: var(--muted-foreground);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .authority-axis {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.73rem;
+      color: var(--muted-foreground);
+      padding: 2px 2px 4px;
+      font-family: var(--font-mono, ui-monospace, monospace);
+    }
+
+    .precond-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .pill-toggle {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font: inherit;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .pill-toggle[aria-pressed="true"] {
+      border-color: var(--success);
+      background: var(--card);
+    }
+
+    .pill-toggle[aria-pressed="false"] {
+      border-color: var(--destructive);
+      background: var(--destructive-surface);
+    }
+
+    .blocker-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+
+    .blocker-item {
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.75);
+      background: var(--secondary);
+      padding: 8px 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .blocker-label {
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--foreground);
+      min-width: 0;
+    }
+
+    .state-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.7rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .state-pass {
+      background: var(--card);
+      color: var(--success);
+      border-color: var(--success);
+    }
+
+    .state-info {
+      background: var(--accent-surface);
+      color: var(--info);
+      border-color: var(--info);
+    }
+
+    .state-wait {
+      background: var(--warning-surface);
+      color: var(--warning);
+      border-color: var(--warning);
+    }
+
+    .state-fail {
+      background: var(--destructive-surface);
+      color: var(--destructive);
+      border-color: var(--destructive);
+    }
+
+    .mode-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .mode-group {
+      display: inline-flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+
+    .mode-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--muted-foreground);
+      border-radius: calc(var(--radius) * 0.65);
+      padding: 5px 10px;
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.74rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .mode-btn[aria-pressed="true"] {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+
+    .reset-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      border-radius: calc(var(--radius) * 0.65);
+      padding: 4px 9px;
+      font: inherit;
+      font-size: 0.74rem;
+      cursor: pointer;
+    }
+
+    .reset-btn:hover { color: var(--foreground); border-color: var(--ring); }
+
+    .verdict-box {
+      border-radius: calc(var(--radius) * 0.85);
+      border: 1px solid var(--border);
+      padding: 13px 15px;
+      min-height: 124px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .verdict-ok { border-color: var(--success); background: var(--card); }
+    .verdict-wait { border-color: var(--warning); background: var(--warning-surface); }
+    .verdict-stop { border-color: var(--destructive); background: var(--destructive-surface); }
+    .verdict-route { border-color: var(--info); background: var(--accent-surface); }
+
+    .verdict-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .verdict-title {
+      font-size: 0.88rem;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .verdict-body {
+      margin: 0;
+      font-size: 0.81rem;
+      color: var(--foreground);
+    }
+
+    .verdict-action {
+      margin: 2px 0 0;
+      font-size: 0.78rem;
+      color: var(--muted-foreground);
+    }
+
+    .budget-meter {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .slot {
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.75);
+      background: var(--secondary);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .slot-conditional { border-style: dashed; }
+
+    .slot-active {
+      border-color: var(--primary);
+      background: var(--accent-surface);
+    }
+
+    .slot-done {
+      border-color: var(--success);
+      background: var(--card);
+    }
+
+    .slot-spent {
+      border-color: var(--warning);
+      background: var(--warning-surface);
+    }
+
+    .slot-name {
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+
+    .slot-state {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.69rem;
+      color: var(--muted-foreground);
+    }
+
+    .action-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .sim-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      border-radius: calc(var(--radius) * 0.65);
+      padding: 6px 11px;
+      font: inherit;
+      font-size: 0.77rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .sim-btn:hover:not(:disabled) { border-color: var(--ring); background: var(--secondary); }
+    .sim-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .lane-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+
+    .lane-pill {
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.65);
+      padding: 6px 6px;
+      font-size: 0.71rem;
+      text-align: center;
+      color: var(--muted-foreground);
+      background: var(--secondary);
+    }
+
+    .lane-pill-on {
+      border-color: var(--primary);
+      color: var(--foreground);
+      background: var(--accent-surface);
+      font-weight: 700;
+    }
+
+    .lane-pill-err {
+      border-color: var(--destructive);
+      color: var(--destructive);
+      background: var(--destructive-surface);
+      font-weight: 700;
+    }
+
+    .sim-log {
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.72rem;
+      background: var(--code-background);
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.65);
+      padding: 8px 10px;
+      min-height: 68px;
+      color: var(--muted-foreground);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .sim-outcome {
+      margin-top: 8px;
+      font-size: 0.81rem;
+      font-weight: 600;
+      color: var(--foreground);
+    }
+
+    .micro-note {
+      margin: 6px 0 0;
+      font-size: 0.74rem;
+      color: var(--muted-foreground);
+    }
+
+    .role-flow {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .role-chip {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--secondary);
+      color: var(--foreground);
+      border-radius: var(--radius);
+      padding: 9px 6px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      font: inherit;
+      text-align: center;
+    }
+
+    .role-chip:hover { border-color: var(--ring); }
+
+    .role-chip[aria-pressed="true"] {
+      background: var(--accent-surface);
+      border-color: var(--primary);
+      box-shadow: inset 0 0 0 1px var(--primary);
+    }
+
+    .role-chip-title {
+      font-size: 0.77rem;
+      font-weight: 700;
+    }
+
+    .role-chip-sub {
+      font-size: 0.67rem;
+      color: var(--muted-foreground);
+    }
+
+    .role-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      min-height: 112px;
+    }
+
+    details.model-details {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 16px;
+    }
+
+    details.model-details summary {
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 700;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    details.model-details summary::-webkit-details-marker { display: none; }
+
+    .model-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 0.77rem;
+    }
+
+    .model-table th, .model-table td {
+      text-align: left;
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    .model-table th {
+      font-size: 0.71rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--muted-foreground);
+    }
+
+    .integrations-box {
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      background: var(--card);
+    }
+
+    .integrations-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .int-chip {
+      background: var(--secondary);
+      border: 1px solid var(--border);
+      border-radius: calc(var(--radius) * 0.7);
+      padding: 8px 10px;
+    }
+
+    .int-chip strong {
+      display: block;
+      font-family: var(--font-mono, ui-monospace, monospace);
+      font-size: 0.74rem;
+      color: var(--foreground);
+      margin-bottom: 2px;
+    }
+
+    .int-chip span {
+      font-size: 0.71rem;
+      color: var(--muted-foreground);
+      display: block;
+      line-height: 1.35;
+    }
+
+    .hub-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 0.74rem;
+      color: var(--muted-foreground);
+    }
+
+    @media (max-width: 560px) {
+      .tablist { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+      .tab-full { display: none; }
+      .tab-short { display: inline; }
+      .tab-btn { padding: 8px 4px; font-size: 0.75rem; }
+      .step-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .inspector-grid, .callout-row, .blocker-list, .role-grid, .integrations-grid {
+        grid-template-columns: 1fr;
+      }
+      .budget-meter, .lane-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .role-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .layer-role { display: none; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+    }
+
+    @media print {
+      .tablist, .action-bar, .mode-bar { display: none; }
+      .panel[hidden] { display: flex !important; page-break-before: always; }
+    }
+  </style>
+</head>
+<body>
+  <div class="hub-root" id="hub-root">
+    <header class="thesis-header">
+      <div class="thesis-top">
+        <h1>loop-zero: Concepts &amp; Architecture</h1>
+        <span class="stamp">origin/main @ ea60199ef625</span>
+      </div>
+      <p class="thesis-line">
+        <strong>One task → one branch → one draft PR → one review → one merge.</strong>
+        Git, GitHub, and CI own the truth; local <code>.loopzero/</code> state is disposable.
+      </p>
+    </header>
+
+    <nav class="tablist" role="tablist" aria-label="Architecture views">
+      <button type="button" class="tab-btn" role="tab" id="tab-pipeline" aria-selected="true" aria-controls="panel-pipeline" data-action="tab" data-tab="pipeline" data-focus-key="tab-pipeline">
+        <span class="tab-num">1</span><span class="tab-full">Pipeline</span><span class="tab-short">Flow</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-truth" aria-selected="false" aria-controls="panel-truth" tabindex="-1" data-action="tab" data-tab="truth" data-focus-key="tab-truth">
+        <span class="tab-num">2</span><span class="tab-full">Who owns truth</span><span class="tab-short">Truth</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-merge" aria-selected="false" aria-controls="panel-merge" tabindex="-1" data-action="tab" data-tab="merge" data-focus-key="tab-merge">
+        <span class="tab-num">3</span><span class="tab-full">Can I merge?</span><span class="tab-short">Merge?</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" id="tab-roles" aria-selected="false" aria-controls="panel-roles" tabindex="-1" data-action="tab" data-tab="roles" data-focus-key="tab-roles">
+        <span class="tab-num">4</span><span class="tab-full">Who does what</span><span class="tab-short">Roles</span>
+      </button>
+    </nav>
+
+    <main>
+      <!-- TAB 1: PIPELINE -->
+      <section class="panel" id="panel-pipeline" role="tabpanel" aria-labelledby="tab-pipeline">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Six-Step Delivery Rail — click any step to inspect</h2>
+            <span class="src-tag" data-src="core/CONTRACT.md#the-six-steps">CONTRACT.md#the-six-steps</span>
+          </div>
+          <div class="step-rail" id="step-rail"></div>
+          <p class="rail-note">
+            <span>⇄</span>
+            <span>Steps 2 &amp; 3: checks must finish before review; for a long check, open the draft PR (step 3) first so progress is visible.</span>
+          </p>
+        </div>
+
+        <div class="card" id="step-inspector" aria-live="polite">
+          <div class="card-header">
+            <h2 class="card-title" id="step-title"></h2>
+            <span class="src-tag" id="step-src"></span>
+          </div>
+          <div class="inspector-grid" id="step-grid"></div>
+        </div>
+
+        <div class="banner banner-danger" id="hands-off-banner" hidden data-src="core/CONTRACT.md#the-six-steps">
+          <span class="banner-icon">[HOLD]</span>
+          <div>
+            <strong>Delivery is active — hands off the PR.</strong> While <code>ready</code> or <code>merge</code> is waiting (including requested or queued): no pushes (not even <code>loopzero pr</code>), no queue commands, no hold labels, no draft toggles. Leave Mergify's batch PR <strong>open</strong> — closing it discards CI for the whole batch.
+          </div>
+        </div>
+
+        <div class="callout-row">
+          <div class="mini-rule" data-src="core/CONTRACT.md#the-six-steps">
+            <strong>Run merge from outside</strong>
+            Run <code>(cd "/abs/worktree" &amp;&amp; loopzero merge --wait)</code> so worktree cleanup doesn't delete your shell's cwd.
+          </div>
+          <div class="mini-rule" data-src="core/CONTRACT.md#failure">
+            <strong>Never pipe loopzero</strong>
+            Redirect output to a file and read it; piping hides exit codes and breaks wait-budget handling.
+          </div>
+          <div class="mini-rule" data-src="core/CONTRACT.md#failure">
+            <strong>One waiter per PR</strong>
+            Use <code>--wait</code> instead of hand-written <code>gh</code> polling loops or sleep timers.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: WHO OWNS TRUTH -->
+      <section class="panel" id="panel-truth" role="tabpanel" aria-labelledby="tab-truth" hidden>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Authority &amp; Trust Boundaries — click any layer</h2>
+            <span class="src-tag" data-src="docs/ARCHITECTURE.md#philosophy-and-authority">ARCHITECTURE.md#philosophy-and-authority</span>
+          </div>
+          <div class="authority-axis">
+            <span>Inner: disposable local state</span>
+            <span>Authority increases downward ↓</span>
+          </div>
+          <div class="layers-wrap" id="layers-wrap"></div>
+        </div>
+
+        <div class="card" aria-live="polite">
+          <div class="card-header">
+            <h2 class="card-title" id="layer-title"></h2>
+            <span class="src-tag" id="layer-src"></span>
+          </div>
+          <div class="inspector-grid" id="layer-grid"></div>
+        </div>
+
+        <div class="banner banner-warn" data-src="docs/ARCHITECTURE.md#philosophy-and-authority">
+          <span class="banner-icon">[TRUST]</span>
+          <div>
+            <strong>Effective policy comes from the base branch's <code>workflow.toml</code> (or an explicit operator/bootstrap <code>--config</code> override), never the PR branch.</strong>
+            Readiness is a checklist over live Git/GitHub/CI evidence, not a tamper-proof security boundary: repository writers can edit PR evidence, so GitHub branch protection remains essential.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: CAN I MERGE? -->
+      <section class="panel" id="panel-merge" role="tabpanel" aria-labelledby="tab-merge" hidden>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Readiness Gate Simulator — 2 config preconditions + 7 blockers</h2>
+            <span class="src-tag" data-src="core/CONTRACT.md#blockers">CONTRACT.md#blockers</span>
+          </div>
+
+          <div class="precond-row" id="precond-row"></div>
+          <div class="blocker-list" id="blocker-list"></div>
+
+          <div class="mode-bar">
+            <div class="mode-group" id="mode-group" role="group" aria-label="Command mode"></div>
+            <button type="button" class="reset-btn" data-action="reset-gate" data-focus-key="reset-gate">Reset all green</button>
+          </div>
+
+          <div class="verdict-box" id="verdict-box" aria-live="polite"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Review-Budget Stepper</h2>
+            <span class="src-tag" data-src="core/CONTRACT.md#review-budget">CONTRACT.md#review-budget</span>
+          </div>
+
+          <div class="budget-meter" id="budget-meter"></div>
+          <div class="action-bar" id="budget-actions"></div>
+          <div class="lane-strip" id="reviewer-lanes"></div>
+          <div class="sim-log" id="budget-log" aria-live="polite"></div>
+          <div class="sim-outcome" id="budget-outcome"></div>
+          <p class="micro-note" data-src="core/CONTRACT.md#review-budget">
+            Never fabricate a review. If publication is unconfirmed after a network error, run <code>loopzero review --repost</code> while saved runner output remains in <code>.loopzero/</code>.
+          </p>
+        </div>
+      </section>
+
+      <!-- TAB 4: WHO DOES WHAT -->
+      <section class="panel" id="panel-roles" role="tabpanel" aria-labelledby="tab-roles" hidden>
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Delivery Roles — one current owner per role</h2>
+            <span class="src-tag" data-src="docs/DELEGATION.md#team-roles">DELEGATION.md#team-roles</span>
+          </div>
+          <div class="role-flow" id="role-flow"></div>
+          <div class="role-grid" id="role-grid" aria-live="polite"></div>
+        </div>
+
+        <div class="banner banner-accent" data-src="core/CONTRACT.md#merge-authority">
+          <span class="banner-icon">[AUTH]</span>
+          <div>
+            <strong>Merge authority:</strong> permitted by default once checks, review, and readiness pass — <em>except</em> six reserved classes requiring owner approval: <strong>auth</strong>, <strong>public API</strong>, <strong>destructive migrations</strong>, <strong>CI/required checks</strong>, <strong>production lease</strong> (the lock on who may change production), and <strong>spending beyond current accounts</strong>.
+          </div>
+        </div>
+
+        <details class="model-details" data-src="models.toml">
+          <summary>
+            <span>Model routing: category → profile → model + effort</span>
+            <span class="src-tag">models.toml @ ea60199ef625</span>
+          </summary>
+          <p class="micro-note">Read <code>models.toml</code> in the task repo before delegating and pass both model and effort explicitly. The review route below is a model preference, not a substitute for independent-review family exclusion (branch <code>Co-Authored-By</code> trailers decide which family must review). Values are a snapshot; the file on <code>main</code> wins.</p>
+          <table class="model-table">
+            <thead>
+              <tr><th>Category</th><th>Profile</th><th>Route</th><th>Rule</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>implementation</code></td><td><code>standard</code></td><td>GPT-6.2 Sol (<code>medium</code>)</td><td>Default builder</td></tr>
+              <tr><td><code>review</code> / <code>planning</code></td><td><code>deep</code></td><td>GPT-6.2 Astra (<code>medium</code>)</td><td>Model preference; PR review still excludes author families</td></tr>
+              <tr><td><code>audit</code></td><td><code>audit</code></td><td>GPT-6.2 Sol (<code>high</code>)</td><td>OpenAI only</td></tr>
+              <tr><td><code>ui_design</code></td><td><code>design</code></td><td>Claude Opus 5.5 (<code>medium</code>)</td><td>Anthropic only</td></tr>
+              <tr><td><code>docs</code></td><td><code>docs</code></td><td>Opus 5.5 (<code>medium</code>) / Neon (<code>high</code>) direct</td><td>Astra checks invariants; never Sol</td></tr>
+              <tr><td><code>prompts</code></td><td><code>deep</code></td><td>Astra (<code>medium</code>) / Neon (<code>high</code>) direct</td><td>Verify by replay; never Sol</td></tr>
+            </tbody>
+          </table>
+        </details>
+
+        <div class="integrations-box" data-src="docs/ARCHITECTURE.md#components-and-boundaries">
+          <div class="card-header" style="margin-bottom: 4px;">
+            <h2 class="card-title">Optional Integrations (outside core)</h2>
+            <span class="src-tag">integrations/</span>
+          </div>
+          <p class="micro-note" style="margin-top: 0;">Core delivery works without any of these; none supplies a delivery verdict. Host credential helper <code>ai-accounts</code> is an external host tool, not part of loop-zero.</p>
+          <div class="integrations-grid">
+            <div class="int-chip"><strong>runner-router</strong><span>Switches Actions runner lanes &amp; JIT host admission</span></div>
+            <div class="int-chip"><strong>workflow-health</strong><span>Monitors scheduled CI &amp; delivery metrics</span></div>
+            <div class="int-chip"><strong>staffing</strong><span>Reads consumer targets &amp; host census state</span></div>
+            <div class="int-chip"><strong>typesafe-ai</strong><span>Optional vendor integration skill</span></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="hub-footer">
+      <span>Simplified guide. When this hub disagrees with <code>core/CONTRACT.md</code> or <code>docs/ARCHITECTURE.md</code>, the specs win.</span>
+      <span class="stamp">No live API calls · offline safe</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const STEPS = [
+        {
+          id: 1, cmd: 'start', short: 'Branch',
+          title: 'Step 1 — Start an isolated task worktree',
+          src: 'core/CONTRACT.md#the-six-steps',
+          what: 'Creates a dedicated git worktree and branch from the configured base, then writes the Goal / Problem / Context task template.',
+          command: 'loopzero start <slug>',
+          evidence: '.loopzero/task.md (local, disposable working context — never committed).',
+          failure: 'Launcher-made worktree already exists → verify it sits on a task branch, exclude .loopzero/, and author the task file.'
+        },
+        {
+          id: 2, cmd: 'check', short: 'Sandbox',
+          title: 'Step 2 — Run sandboxed checks on your commit',
+          src: 'core/CONTRACT.md#the-six-steps',
+          what: 'Runs trusted-base [checks].commands in a local bwrap sandbox with read-only Git metadata and no network by default.',
+          command: 'loopzero check',
+          evidence: 'Head-bound local check receipt in .loopzero/ keyed to HEAD, commands, and settings fingerprint.',
+          failure: 'Stage fails or hits 1h timeout (code 124) → fix, commit, rerun. For long checks, open the draft PR (step 3) first.'
+        },
+        {
+          id: 3, cmd: 'pr', short: 'Draft PR',
+          title: 'Step 3 — Push and open or sync the draft PR',
+          src: 'core/CONTRACT.md#the-six-steps',
+          what: 'Pushes the branch and creates or syncs a draft PR from .loopzero/task.md plus the generated Validation block.',
+          command: 'loopzero pr',
+          evidence: 'Draft PR on GitHub (the authoritative delivery record) with hidden section fingerprints.',
+          failure: 'Divergent local task and live PR edits to the same section → sync stops and names the section to reconcile (matching edits are accepted).'
+        },
+        {
+          id: 4, cmd: 'review', short: 'Review',
+          title: 'Step 4 — Independent review on the exact head',
+          src: 'core/CONTRACT.md#the-six-steps',
+          what: 'Requires an exact-head check receipt, runs one native Claude or Codex review from another model family by default, and posts inline findings.',
+          command: 'loopzero review',
+          evidence: 'Published GitHub review, inline finding threads, and Review summary section.',
+          failure: 'Exit 5 (changes requested) → batch all fixes, commit, re-check, run delta review. Exit 4 (no reviewer) → restore a configured reviewer.'
+        },
+        {
+          id: 5, cmd: 'ready', short: 'Readiness',
+          title: 'Step 5 — Leave draft and verify readiness',
+          src: 'core/CONTRACT.md#the-six-steps',
+          what: 'Checks all readiness inputs, leaves draft, and with --wait follows required CI and mergeability on the same head (default 5400s).',
+          command: 'loopzero ready --wait',
+          evidence: 'Non-draft PR with green readiness verdict (may auto-queue on auto-queue repos).',
+          failure: 'Exit 3 (timeout or waitable blockers without --wait) → inspect the named blocker. Missing checks > 2 min → check CI triggers/permissions.'
+        },
+        {
+          id: 6, cmd: 'merge', short: 'Land',
+          title: 'Step 6 — Recheck readiness, land, and clean up',
+          src: 'core/CONTRACT.md#the-six-steps',
+          what: 'Rechecks readiness, merges or follows the Mergify queue, verifies the exact landed commit on base, and removes start-created worktree/branch.',
+          command: '(cd "/abs/path/to/task-worktree" && loopzero merge --wait)',
+          evidence: 'Full merge commit SHA printed to stdout and verified on base branch.',
+          failure: 'Mergify departure without merge → exit 1 with departure details. Temporary GitHub/Mergify outage during wait → exit 2. Cleanup warning on launcher worktree → verify merge in GitHub.'
+        }
+      ];
+
+      const LAYERS = [
+        {
+          id: 'local', badge: 'L1', name: 'Local Worktree (.loopzero/) + bwrap Sandbox',
+          role: 'Disposable receipts & task draft',
+          src: 'docs/ARCHITECTURE.md#philosophy-and-authority',
+          owns: 'Task draft (.loopzero/task.md), head-bound check receipts, saved review payloads for --repost, and worktree-local check locks.',
+          forges: 'Cannot forge a hosted approval or bypass branch protection; local state is never authoritative.',
+          guarantees: 'Checks run in bwrap with read-only Git metadata and no network by default; receipt invalidates if HEAD, dirty state, or settings change.',
+          lost: 'Rerun loopzero check or loopzero review; zero hosted delivery history is lost. (review --repost requires the saved runner output in .loopzero/.)'
+        },
+        {
+          id: 'git', badge: 'L2', name: 'Git (Commits, Branches & Ancestry)',
+          role: 'Immutable commit graph',
+          src: 'docs/ARCHITECTURE.md#philosophy-and-authority',
+          owns: 'Commits, task branches, first-parent history, base ancestry, and Co-Authored-By attribution trailers.',
+          forges: 'Cannot carry review coverage across rebased or rewritten commits.',
+          guarantees: 'Isolated Git reconstructs merges to verify clean base merges (preserving ancestor review) or true conflict-delta eligibility.',
+          lost: 'Force-push or modified merge requires a fresh check and review on the new head.'
+        },
+        {
+          id: 'github', badge: 'L3', name: 'GitHub PR (Narrative, Reviews & Threads)',
+          role: 'Authoritative delivery record',
+          src: 'docs/ARCHITECTURE.md#philosophy-and-authority',
+          owns: 'Live PR body, published reviews, inline finding threads, check statuses, hold labels, and merge state.',
+          forges: 'Repository writers can edit PR bodies/comments — which is why CI and branch protection remain mandatory.',
+          guarantees: 'Per-PR host locks serialize live reads and writes; lost POST replies reconcile via read-only page scan before any repost.',
+          lost: 'GitHub IS the delivery record; nothing local replaces it.'
+        },
+        {
+          id: 'ci', badge: 'L4', name: 'Hosted CI & Branch Protection',
+          role: 'Enforcement boundary',
+          src: 'docs/ARCHITECTURE.md#components-and-boundaries',
+          owns: 'Required status checks, hosted Loop-zero Eligibility attestation, and base-branch merge rules.',
+          forges: 'Evaluates against the trusted base branch workflow.toml — PR edits to workflow.toml cannot relax the gate judging that PR.',
+          guarantees: 'Enforces exact-head checks, eligible publisher review, and zero unresolved blocking findings at merge time.',
+          lost: 'Without branch protection, CLI readiness is advisory only.'
+        },
+        {
+          id: 'mergify', badge: 'L5', name: 'Optional Mergify Queue',
+          role: 'Speculative batch landing',
+          src: 'docs/MERGIFY.md',
+          owns: 'Queue candidate PRs, speculative batch CI, and sequential landing onto base.',
+          forges: 'Candidate attestation re-verifies source identity, lineage, and integration tree from trusted base config.',
+          guarantees: 'Source-preserving batches keep review eligibility on the authored head even as base advances.',
+          lost: 'Temporary Mergify unavailability during a wait exits 2. Direct GitHub merge is a separate repo configuration, not an automatic fallback; follow departure details on ejection.'
+        }
+      ];
+
+      const BLOCKERS = [
+        { id: 'receipt', label: 'Local check receipt (head + settings)', states: ['pass', 'fail'], labels: { pass: 'PASS', fail: 'RED' } },
+        { id: 'hold', label: 'Hold label on PR', states: ['pass', 'fail'], labels: { pass: 'CLEAR', fail: 'HOLD' } },
+        { id: 'threads', label: 'Unresolved critical/important threads', states: ['pass', 'fail'], labels: { pass: 'ZERO', fail: 'OPEN' } },
+        { id: 'review', label: 'Eligible review on current head', states: ['pass', 'fail'], labels: { pass: 'COVERED', fail: 'MISSING' } },
+        { id: 'target', label: 'Target branch & base sync', states: ['pass', 'queue_ok', 'fail'], labels: { pass: 'UP TO DATE', queue_ok: 'BEHIND (SPQ)', fail: 'BEHIND / WRONG' } },
+        { id: 'mergeable', label: 'GitHub mergeability', states: ['pass', 'wait', 'fail'], labels: { pass: 'MERGEABLE', wait: 'UNKNOWN', fail: 'CONFLICT' } },
+        { id: 'ci', label: 'Required CI checks on exact head', states: ['pass', 'wait', 'fail'], labels: { pass: 'GREEN', wait: 'PENDING', fail: 'FAILED' } }
+      ];
+
+      const ROLES = [
+        {
+          id: 'human', title: 'Human owner', sub: 'Orders & policy',
+          src: 'docs/DELEGATION.md#team-roles',
+          does: 'Sets priorities, approves reserved merge classes, lifts holds, and resolves policy or budget decisions.',
+          never: 'Does not need to babysit checks, resolve routine lint findings, or poll merge queues.',
+          reports: 'Directs the Decisions owner (or a direct single-agent session).'
+        },
+        {
+          id: 'decisions', title: 'Decisions owner', sub: 'Authority & escalations',
+          src: 'docs/DELEGATION.md#team-roles',
+          does: 'Takes owner orders, escalates decisions outside delegated authority, and rules on holds or scope calls.',
+          never: 'Never keeps a live PR watch or sends routine status updates.',
+          reports: 'Reports to Human owner; directs Coordinator.'
+        },
+        {
+          id: 'coordinator', title: 'Coordinator', sub: 'Repo delivery owner',
+          src: 'docs/DELEGATION.md#team-roles',
+          does: 'Owns one repository’s delivery and main health, dispatches bounded worker briefs, and adopts orphaned PRs.',
+          never: 'Never lets two authorities launch the same task simultaneously.',
+          reports: 'Reports to Decisions owner; dispatches Workers and Reviews.'
+        },
+        {
+          id: 'worker', title: 'Worker', sub: 'Bounded PR delivery',
+          src: 'docs/DELEGATION.md#briefs-and-ownership',
+          does: 'Executes one bounded task from a brief through checks, draft PR, review fixes, and handoff or landing.',
+          never: 'Never yields mid-task or asks the human directly; ends its turn only with final result, blocker, or question.',
+          reports: 'Reports back to Coordinator.'
+        },
+        {
+          id: 'reviewer', title: 'Reviewer', sub: 'Independent family',
+          src: 'core/CONTRACT.md#review-budget',
+          does: 'Audits the exact authored commit from another model family by default and posts actionable inline findings.',
+          never: 'Never loads instructions or skills from the untrusted reviewed PR head.',
+          reports: 'Posts findings/approval to GitHub PR for Worker / PR owner.'
+        }
+      ];
+
+      const state = {
+        tab: 'pipeline',
+        step: 1,
+        layer: 'local',
+        preconds: { required_ci: true, review_publishers: true },
+        blockers: { receipt: 'pass', hold: 'pass', threads: 'pass', review: 'pass', target: 'pass', mergeable: 'pass', ci: 'pass' },
+        mode: 'ready-wait',
+        role: 'coordinator',
+        budget: {
+          round: 0,
+          approvedAt: null,
+          delta2Approved: false,
+          conflictUsed: false,
+          conflictFailed: false,
+          lane: 0, // 0=independent #1, 1=next independent, 2=same-family fresh, 3=none (exit 4)
+          log: ['Ready for primary review on authored head.']
+        }
+      };
+
+      function el(tag, props, children) {
+        const node = document.createElement(tag);
+        if (props) {
+          Object.keys(props).forEach(function (k) {
+            if (k === 'className') node.className = props[k];
+            else if (k === 'text') node.textContent = props[k];
+            else if (k === 'disabled') node.disabled = Boolean(props[k]);
+            else if (k.indexOf('data-') === 0 || k.indexOf('aria-') === 0 || k === 'id' || k === 'type' || k === 'role' || k === 'tabIndex' || k === 'title') {
+              node.setAttribute(k, String(props[k]));
+            }
+          });
+        }
+        if (children) {
+          children.forEach(function (c) {
+            if (typeof c === 'string') node.appendChild(document.createTextNode(c));
+            else if (c) node.appendChild(c);
+          });
+        }
+        return node;
+      }
+
+      function renderTabs() {
+        document.querySelectorAll('[role="tab"]').forEach(function (btn) {
+          const active = btn.getAttribute('data-tab') === state.tab;
+          btn.setAttribute('aria-selected', String(active));
+          btn.setAttribute('tabindex', active ? '0' : '-1');
+        });
+        document.querySelectorAll('[role="tabpanel"]').forEach(function (panel) {
+          panel.hidden = panel.id !== 'panel-' + state.tab;
+        });
+      }
+
+      function renderPipeline() {
+        const rail = document.getElementById('step-rail');
+        rail.replaceChildren();
+        STEPS.forEach(function (s) {
+          rail.appendChild(el('button', {
+            type: 'button',
+            className: 'step-chip',
+            'aria-pressed': String(state.step === s.id),
+            'data-action': 'step',
+            'data-step': String(s.id),
+            'data-focus-key': 'step-' + s.id
+          }, [
+            el('span', { className: 'step-chip-num', text: '0' + s.id }),
+            el('span', { className: 'step-chip-cmd', text: s.cmd }),
+            el('span', { className: 'step-chip-sub', text: s.short })
+          ]));
+        });
+
+        const cur = STEPS.find(function (s) { return s.id === state.step; }) || STEPS[0];
+        document.getElementById('step-title').textContent = cur.title;
+        const srcEl = document.getElementById('step-src');
+        srcEl.textContent = cur.src;
+        srcEl.setAttribute('data-src', cur.src);
+
+        const grid = document.getElementById('step-grid');
+        grid.replaceChildren(
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'What happens' }),
+            el('p', { className: 'kv-value', text: cur.what })
+          ]),
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'Command' }),
+            el('code', { className: 'cmd-block', text: cur.command })
+          ]),
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'Written evidence' }),
+            el('p', { className: 'kv-value', text: cur.evidence })
+          ]),
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'Common failure → recovery' }),
+            el('p', { className: 'kv-value', text: cur.failure })
+          ])
+        );
+
+        document.getElementById('hands-off-banner').hidden = !(state.step === 5 || state.step === 6);
+      }
+
+      function renderTruth() {
+        const wrap = document.getElementById('layers-wrap');
+        wrap.replaceChildren();
+        LAYERS.forEach(function (l) {
+          wrap.appendChild(el('button', {
+            type: 'button',
+            className: 'layer-bar',
+            'aria-pressed': String(state.layer === l.id),
+            'data-action': 'layer',
+            'data-layer': l.id,
+            'data-focus-key': 'layer-' + l.id
+          }, [
+            el('span', { className: 'layer-left' }, [
+              el('span', { className: 'layer-badge', text: l.badge }),
+              el('span', { className: 'layer-name', text: l.name })
+            ]),
+            el('span', { className: 'layer-role', text: l.role })
+          ]));
+        });
+
+        const cur = LAYERS.find(function (l) { return l.id === state.layer; }) || LAYERS[0];
+        document.getElementById('layer-title').textContent = cur.name;
+        const srcEl = document.getElementById('layer-src');
+        srcEl.textContent = cur.src;
+        srcEl.setAttribute('data-src', cur.src);
+
+        const grid = document.getElementById('layer-grid');
+        grid.replaceChildren(
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'Owns' }),
+            el('p', { className: 'kv-value', text: cur.owns })
+          ]),
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'Cannot forge / limits' }),
+            el('p', { className: 'kv-value', text: cur.forges })
+          ]),
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'Guarantees & locks' }),
+            el('p', { className: 'kv-value', text: cur.guarantees })
+          ]),
+          el('div', { className: 'kv-box' }, [
+            el('span', { className: 'kv-label', text: 'What if lost?' }),
+            el('p', { className: 'kv-value', text: cur.lost })
+          ])
+        );
+      }
+
+      function computeGateVerdict() {
+        const p = state.preconds;
+        const b = state.blockers;
+        const m = state.mode;
+
+        if (!p.required_ci || !p.review_publishers) {
+          return {
+            cls: 'verdict-stop',
+            badge: 'REFUSES (nonzero)',
+            title: 'Policy incomplete — config precondition missing',
+            body: 'The effective workflow (trusted base workflow.toml, or an explicit operator/bootstrap --config override) must declare required_ci explicitly and list at least one review_publisher.',
+            action: 'Fix the effective workflow configuration before running ready or merge.',
+            src: 'core/CONTRACT.md#blockers'
+          };
+        }
+        if (b.hold === 'fail') {
+          return {
+            cls: 'verdict-stop',
+            badge: 'STOP (nonzero)',
+            title: 'Hold label active on PR',
+            body: 'A hold halts automated delivery immediately. CLI ready and merge refuse.',
+            action: 'Do not lift the hold yourself. Escalate to the decisions owner or human owner.',
+            src: 'core/CONTRACT.md#blockers'
+          };
+        }
+        if (b.mergeable === 'fail') {
+          return {
+            cls: 'verdict-stop',
+            badge: 'BLOCKED (nonzero)',
+            title: 'Confirmed merge conflict',
+            body: 'Waiters do not retry confirmed conflicts — the head cannot land as authored.',
+            action: 'Merge the base branch, resolve conflicts, commit, re-check, and review if required.',
+            src: 'core/CONTRACT.md#blockers'
+          };
+        }
+
+        const otherHard = b.threads === 'fail' || b.review === 'fail' || b.target === 'fail' || b.ci === 'fail';
+        const waitable = b.ci === 'wait' || b.mergeable === 'wait';
+
+        if (b.receipt === 'fail' && !otherHard && !waitable) {
+          return {
+            cls: 'verdict-route',
+            badge: 'CLI REFUSES · OWNER QUEUE ROUTE',
+            title: 'Red local receipt only — all hosted checks & review are green',
+            body: 'CLI ready and merge refuse (no waiver file), but the PR owner may use the owner queue route if the failure is a documented qualifying exception (failing on main / listed flake, guard stage with guarded stage green, or clean base merge on a green head). Source-preserving Mergify allows BEHIND (SPQ) on an authored head.',
+            action: 'Post ONE qualifying reason comment on the PR first (on auto-queue repos leaving draft IS the queue request), then leave draft and queue in GitHub.',
+            src: 'core/CONTRACT.md#blockers'
+          };
+        }
+
+        if (b.receipt === 'fail' || otherHard) {
+          const reasons = [];
+          if (b.receipt === 'fail') reasons.push('red/missing local check receipt → rerun loopzero check');
+          if (b.threads === 'fail') reasons.push('unresolved blocking thread → fix or reject with reason via loopzero resolve');
+          if (b.review === 'fail') reasons.push('no eligible review covering current head → run loopzero review');
+          if (b.target === 'fail') reasons.push('wrong target or BEHIND (without source-preserving Mergify) → retarget or merge base');
+          if (b.ci === 'fail') reasons.push('required CI failed → inspect logs, fix, commit, re-check');
+          return {
+            cls: 'verdict-stop',
+            badge: 'REFUSES (nonzero)',
+            title: 'Hard readiness blocker(s) present',
+            body: 'Blocked by: ' + reasons.join('; ') + '.',
+            action: 'Resolve each hard blocker before re-running readiness.',
+            src: 'core/CONTRACT.md#blockers'
+          };
+        }
+
+        if (waitable) {
+          if (m === 'ready-wait') {
+            return {
+              cls: 'verdict-wait',
+              badge: 'WAITS (exit 3 on timeout)',
+              title: 'Only waitable blockers (CI pending / UNKNOWN mergeability)',
+              body: 'A draft blocked only by missing or skipped checks (when check listing is uncapped — under GitHub’s 1,000-suite limit) can leave draft early to trigger CI; --wait follows required checks and mergeability on the same head.',
+              action: 'Let the single waiter run (default 5400s). Hands off the PR while waiting.',
+              src: 'core/CONTRACT.md#the-six-steps'
+            };
+          }
+          if (m === 'ready') {
+            return {
+              cls: 'verdict-wait',
+              badge: 'EXIT 3',
+              title: 'Only waitable blockers remain (bare ready)',
+              body: 'A draft blocked only by missing/skipped checks (under the 1,000-suite cap) can still leave draft to trigger CI, then exits 3 without --wait.',
+              action: 'Re-run with loopzero ready --wait to follow until clear.',
+              src: 'core/CONTRACT.md#failure'
+            };
+          }
+          if (m === 'merge-wait') {
+            return {
+              cls: 'verdict-wait',
+              badge: 'WAITS (exit 3 on timeout)',
+              title: 'Waiting for source checks, mergeability, and landing',
+              body: 'With --wait, source checks, mergeability, and landing share one wait budget on the same head (exit 2 on temporary GitHub/Mergify outage).',
+              action: 'Keep hands off the PR until merge prints the full merge SHA.',
+              src: 'core/CONTRACT.md#the-six-steps'
+            };
+          }
+          return {
+            cls: 'verdict-stop',
+            badge: 'EXIT 1',
+            title: 'Bare merge blocked on waitable source checks',
+            body: 'Without --wait, merge exits 1 when blocked on pending source checks or unknown mergeability.',
+            action: 'Run (cd "/abs/worktree" && loopzero merge --wait) to wait and verify landing.',
+            src: 'core/CONTRACT.md#failure'
+          };
+        }
+
+        const spqNote = b.target === 'queue_ok' ? ' Source-preserving Mergify permits BEHIND while retaining review on the authored head.' : '';
+        if (m === 'merge') {
+          return {
+            cls: 'verdict-ok',
+            badge: 'EXIT 0 (may precede landing)',
+            title: 'Bare merge — merges or enqueues without waiting for landing',
+            body: 'All preconditions and blockers pass.' + spqNote + ' Without --wait, a Mergify queue request or entry can exit 0 before the commit lands on base.',
+            action: 'Use loopzero merge --wait whenever you need verified landing and automatic cleanup.',
+            src: 'core/CONTRACT.md#the-six-steps'
+          };
+        }
+        if (m === 'merge-wait') {
+          return {
+            cls: 'verdict-ok',
+            badge: 'EXIT 0',
+            title: 'Ready & eligible — lands and prints full merge SHA',
+            body: 'All 2 config preconditions and 7 readiness inputs pass.' + spqNote + ' Merge proceeds (or follows Mergify queue) and verifies landing before worktree cleanup.',
+            action: 'Wait for verified merge SHA; keep hands off while queued.',
+            src: 'core/CONTRACT.md#the-six-steps'
+          };
+        }
+        return {
+          cls: 'verdict-ok',
+          badge: 'EXIT 0',
+          title: 'Ready — exits 0 and takes PR out of draft',
+          body: 'All 2 config preconditions and 7 readiness inputs pass.' + spqNote + ' (A covered review includes an approved review or a request_changes review whose blocking findings are resolved.)',
+          action: 'Run (cd "/abs/worktree" && loopzero merge --wait) from outside the worktree.',
+          src: 'core/CONTRACT.md#the-six-steps'
+        };
+      }
+
+      function renderGate() {
+        const pre = document.getElementById('precond-row');
+        pre.replaceChildren(
+          el('button', {
+            type: 'button',
+            className: 'pill-toggle',
+            'aria-pressed': String(state.preconds.required_ci),
+            'data-action': 'precond',
+            'data-key': 'required_ci',
+            'data-focus-key': 'precond-required_ci',
+            text: (state.preconds.required_ci ? '[OK] ' : '[MISSING] ') + 'required_ci explicit'
+          }),
+          el('button', {
+            type: 'button',
+            className: 'pill-toggle',
+            'aria-pressed': String(state.preconds.review_publishers),
+            'data-action': 'precond',
+            'data-key': 'review_publishers',
+            'data-focus-key': 'precond-review_publishers',
+            text: (state.preconds.review_publishers ? '[OK] ' : '[MISSING] ') + 'review_publishers non-empty'
+          })
+        );
+
+        const list = document.getElementById('blocker-list');
+        list.replaceChildren();
+        BLOCKERS.forEach(function (item) {
+          const cur = state.blockers[item.id];
+          const cls = cur === 'pass' ? 'state-pass' : (cur === 'queue_ok' ? 'state-info' : (cur === 'wait' ? 'state-wait' : 'state-fail'));
+          const labelId = 'blocker-lbl-' + item.id;
+          list.appendChild(el('div', { className: 'blocker-item' }, [
+            el('span', { className: 'blocker-label', id: labelId, text: item.label }),
+            el('button', {
+              type: 'button',
+              className: 'state-btn ' + cls,
+              'aria-label': item.label + ': ' + item.labels[cur] + ' (click to cycle)',
+              'data-action': 'blocker',
+              'data-id': item.id,
+              'data-focus-key': 'blocker-' + item.id,
+              text: item.labels[cur]
+            })
+          ]));
+        });
+
+        const modes = [
+          { id: 'ready-wait', label: 'ready --wait' },
+          { id: 'ready', label: 'ready' },
+          { id: 'merge-wait', label: 'merge --wait' },
+          { id: 'merge', label: 'merge' }
+        ];
+        const mg = document.getElementById('mode-group');
+        mg.replaceChildren();
+        modes.forEach(function (m) {
+          mg.appendChild(el('button', {
+            type: 'button',
+            className: 'mode-btn',
+            'aria-pressed': String(state.mode === m.id),
+            'data-action': 'mode',
+            'data-mode': m.id,
+            'data-focus-key': 'mode-' + m.id,
+            text: m.label
+          }));
+        });
+
+        const v = computeGateVerdict();
+        const box = document.getElementById('verdict-box');
+        box.className = 'verdict-box ' + v.cls;
+        box.replaceChildren(
+          el('div', { className: 'verdict-head' }, [
+            el('p', { className: 'verdict-title', text: v.badge + ' — ' + v.title }),
+            el('span', { className: 'src-tag', 'data-src': v.src, text: v.src })
+          ]),
+          el('p', { className: 'verdict-body', text: v.body }),
+          el('p', { className: 'verdict-action', text: 'Next action: ' + v.action })
+        );
+      }
+
+      function renderBudget() {
+        const b = state.budget;
+        const meter = document.getElementById('budget-meter');
+        const slots = [
+          { name: 'Primary', idx: 0, cond: false },
+          { name: 'Delta 1', idx: 1, cond: false },
+          { name: 'Delta 2', idx: 2, cond: false },
+          { name: 'Conflict Δ', idx: 3, cond: true }
+        ];
+        meter.replaceChildren();
+        slots.forEach(function (sl) {
+          let cls = 'slot' + (sl.cond ? ' slot-conditional' : '');
+          let txt = 'Available';
+          if (sl.idx < 3) {
+            if (b.approvedAt === sl.idx) { cls += ' slot-done'; txt = 'Approved'; }
+            else if (sl.idx < b.round) { cls += ' slot-spent'; txt = 'Spent (changes)'; }
+            else if (sl.idx === b.round && b.approvedAt === null) { cls += ' slot-active'; txt = 'Current round'; }
+            else if (b.approvedAt !== null) { txt = 'Not needed'; }
+          } else {
+            if (b.conflictUsed) {
+              if (b.approvedAt === 3) { cls += ' slot-done'; txt = 'Approved'; }
+              else if (b.conflictFailed) { cls += ' slot-spent'; txt = 'Exhausted'; }
+              else { cls += ' slot-active'; txt = 'Current round'; }
+            } else if (b.delta2Approved) {
+              cls += ' slot-active';
+              txt = 'Unlocked (1x)';
+            } else {
+              txt = 'Locked (Δ2 OK + 0 blockers)';
+            }
+          }
+          meter.appendChild(el('div', { className: cls }, [
+            el('span', { className: 'slot-name', text: sl.name }),
+            el('span', { className: 'slot-state', text: txt })
+          ]));
+        });
+
+        const hasOpenRound = b.approvedAt === null && !b.conflictFailed && (b.round < 3 || b.conflictUsed);
+        const canReview = hasOpenRound && b.lane < 3;
+        const canConflict = b.delta2Approved && !b.conflictUsed && b.lane < 3;
+
+        const actions = document.getElementById('budget-actions');
+        actions.replaceChildren(
+          el('button', { type: 'button', className: 'sim-btn', 'data-action': 'b-approve', 'data-focus-key': 'b-approve', disabled: !canReview, text: '✓ Approve' }),
+          el('button', { type: 'button', className: 'sim-btn', 'data-action': 'b-changes', 'data-focus-key': 'b-changes', disabled: !canReview, text: '✕ Changes requested' }),
+          el('button', { type: 'button', className: 'sim-btn', 'data-action': 'b-noverdict', 'data-focus-key': 'b-noverdict', disabled: !canReview, text: '! No verdict (0 cost)' }),
+          el('button', { type: 'button', className: 'sim-btn', 'data-action': 'b-conflict', 'data-focus-key': 'b-conflict', disabled: !canConflict, text: '⇄ Base merge w/ conflict (blockers resolved)' }),
+          el('button', { type: 'button', className: 'reset-btn', 'data-action': 'b-reset', 'data-focus-key': 'b-reset', text: 'Reset' })
+        );
+
+        const lanes = document.getElementById('reviewer-lanes');
+        const laneDefs = [
+          { idx: 0, text: '1. Independent #1' },
+          { idx: 1, text: '2. Next independent' },
+          { idx: 2, text: '3. Same-family (disclosed)' },
+          { idx: 3, text: '4. None (exit 4)' }
+        ];
+        lanes.replaceChildren();
+        laneDefs.forEach(function (ld) {
+          let cls = 'lane-pill';
+          if (b.lane === ld.idx) cls += (ld.idx === 3 ? ' lane-pill-err' : ' lane-pill-on');
+          lanes.appendChild(el('div', { className: cls, text: ld.text }));
+        });
+
+        const logEl = document.getElementById('budget-log');
+        logEl.replaceChildren();
+        b.log.slice(-4).forEach(function (line) {
+          logEl.appendChild(el('div', { text: '> ' + line }));
+        });
+
+        const out = document.getElementById('budget-outcome');
+        if (b.conflictFailed) {
+          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if queued → close → open replacement PR via loopzero pr.';
+        } else if (b.round >= 3 && !b.conflictUsed && b.approvedAt === null) {
+          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if queued → close → open replacement PR via loopzero pr.';
+        } else if (b.lane >= 3) {
+          out.textContent = 'Outcome: Exit 4 (no reviewer). Restore a configured reviewer and retry, or report the blocker.';
+        } else if (b.approvedAt !== null) {
+          out.textContent = b.delta2Approved && !b.conflictUsed
+            ? 'Outcome: Approved — continue to loopzero ready --wait (or, with blockers resolved, test a verified base-merge conflict delta).'
+            : 'Outcome: Approved — continue to loopzero ready --wait.';
+        } else {
+          const names = ['Primary review', 'Ordinary Delta 1', 'Ordinary Delta 2', 'Conflict Delta'];
+          out.textContent = 'Next: ' + names[b.conflictUsed ? 3 : b.round] + ' (batch all fixes into one delta from the last reviewed head).';
+        }
+      }
+
+      function renderRoles() {
+        const flow = document.getElementById('role-flow');
+        flow.replaceChildren();
+        ROLES.forEach(function (r) {
+          flow.appendChild(el('button', {
+            type: 'button',
+            className: 'role-chip',
+            'aria-pressed': String(state.role === r.id),
+            'data-action': 'role',
+            'data-role': r.id,
+            'data-focus-key': 'role-' + r.id
+          }, [
+            el('span', { className: 'role-chip-title', text: r.title }),
+            el('span', { className: 'role-chip-sub', text: r.sub })
+          ]));
+        });
+
+        const cur = ROLES.find(function (r) { return r.id === state.role; }) || ROLES[2];
+        const grid = document.getElementById('role-grid');
+        grid.replaceChildren(
+          el('div', { className: 'kv-box', 'data-src': cur.src }, [
+            el('span', { className: 'kv-label', text: 'Does' }),
+            el('p', { className: 'kv-value', text: cur.does })
+          ]),
+          el('div', { className: 'kv-box', 'data-src': cur.src }, [
+            el('span', { className: 'kv-label', text: 'Never does' }),
+            el('p', { className: 'kv-value', text: cur.never })
+          ]),
+          el('div', { className: 'kv-box', 'data-src': cur.src }, [
+            el('span', { className: 'kv-label', text: 'Reports / hands off to' }),
+            el('p', { className: 'kv-value', text: cur.reports })
+          ])
+        );
+      }
+
+      function render() {
+        const activeKey = document.activeElement && document.activeElement.getAttribute
+          ? document.activeElement.getAttribute('data-focus-key')
+          : null;
+
+        renderTabs();
+        renderPipeline();
+        renderTruth();
+        renderGate();
+        renderBudget();
+        renderRoles();
+
+        if (activeKey) {
+          const restored = document.querySelector('[data-focus-key="' + activeKey + '"]');
+          if (restored && !restored.disabled) {
+            restored.focus();
+          } else if (activeKey.indexOf('b-') === 0) {
+            const fallback = document.querySelector('[data-focus-key="b-conflict"]:not(:disabled), [data-focus-key="b-reset"]');
+            if (fallback) fallback.focus();
+          }
+        }
+      }
+
+      document.addEventListener('click', function (ev) {
+        const target = ev.target.closest('[data-action]');
+        if (!target) return;
+        const action = target.getAttribute('data-action');
+
+        if (action === 'tab') {
+          state.tab = target.getAttribute('data-tab');
+        } else if (action === 'step') {
+          state.step = Number(target.getAttribute('data-step'));
+        } else if (action === 'layer') {
+          state.layer = target.getAttribute('data-layer');
+        } else if (action === 'precond') {
+          const k = target.getAttribute('data-key');
+          state.preconds[k] = !state.preconds[k];
+        } else if (action === 'blocker') {
+          const id = target.getAttribute('data-id');
+          const def = BLOCKERS.find(function (x) { return x.id === id; });
+          const nextIdx = (def.states.indexOf(state.blockers[id]) + 1) % def.states.length;
+          state.blockers[id] = def.states[nextIdx];
+        } else if (action === 'mode') {
+          state.mode = target.getAttribute('data-mode');
+        } else if (action === 'reset-gate') {
+          state.preconds = { required_ci: true, review_publishers: true };
+          state.blockers = { receipt: 'pass', hold: 'pass', threads: 'pass', review: 'pass', target: 'pass', mergeable: 'pass', ci: 'pass' };
+          state.mode = 'ready-wait';
+        } else if (action === 'role') {
+          state.role = target.getAttribute('data-role');
+        } else if (action === 'b-approve') {
+          const b = state.budget;
+          if (b.conflictUsed && !b.conflictFailed && b.approvedAt === null) {
+            b.approvedAt = 3;
+            b.log.push('Conflict delta approved (exit 0) → ready to land.');
+          } else if (b.approvedAt === null && b.round < 3) {
+            b.approvedAt = b.round;
+            if (b.round === 2) b.delta2Approved = true;
+            b.log.push(['Primary', 'Delta 1', 'Delta 2'][b.round] + ' approved (exit 0) → continue to ready.');
+          }
+        } else if (action === 'b-changes') {
+          const b = state.budget;
+          if (b.conflictUsed && !b.conflictFailed && b.approvedAt === null) {
+            b.conflictFailed = true;
+            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head or open replacement PR if another reviewed change is needed.');
+          } else if (b.approvedAt === null && b.round < 3) {
+            const label = ['Primary', 'Delta 1', 'Delta 2'][b.round];
+            b.round += 1;
+            b.lane = 0;
+            b.log.push(label + ' requested changes (exit 5) → ' + (b.round < 3 ? 'batch fixes into Delta ' + b.round + ' (fresh independent selection).' : 'ordinary budget spent.'));
+          }
+        } else if (action === 'b-noverdict') {
+          const b = state.budget;
+          const hasOpen = b.approvedAt === null && !b.conflictFailed && (b.round < 3 || b.conflictUsed);
+          if (hasOpen && b.lane < 3) {
+            b.lane += 1;
+            const msgs = [
+              '',
+              'No verdict (tool/login error) → 0 budget spent; trying next eligible independent family.',
+              'No verdict (all independent families unavailable) → 0 budget spent; trying fresh same-family fallback (disclosed).',
+              'No verdict on fallback → 0 budget spent; no reviewer available (exit 4).'
+            ];
+            b.log.push(msgs[b.lane]);
+          }
+        } else if (action === 'b-conflict') {
+          const b = state.budget;
+          if (b.delta2Approved && !b.conflictUsed && b.lane < 3) {
+            b.conflictUsed = true;
+            b.approvedAt = null;
+            b.conflictFailed = false;
+            b.lane = 0;
+            b.log.push('Δ2 approved + blockers resolved + verified base-merge conflict → unlocked 1x Conflict Delta (fresh independent selection).');
+          }
+        } else if (action === 'b-reset') {
+          state.budget = { round: 0, approvedAt: null, delta2Approved: false, conflictUsed: false, conflictFailed: false, lane: 0, log: ['Ready for primary review on authored head.'] };
+        }
+        render();
+      });
+
+      document.addEventListener('keydown', function (ev) {
+        const active = document.activeElement;
+        if (!active || active.getAttribute('role') !== 'tab') return;
+        const tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
+        const idx = tabs.indexOf(active);
+        if (idx === -1) return;
+        let next = idx;
+        if (ev.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (ev.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (ev.key === 'Home') next = 0;
+        else if (ev.key === 'End') next = tabs.length - 1;
+        else return;
+        ev.preventDefault();
+        state.tab = tabs[next].getAttribute('data-tab');
+        render();
+        tabs[next].focus();
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>
