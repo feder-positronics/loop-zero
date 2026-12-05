@@ -72,13 +72,20 @@ job counts and minutes. The five assessed figures are candidate success
 fraction, gross CI and policy runner cost per merge in USD, workflow runs per
 merge, and p50 and p90 hours from first ready-for-review to merge. Missing
 ready-for-review events fall back to PR creation. Workflow runs count each run
-record once. Candidate success uses the latest conclusion, and pricing includes
+record once, using repository-wide counts. Run details are collected for the
+configured candidate and policy workflows. Candidate success uses the latest
+conclusion, and pricing includes
 jobs from all attempts. Pricing uses IntelFlo's GitHub Linux and Blacksmith
 label-based gross rates. Policy cost and self-hosted usage extrapolate evenly
 spaced samples. The production lease reflects GitHub variable evidence.
 
 Incomplete or undefined assessed figures appear as null with an `unknown`
-assessment. The delivery output contains the latest observation. The status-page
+assessment. The `metric_incomplete_reasons` object records missing evidence for
+each affected figure. Runs still unfinished when collected are excluded from
+candidate success and runner usage if they started within the settlement period
+before the coverage end. Older unfinished runs make cost unknown and also make
+candidate success unknown if they match the candidate branch prefix. These
+runs still count toward repository-wide runs per merge. The status-page
 consumer can retain readings for historical comparisons. Delivery observations
 never create issues.
 

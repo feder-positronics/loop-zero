@@ -3,8 +3,9 @@
 import json
 import math
 import re
-from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta
+from operator import gt, lt
 from urllib.parse import quote
 
 from .config import Delivery
@@ -41,30 +42,36 @@ def count(response: dict) -> int:
     return total
 
 
-def all_runs(request, start, end, truncated, reasons):
-    path = "actions/runs"
-    params = {"created": f"{timestamp(start)}..{timestamp(end)}", "per_page": 100}
+def run_windows(request, path, start, end, truncated, reasons, *, per_page):
+    params = {"created": f"{timestamp(start)}..{timestamp(end)}", "per_page": per_page}
     first = request(path, params={**params, "page": 1})
     total = count(first)
     if total >= 1000 and end - start >= timedelta(minutes=15):
         midpoint = start + timedelta(seconds=int((end - start).total_seconds()) // 2)
-        return (
-            all_runs(request, start, midpoint, truncated, reasons)
-            + all_runs(request, midpoint + timedelta(seconds=1), end, truncated, reasons)
-        )
+        for lower, upper in ((start, midpoint), (midpoint + timedelta(seconds=1), end)):
+            yield from run_windows(request, path, lower, upper, truncated, reasons, per_page=per_page)
+        return
     if total >= 1000:
         truncated.append(params["created"])
         reasons.add("truncated_metadata")
-    rows = objects(first["workflow_runs"], path).copy()
-    for page in range(2, math.ceil(min(total, 1000) / 100) + 1):
-        more = request(path, params={**params, "page": page})
-        rows.extend(objects(more["workflow_runs"], path))
-    if len({row["id"] for row in rows}) != total:
-        reasons.add("metadata_count_mismatch")
-    return rows
+    yield params, first, total
 
 
-def merged_latencies(request, start, end, excluded):
+def workflow_runs(request, path, start, end, truncated, reasons):
+    unique = {}
+    for params, first, total in run_windows(request, path, start, end, truncated, reasons, per_page=100):
+        rows = objects(first["workflow_runs"], path).copy()
+        for page in range(2, math.ceil(min(total, 1000) / 100) + 1):
+            more = request(path, params={**params, "page": page})
+            rows.extend(objects(more["workflow_runs"], path))
+        batch = {row["id"]: row for row in rows}
+        if len(batch) != total or unique.keys() & batch.keys():
+            reasons.add("metadata_count_mismatch")
+        unique.update(batch)
+    return unique.values()
+
+
+def merged_pulls(request, start, end, excluded):
     merged = {}
     for batch in pages(request, "pulls", state="closed", sort="updated", direction="desc"):
         for pull in batch:
@@ -73,6 +80,10 @@ def merged_latencies(request, start, end, excluded):
                 merged[pull["number"]] = pull
         if batch and min(instant(pull["updated_at"]) for pull in batch) < start:
             break
+    return merged
+
+
+def merged_latencies(request, merged):
     latencies = []
     for number, pull in merged.items():
         events = pages(request, f"issues/{int(number)}/timeline")
@@ -113,24 +124,22 @@ def stale_pr_run(request, repo, run, end, open_heads):
     return count(response) == 0 and response["jobs"] == []
 
 
-def workflow_groups(request, repo, runs, end, config, reasons):
-    groups = defaultdict(list)
-    names = {config.candidate_workflow, *config.policy_workflows}
+def settled_runs(request, repo, runs, end, config, candidate, reasons):
+    retained = []
     open_heads = {}
     obsolete = 0
     for run in runs:
-        workflow = run["path"].rsplit("/", 1)[-1].split("@", 1)[0]
-        if workflow not in names:
-            continue
         if not run.get("conclusion"):
             run = request(f"actions/runs/{int(run['id'])}")
         if stale_pr_run(request, repo, run, end, open_heads):
             obsolete += 1
-        else:
-            if not run.get("conclusion"):
-                reasons.add("unfinished_runs")
-            groups[workflow].append(run)
-    return groups, obsolete
+        elif run.get("conclusion"):
+            retained.append(run)
+        elif instant(run["created_at"]) < end - timedelta(hours=config.settlement_hours):
+            reasons["cost_per_merge_usd"].add("unfinished_runs")
+            if candidate and run["head_branch"].startswith(config.candidate_branch_prefix):
+                reasons["candidate_first_pass_rate"].add("unfinished_runs")
+    return retained, obsolete
 
 
 def jobs_for_run(request, run, reasons):
@@ -196,51 +205,88 @@ def group_usage(request, runs, config, *, candidate, reasons):
     if size > limit:
         sampled = [ordered[i * (size - 1) // (limit - 1)] for i in range(limit)]
     scale = size / len(sampled) if sampled else 1
-    cost = minutes = job_count = candidates = successes = 0
+    cost = minutes = job_count = 0
     for run in sampled:
-        if run.get("conclusion") in (None, "skipped") and not candidate:
+        if run.get("conclusion") == "skipped" and not candidate:
             continue
-        jobs = jobs_for_run(request, run, reasons) if run.get("conclusion") else ()
-        if candidate and run["head_branch"].startswith(config.candidate_branch_prefix):
-            candidates += 1
-            successes += run.get("conclusion") == "success"
+        jobs = jobs_for_run(request, run, reasons)
         for job in jobs:
             job_cost, job_minutes, self_hosted = job_usage(job, reasons)
             cost += job_cost
             minutes += job_minutes
             job_count += self_hosted
-    return cost * scale, minutes * scale, job_count * scale, candidates, successes, (
-        scale > 1 and job_count > 0
-    )
+    return cost * scale, minutes * scale, job_count * scale, scale > 1 and job_count > 0
+
+
+@contextmanager
+def evidence(reasons, *metrics):
+    issues = set()
+    try:
+        yield issues
+    except RequestLimit:
+        issues.add("request_budget_exceeded")
+    except GitHubError as exc:
+        issues.add(str(exc))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        issues.add("invalid_delivery_evidence")
+    for metric in metrics:
+        reasons[metric].update(issues)
 
 
 def figures(request, repo, config, start, end, report, reasons):
-    runs = all_runs(request, start, end, report["truncated_windows"], reasons)
-    unique = {run["id"]: run for run in runs}
-    latencies = merged_latencies(request, start, end, config.excluded_pr_authors)
-    groups, obsolete = workflow_groups(request, repo, unique.values(), end, config, reasons)
-    usage = [
-        group_usage(
-            request, rows, config, candidate=workflow == config.candidate_workflow, reasons=reasons,
+    candidate, cost, ratio, p50, p90 = METRICS
+    truncated = report["truncated_windows"]
+    merges = None
+    with evidence(reasons, cost, ratio, p50, p90):
+        merged = merged_pulls(request, start, end, config.excluded_pr_authors)
+        merges = report["merged_prs"] = len(merged)
+    with evidence(reasons, ratio) as issues:
+        total = sum(total for _, _, total in run_windows(
+            request, "actions/runs", start, end, truncated, issues, per_page=1,
+        ))
+        report["workflow_runs"] = total
+        report[ratio] = round(total / merges, 3) if merges else None
+
+    groups = []
+    obsolete = 0
+    for workflow in (config.candidate_workflow, *config.policy_workflows):
+        is_candidate = workflow == config.candidate_workflow
+        affected = (cost, candidate) if is_candidate else (cost,)
+        with evidence(reasons, *affected) as issues:
+            path = f"actions/workflows/{workflow}/runs"
+            runs = workflow_runs(request, path, start, end, truncated, issues)
+            matching = (
+                run for run in runs
+                if run["path"].rsplit("/", 1)[-1].split("@", 1)[0] == workflow
+            )
+            rows, stale = settled_runs(request, repo, matching, end, config, is_candidate, reasons)
+            obsolete += stale
+            groups.append((rows, is_candidate))
+            if is_candidate:
+                candidates = [row for row in rows if row["head_branch"].startswith(
+                    config.candidate_branch_prefix
+                )]
+                report["candidate_runs"] = len(candidates)
+                if candidates:
+                    report[candidate] = sum(row["conclusion"] == "success" for row in candidates) / len(candidates)
+    report["unstarted_stale_runs"] = obsolete
+
+    if merges:
+        with evidence(reasons, p50, p90):
+            latencies = merged_latencies(request, merged)
+            report[p50] = percentile(latencies, 0.50)
+            report[p90] = percentile(latencies, 0.90)
+    with evidence(reasons, cost) as issues:
+        usage = [
+            group_usage(request, rows, config, candidate=is_candidate, reasons=issues)
+            for rows, is_candidate in groups
+        ]
+        report.update(
+            cost_per_merge_usd=round(sum(row[0] for row in usage) / merges, 5) if merges else None,
+            self_hosted_minutes=round(sum(row[1] for row in usage), 3),
+            self_hosted_jobs=round(sum(row[2] for row in usage), 2),
+            self_hosted_jobs_estimated=any(row[3] for row in usage),
         )
-        for workflow, rows in groups.items()
-    ]
-    merges = len(latencies)
-    cost = sum(row[0] for row in usage)
-    candidates = sum(row[3] for row in usage)
-    successes = sum(row[4] for row in usage)
-    report.update(
-        merged_prs=merges, candidate_runs=candidates, workflow_runs=len(unique),
-        unstarted_stale_runs=obsolete,
-        self_hosted_minutes=round(sum(row[1] for row in usage), 3),
-        self_hosted_jobs=round(sum(row[2] for row in usage), 2),
-        self_hosted_jobs_estimated=any(row[5] for row in usage),
-        candidate_first_pass_rate=successes / candidates if candidates else None,
-        cost_per_merge_usd=round(cost / merges, 5) if merges else None,
-        workflow_runs_per_merge=round(len(unique) / merges, 3) if merges else None,
-        merge_latency_p50_hours=percentile(latencies, 0.50),
-        merge_latency_p90_hours=percentile(latencies, 0.90),
-    )
 
 
 def lease(request, config: Delivery, now: datetime):
@@ -270,37 +316,33 @@ def collect(github, repo: str, config: Delivery, now: datetime) -> dict:
     end = now.replace(microsecond=0) - timedelta(hours=config.settlement_hours)
     start = end - timedelta(hours=config.window_hours) + timedelta(seconds=1)
     budget = Budget(github, config.request_budget)
-    reasons = set()
+    reasons = {key: set() for key in METRICS}
     report = {
         "coverage_start": timestamp(start), "coverage_end": timestamp(end),
         "truncated_windows": [], **dict.fromkeys(METRICS),
     }
     # The lease costs one request and must not be lost when the figures use up the budget.
     production_lease = lease(budget.request, config, now)
-    try:
-        figures(budget.request, repo, config, start, end, report, reasons)
-    except RequestLimit:
-        reasons.add("request_budget_exceeded")
-    except GitHubError as exc:
-        reasons.add(str(exc))
-    except (ValueError, KeyError, TypeError, AttributeError):
-        reasons.add("invalid_delivery_evidence")
+    figures(budget.request, repo, config, start, end, report, reasons)
 
     report["request_budget"] = budget.limit
-    report["complete"] = not reasons
-    report["incomplete_reasons"] = sorted(reasons)
-    assessments = dict.fromkeys(METRICS, "unknown")
-    if reasons or any(report[key] is None for key in METRICS):
-        report["status"] = "unknown"
-        report.update(dict.fromkeys(METRICS))
-    else:
-        assessments = dict.fromkeys(METRICS, "observed")
-        for key, below in (
-            ("candidate_first_pass_rate", report["candidate_first_pass_rate"] < config.min_first_pass_rate),
-            ("cost_per_merge_usd", report["cost_per_merge_usd"] > config.max_cost_per_merge_usd),
-        ):
-            assessments[key] = "below target" if below else "within target"
-        report["status"] = "below target" if "below target" in assessments.values() else "within target"
+    report["complete"] = not any(reasons.values())
+    report["incomplete_reasons"] = sorted(set().union(*reasons.values()))
+    report["metric_incomplete_reasons"] = {key: sorted(issues) for key, issues in reasons.items()}
+    for key, issues in reasons.items():
+        if issues:
+            report[key] = None
+    assessments = {key: "observed" if report[key] is not None else "unknown" for key in METRICS}
+    for key, target, compare in (
+        ("candidate_first_pass_rate", config.min_first_pass_rate, lt),
+        ("cost_per_merge_usd", config.max_cost_per_merge_usd, gt),
+    ):
+        if report[key] is not None:
+            assessments[key] = "below target" if compare(report[key], target) else "within target"
+    status = assessments.values()
+    report["status"] = (
+        "unknown" if "unknown" in status else "below target" if "below target" in status else "within target"
+    )
     report["metric_status"] = assessments
     report["production_lease"] = production_lease
     report["github_rest_requests"] = budget.used

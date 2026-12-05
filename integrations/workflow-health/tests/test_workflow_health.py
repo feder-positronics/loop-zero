@@ -7,7 +7,7 @@ import pytest
 from loopzero_workflow_health import cli
 from loopzero_workflow_health.config import parse
 from loopzero_workflow_health.delivery import collect, lease
-from loopzero_workflow_health.github import GitHubError, timestamp
+from loopzero_workflow_health.github import GitHubError, instant, timestamp
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
 CONFIG = """\
@@ -61,7 +61,7 @@ class GitHubStub:
             if self.fail_scheduled:
                 raise GitHubError("scheduled query failed")
             return {"workflow_runs": self.runs}
-        if path == "actions/runs":
+        if path == "actions/runs" or path.startswith("actions/workflows/"):
             return {"total_count": 0, "workflow_runs": []}
         if path == "pulls":
             return []
@@ -194,6 +194,9 @@ def test_scheduled_api_failure_preserves_previous_reading(invocation):
 class DeliveryStub:
     def request(self, path, *, params):
         if path == "actions/runs":
+            assert params["per_page"] == params["page"] == 1
+            return {"total_count": 4}
+        if path.startswith("actions/workflows/"):
             rows = [
                 {**run_record(3), "path": ".github/workflows/ci.yml",
                  "head_branch": "mergify/merge-queue/main/pr-1"},
@@ -202,7 +205,8 @@ class DeliveryStub:
                 {**run_record(5), "path": ".github/workflows/eligibility.yml"},
                 {**run_record(6), "path": ".github/workflows/unpriced.yml"},
             ]
-            return {"total_count": 4, "workflow_runs": rows}
+            rows = [row for row in rows if row["path"].split("/")[-1] == path.split("/")[2]]
+            return {"total_count": len(rows), "workflow_runs": rows}
         if path == "pulls":
             return [
                 {"number": number, "created_at": timestamp(NOW - timedelta(hours=20)),
@@ -245,7 +249,7 @@ def test_delivery_figures():
     assert report["merge_latency_p90_hours"] == 3.8
     assert report["self_hosted_jobs"] == 1
     assert report["self_hosted_minutes"] == 1.167
-    assert report["github_rest_requests"] == 8
+    assert report["github_rest_requests"] == 10
     assert report["production_lease"]["lease"] == "expired"
 
 
@@ -269,3 +273,62 @@ def test_delivery_budget_caps_requests():
     assert report["complete"] is False
     assert report["incomplete_reasons"] == ["request_budget_exceeded"]
     assert report["cost_per_merge_usd"] is None
+
+
+@pytest.mark.parametrize(("workflow", "age", "unknown"), [
+    ("ci.yml", 3, set()),
+    ("ci.yml", 5, {"candidate_first_pass_rate", "cost_per_merge_usd"}),
+    ("eligibility.yml", 5, {"cost_per_merge_usd"}),
+])
+def test_unfinished_runs_only_affect_their_own_figures(workflow, age, unknown):
+    pending = {
+        **run_record(age, None), "id": 99, "path": f".github/workflows/{workflow}",
+        "head_branch": "mergify/merge-queue/main/pr-99",
+    }
+
+    class Unfinished(DeliveryStub):
+        def request(self, path, *, params):
+            if path == "actions/runs/99":
+                return pending
+            response = super().request(path, params=params)
+            if path in {"actions/runs", f"actions/workflows/{workflow}/runs"}:
+                response["total_count"] += 1
+            if path == f"actions/workflows/{workflow}/runs":
+                response["workflow_runs"].append(pending)
+            return response
+
+    report = collect(Unfinished(), "acme/demo", parse(CONFIG).delivery, NOW)
+    assert report["complete"] is (not unknown)
+    assert {key for key, status in report["metric_status"].items() if status == "unknown"} == unknown
+    assert {key for key, reasons in report["metric_incomplete_reasons"].items() if reasons} == unknown
+    assert report["workflow_runs_per_merge"] == 2.5
+    assert report["merge_latency_p90_hours"] == 3.8
+
+
+def test_delivery_job_budget_does_not_hide_measured_figures():
+    report = collect(DeliveryStub(), "acme/demo", parse(CONFIG + "request_budget = 6\n").delivery, NOW)
+    assert report["github_rest_requests"] == 6
+    assert report["candidate_first_pass_rate"] == 0.5
+    assert report["workflow_runs_per_merge"] == 2
+    assert report["merge_latency_p50_hours"] == 3
+    assert report["cost_per_merge_usd"] is None
+    assert report["metric_incomplete_reasons"]["cost_per_merge_usd"] == ["request_budget_exceeded"]
+
+
+def test_delivery_counts_large_repository_without_loading_run_pages():
+    class BusyRepository(DeliveryStub):
+        def request(self, path, *, params):
+            if path != "actions/runs":
+                return super().request(path, params=params)
+            assert params["page"] == params["per_page"] == 1
+            start, end = params["created"].split("..")
+            # Model one run every six seconds and a capped search count.
+            first = (int(instant(start).timestamp()) - 1) // 6
+            last = int(instant(end).timestamp()) // 6
+            return {"total_count": min(1000, last - first)}
+
+    report = collect(BusyRepository(), "acme/demo", parse(CONFIG).delivery, NOW)
+    assert report["complete"]
+    assert report["workflow_runs"] == 14400
+    assert report["workflow_runs_per_merge"] == 7200
+    assert report["github_rest_requests"] == 39
