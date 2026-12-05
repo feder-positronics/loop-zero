@@ -4,10 +4,10 @@
 # Effort: avoid max/ultra; xhigh only where it measurably helps.
 # OpenAI remains the default for builders and the only provider for finishers,
 # CI fixes and audits. Keep gpt-6.2-sol off documentation and prompt writing.
-# Anthropic is reserved for UI design, delegated human documentation design,
+# Anthropic is reserved for UI design, delegated human documentation (`docs`),
 # and cross-family review or consultation.
-# Gemini 4 Neon is an explicit option for substantial coding, human doc/prompt
-# design and critical analysis, with root-cause diagnosis as its specialty.
+# Gemini 4 Neon is an explicit option for substantial coding, human docs/prompts
+# (`docs`/`deep`) and critical analysis, with root-cause diagnosis as its specialty.
 # Antigravity consumer plans require directly prompted sessions. See docs/DELEGATION.md.
 # Values pass through; runtimes resolve aliases. Alternatives are explicit choices,
 # not automatic retries or replacements for an explicitly requested model.

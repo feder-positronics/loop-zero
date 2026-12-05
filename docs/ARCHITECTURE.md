@@ -173,7 +173,7 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    - **Fail-fast order:** `ready` and `merge` validate the PR, head and hold
      before checking the local receipt. An invalid receipt stops both commands
      before remote fetches (`status` still collects all diagnostics). Writes
-     that advance readiness or merge recheck the receipt.
+     that advance readiness or merge recheck the receipt before writing.
    - **Receipt vs. stage-reuse boundary:** The settings fingerprint covers
      declared sandbox settings, check inputs and allowlist names (ignoring order
      and duplicates), excluding inherited host values so review and readiness
