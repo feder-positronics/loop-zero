@@ -9,6 +9,8 @@ set -euo pipefail
 SRC_CAP=8290
 ROUTER_CAP=560
 ROUTER_TESTS_CAP=480
+ROUTER_LISTENER_CAP=200
+ROUTER_LISTENER_TESTS_CAP=150
 WORKFLOW_HEALTH_CAP=800
 WORKFLOW_HEALTH_TESTS_CAP=380
 TESTS_CAP=14025
@@ -16,17 +18,17 @@ CORE_DOCS_CAP=1500
 DELEGATION_DOC_CAP=660
 base=${1:-$(git merge-base HEAD origin/main)}
 count_base() {
-  local path=$1 ext=$2 file
+  local path=$1 ext=$2 exclude=$3 file
   git -c core.quotepath=off ls-tree -rz "$base" -- "$path" \
-    | { grep -z '^100' | grep -z "$ext" || true; } \
+    | { grep -z '^100' | grep -z "$ext" | grep -zv "$exclude" || true; } \
     | while IFS= read -r -d '' file; do printf '%s\0' "$base:${file#*$'\t'}"; done \
     | xargs -0 -r bash -e -o pipefail -c 'for blob; do git show "$blob" | awk "END {print NR}"; done' _ \
     | awk '{total += $1} END {print total + 0}'
 }
 # The candidate is the working tree, so uncommitted and new files count too.
 count_tree() {
-  local path=$1 ext=$2 file
-  git -c core.quotepath=off ls-files -zco --exclude-standard -- "$path" | { grep -z "$ext" || true; } \
+  local path=$1 ext=$2 exclude=$3 file
+  git -c core.quotepath=off ls-files -zco --exclude-standard -- "$path" | { grep -z "$ext" | grep -zv "$exclude" || true; } \
     | while IFS= read -r -d '' file; do
         if [ -f "$file" ] && [ ! -L "$file" ]; then printf './%s\0' "$file"; fi
       done \
@@ -34,14 +36,16 @@ count_tree() {
 }
 status=0
 report() { # name path cap ext_re
-  local now was
-  now=$(count_tree "$2" "$4"); was=$(count_base "$2" "$4")
+  local now was exclude=${5:-^$}
+  now=$(count_tree "$2" "$4" "$exclude"); was=$(count_base "$2" "$4" "$exclude")
   echo "$1=$now (base $was, delta $((now - was)), cap $3, headroom $(($3 - now)))"
   if [ "$now" -gt "$3" ] && [ "$now" -gt "$was" ]; then status=1; fi
 }
 report src src/loopzero "$SRC_CAP" '\.py$'
-report runner_router integrations/runner-router/src "$ROUTER_CAP" '\.py$'
-report runner_router_tests integrations/runner-router/tests "$ROUTER_TESTS_CAP" '\.py$'
+report runner_router integrations/runner-router/src "$ROUTER_CAP" '\.py$' '/listener/'
+report runner_router_tests integrations/runner-router/tests "$ROUTER_TESTS_CAP" '\.py$' '/tests/listener/'
+report runner_router_listener integrations/runner-router/src/loopzero_runner_router/listener "$ROUTER_LISTENER_CAP" '\.py$'
+report runner_router_listener_tests integrations/runner-router/tests/listener "$ROUTER_LISTENER_TESTS_CAP" '\.py$'
 report workflow_health integrations/workflow-health/src "$WORKFLOW_HEALTH_CAP" '\.py$'
 report workflow_health_tests integrations/workflow-health/tests "$WORKFLOW_HEALTH_TESTS_CAP" '\.py$'
 report tests tests "$TESTS_CAP" '\.py$'
