@@ -327,77 +327,85 @@ restricted receipt stays in the task worktree until completion.
 The review command locks the worktree’s Git directory from round selection
 through publication to reserve the round across overlapping local invocations.
 
-After confirming a merge, cleanup reads the remote branch ref and deletes it
-only when its SHA matches the merged PR head. An absent ref completes that
-step, and a moved ref is left in place with a warning. The Git push lease
-checks the expected SHA at deletion time even if the ref changes after the REST read.
-The push uses a temporary bare repository and ignores local, global, and system
-Git configuration so URL rewrites cannot change its destination.
-After confirmed remote deletion or absence, cleanup deletes the matching
-`origin/lz/<slug>` tracking ref only if it still points to the merged head.
-An already-merged PR can resume cleanup from its task worktree. A merge
-invocation that finds a closed, unmerged PR keeps both branch refs and reports
-ignored paths outside `.loopzero/` that prevent worktree removal. A new task can
-reuse a merged PR's branch name when the remote ref no longer points to the
-old PR head and the merge commit is in the task's recorded base. Local removal
-requires a linked checkout in the primary
-repository's managed worktree directory with the marker written to its task
-file by `start`. After a merge, removal allows ignored loop-zero state and
-known generated artifact directories. Other ignored paths are reported and
-keep the worktree in place. Cleanup refuses to remove nested worktrees.
-Git removal uses force only for initialized tracked submodules
-whose Git directories belong to the task checkout. Ignored paths and commits
-reachable from local refs or reflogs but absent from remote-tracking refs block
-submodule removal. A Git ref lock keeps the
-worktree at the final PR head during removal. After a merge, cleanup deletes
-the local branch only if it still points at that head.
-Hosted eligibility trusts the configured publisher's projection and live identity,
-state, head and ordering. It cannot recompute private raw output or defeat a
-coherent forgery by a trusted publisher, and native claims do not attest the
-backend. Legacy, truncated or tool-free evidence stays unknown.
-Native runner failures distinguish subscription exhaustion from transient throttling:
-weekly/session-limit text and Claude's blocking-limit terminal reason identify quota;
-HTTP 429 alone does not. This classification neither switches accounts nor retries
-review publication; the existing reviewer selector and delivery gates still apply.
-[GitHub transport](../src/loopzero/github.py) owns API access and changed-only
-PR writes. [Hosted dispatch](../src/loopzero/hosted.py) and
-[eligibility](../src/loopzero/eligibility.py) evaluate trusted review evidence.
-In consumer repositories the copyable Actions publisher installs loop-zero at
-an immutable upstream revision and reads configuration from the trusted
-default-branch checkout. In loop-zero itself both jobs install the package from
-that checkout, so publisher fixes take effect when they land.
-Local readiness and hosted source and candidate eligibility reject PRs with
-merge-authority holds. Adding or removing a hold refreshes source eligibility
-even when the head stays the same. Merge admission rechecks the live hold.
-Hosted evaluation uses the source snapshot already fetched by dispatch or
-candidate attestation. The caller rechecks the source fields that affect the
-verdict before publication. Standalone evaluation performs its own PR reads.
-[Mergify](MERGIFY.md) describes optional source-preserving queue integration;
-[candidate validation](../src/loopzero/candidate.py) belongs at that boundary.
-Hosted attestation uses the trusted workflow's base branch for candidate and
-source targets, queue status and integration tree verification.
-The size budget runs in the local sandbox and in PR, merge-group and main-push CI.
-A candidate lineage read that finds zero or several live batch matches is
-reread within the current attempt, under a shared deadline. Separately,
-candidate attestation restarts as a complete fresh attempt, inside its own
-bounded window, on typed races: concurrent source metadata, queue membership,
-main-ref drift, or a landed source still in lineage. A closed source counts as
-a landing race only when its REST payload confirms the merge; a source-policy
-exception counts only when a fresh read confirms a merge at the snapshotted
-head. The limits live in [candidate.py](../src/loopzero/candidate.py). Each
-attempt resolves identity, lineage and source policy again; no evidence or
-approval survives a failed attempt, other failures (including source-head drift)
-stop at once, and success requires one complete attestation. Policy evidence is
-not atomic across reads. Source PRs skip these attestation retries but keep
-their mergeability polling; a source that lands mid-refresh gets its preceding
-evaluated verdict back, only while this run's own pending status (by id) is still
-newest, outside the failure handler. A publish retry for the same merged source
-head also restores the preceding verdict if a refresh marker is still newest.
-When no preceding verdict exists, a failure status records that the source
-merged without one.
-After GitHub acknowledges a pending status, SIGTERM during evaluation triggers a
-bounded failure write for that SHA. Once the final write starts, publication
-recovery owns its verdict.
+**Merge cleanup and branch reuse.**
+- **Remote and tracking refs:** After confirming a merge, cleanup reads the
+  remote branch ref and deletes it only when its SHA matches the merged PR head
+  (an absent ref completes that step; a moved ref stays in place with a
+  warning). The Git push lease checks the expected SHA at deletion time using a
+  temporary bare repository that ignores local, global and system Git config so
+  URL rewrites cannot alter its destination. After confirmed remote deletion or
+  absence, cleanup deletes the matching `origin/lz/<slug>` tracking ref only if
+  it still points to the merged head.
+- **Local worktree and branch removal:** Local removal requires a linked
+  checkout in the primary repository's managed worktree directory carrying the
+  marker written to its task file by `start`. A Git ref lock holds the worktree
+  at the final PR head during removal, and cleanup deletes the local branch
+  after a merge only if it still points at that head. An already-merged PR can
+  resume cleanup from its task worktree; a new task can reuse a merged PR's
+  branch name when the remote ref no longer points to the old PR head and the
+  merge commit is in the task's recorded base.
+- **Ignored paths, nested worktrees, submodules and closed PRs:** After a merge,
+  removal allows ignored loop-zero state and known generated artifact
+  directories; other ignored paths are reported and keep the worktree in place.
+  Cleanup refuses to remove nested worktrees. Git removal uses force only for
+  initialized tracked submodules whose Git directories belong to the task
+  checkout, and blocks submodule removal on ignored paths or commits reachable
+  from local refs or reflogs but absent from remote-tracking refs. On a closed,
+  unmerged PR, `merge` keeps both branch refs and reports ignored paths outside
+  `.loopzero/` that prevent worktree removal.
+
+**Hosted eligibility, publishers and quota classification.**
+- **Trust boundary:** Hosted eligibility trusts the configured publisher's
+  projection and live identity, state, head and ordering. It cannot recompute
+  private raw output or defeat a coherent forgery by a trusted publisher, and
+  native claims do not attest the backend. Legacy, truncated or tool-free
+  evidence stays unknown.
+- **Quota vs. throttling:** Native runner failures distinguish subscription
+  exhaustion from transient throttling: weekly/session-limit text and Claude's
+  blocking-limit terminal reason identify quota; HTTP 429 alone does not. This
+  classification neither switches accounts nor retries review publication; the
+  existing reviewer selector and delivery gates still apply.
+- **Modules, holds and CI jobs:** [GitHub transport](../src/loopzero/github.py)
+  owns API access and changed-only PR writes; [Hosted dispatch](../src/loopzero/hosted.py)
+  and [eligibility](../src/loopzero/eligibility.py) evaluate trusted review
+  evidence. Consumer copyable Actions publishers install loop-zero at an
+  immutable upstream revision and read configuration from the trusted
+  default-branch checkout; in loop-zero itself both jobs install from that
+  checkout so publisher fixes take effect when they land. Local readiness and
+  hosted source and candidate eligibility reject PRs with merge-authority holds
+  (adding or removing a hold refreshes source eligibility on the same head;
+  merge admission rechecks the live hold). Hosted evaluation uses the source
+  snapshot already fetched by dispatch or candidate attestation, with the caller
+  rechecking verdict-affecting source fields before publication; standalone
+  evaluation performs its own PR reads. The size budget runs in the local
+  sandbox and in PR, merge-group and main-push CI.
+
+**Candidate attestation, races and signal recovery.**
+- **Scope:** [Mergify](MERGIFY.md) describes optional source-preserving queue
+  integration, with [candidate validation](../src/loopzero/candidate.py) at that
+  boundary. Hosted attestation uses the trusted workflow's base branch for
+  candidate and source targets, queue status and integration tree verification.
+- **Candidate retries on typed races:** A candidate lineage read finding zero or
+  several live batch matches is reread within the current attempt under a shared
+  deadline. Separately, candidate attestation restarts as a complete fresh
+  attempt inside its bounded window (limits in [candidate.py](../src/loopzero/candidate.py))
+  on typed races: concurrent source metadata, queue membership, main-ref drift
+  or a landed source still in lineage (a closed source counts as a landing race
+  only when its REST payload confirms the merge; a source-policy exception
+  counts only when a fresh read confirms a merge at the snapshotted head). Each
+  attempt resolves identity, lineage and source policy again; no evidence or
+  approval survives a failed attempt, other failures (including source-head
+  drift) stop at once, success requires one complete attestation, and policy
+  evidence is not atomic across reads.
+- **Source PRs and SIGTERM:** Source PRs skip candidate attestation retries but
+  keep mergeability polling. A source that lands mid-refresh gets its preceding
+  evaluated verdict back only while this run's own pending status (by id) is
+  still newest, outside the failure handler; a publish retry for the same merged
+  source head also restores the preceding verdict if a refresh marker is still
+  newest, and when no preceding verdict exists a failure status records that the
+  source merged without one. After GitHub acknowledges a pending status, SIGTERM during
+  evaluation triggers a bounded failure write for that SHA; once the final write
+  starts, publication recovery owns its verdict.
 
 
 Agent sessions and T3 runs own interaction, execution and workspace management.
@@ -522,62 +530,61 @@ leaving this guide evergreen.
 
 ## Check stages
 
-Local stages run in Bash POSIX mode with pipefail enabled. A pipeline returns
-the status of its rightmost failed member, or zero when all members succeed.
-The local shell is part of the receipt and stage reuse fingerprints.
+**Shell and receipt publication.**
+- Local stages run in Bash POSIX mode with `pipefail` enabled (a pipeline
+  returns its rightmost non-zero status, or `0` if all succeed). The local shell
+  is part of the receipt and stage reuse fingerprints.
+- The coordinator resolves stages, aggregates them in order, stops on failure,
+  and verifies that `HEAD`, clean/dirty state, and staged/unstaged diffs for an
+  initially dirty worktree still match their starting values before publishing a
+  pass. Only the coordinator writes `checks.json`, holding the task state
+  directory lock through execution and receipt publication.
+- Check receipt writers recheck `HEAD` and atomically replace `checks.json` from
+  a synced sibling temporary file (private review receipts use atomic
+  replacement without the check lock). Successful keyed stages checkpoint into
+  the same receipt without overwriting a clean pass for the same head, settings
+  and commands; a failed stage replaces an existing receipt immediately.
+- A clean worktree reuses its passing receipt under the lock when `HEAD`, base,
+  settings and declared inputs match (when inherited host values are allowed,
+  whole-receipt reuse requires matching execution digests for every stage). Skip
+  lines print the receipt's modification time and stored stage output path.
 
-The coordinator resolves stages, aggregates them in order, stops on failure and
-verifies that HEAD, the clean/dirty state, and the staged and unstaged diffs for
-an initially dirty worktree match their starting values. Only the coordinator
-writes the authoritative `checks.json` receipt. Checks lock the task state directory
-through execution and receipt publication. A clean worktree can reuse its
-passing receipt under that lock when HEAD, base, settings and declared inputs
-match. When the workflow can inherit additional host values, whole-receipt
-reuse requires matching execution digests for every stage. The skip line gives
-the receipt's modification time and path to its stored stage output.
-Private review receipts use atomic replacement
-without the check lock. Check receipt writers recheck
-HEAD and atomically replace the receipt from a synced sibling temporary file.
-Successful keyed stages are checkpointed in the same receipt for reuse.
-A successful stage checkpoint preserves a clean pass for the same head,
-settings and commands. A failed stage replaces an existing receipt immediately.
-Final worktree validation is required before publishing a pass.
+**Input-keyed stage reuse (`[checks.inputs]`).**
+- **Key bindings:** Declared pathspecs opt commands into local passing-result
+  reuse. Keys bind committed paths and object IDs, checked-out file bytes,
+  command, installed version and pinned source revision, sandbox settings and
+  the resolved base SHA (an initialized submodule must be at its recorded
+  commit). Receipts using saved stage results bind the current head and check
+  settings.
+- **When stages run fresh:** Reuse only successful keyed stages from this
+  worktree's clean receipt or checkpoint. A stage runs fresh on a dirty tree,
+  tracked receipt, unverified matched input, unmatched pathspec (readiness
+  accepts its unkeyed pass only if the lookup succeeds and still matches no
+  files on the same head), or base advance (readiness can still accept an
+  existing passing receipt at the same head if its settings match). With
+  explicit `--config`, reuse can fall back to the recorded task base if the
+  remote ref is absent; without either base, local stages run fresh.
+- **Shared inputs (`"*"`) and consumer ownership:** `"*"` adds shared inputs to
+  listed commands; unlisted commands reuse only when `"*"` includes `"."` (the
+  whole tree), otherwise staying unkeyed. Consumers own complete declarations,
+  including ignored generated files that affect a check.
 
-Declared `[checks.inputs]` pathspecs opt commands into local passing-result reuse.
-Keys bind committed paths and object IDs, checked-out file bytes, command,
-installed version and pinned source revision, sandbox configuration and the
-resolved base SHA. An initialized submodule must be at its recorded commit.
-A stage runs fresh when a matched input cannot be verified.
-An unmatched pathspec also runs fresh. Readiness accepts its unkeyed passing
-stage only if the lookup succeeds and still matches no files on the same head.
-A base advance prevents reuse in a fresh check. Readiness can still accept
-the existing passing receipt at the same task head if its settings match.
-With explicit `--config`, reuse can fall back to the recorded task base if the
-remote ref is absent. Without either base, local stages run fresh.
-The `"*"` entry adds shared inputs to listed commands. Unlisted commands reuse only
-when `"*"` includes `"."` (the whole tree); a partial or empty `"*"` leaves them unkeyed.
-Consumers own complete input declarations. If a check depends on files that Git
-status does not report, such as ignored generated files, declare them as inputs
-so their changes can invalidate a passing receipt.
-Reuse only successful keyed stages from this worktree's clean receipt or
-checkpoint. Dirty trees run fresh. A tracked receipt is never eligible for reuse.
-With scratch mounts, a fresh check reruns the prefix through the last stage
-without a matching saved result. A command's own input list can include
-`:(scratch-independent)` to allow a matching pass to be reused in that prefix.
-The marker is excluded from Git pathspecs. Such a command must run without
-reading scratch and leave no scratch output for other stages.
-For same-head resume, checkpoints omit the
-reuse key of each stage whose scratch metadata changed or could not be
-inspected. Preparations run again on resume. Files they create are already
-present when the first check's scratch snapshot is taken, so unchanged stages
-remain eligible for reuse. A later stage without an input key or with a lookup
-error still forces earlier stages without the marker to run. Lookup errors
-surface in stage order.
-Receipts that use saved stage results bind the current head and check settings.
+**Scratch mounts and same-head resume.**
+- With scratch mounts, a fresh check reruns the prefix through the last stage
+  without a matching saved result. Adding `:(scratch-independent)` to a
+  command's own input list (excluded from Git pathspecs) allows reusing a
+  matching pass inside that prefix; such a command must run without reading
+  scratch and leave no scratch output for other stages.
+- On same-head resume, checkpoints drop the reuse key of any stage whose scratch
+  metadata changed or could not be inspected. Preparations rerun on resume;
+  files they create are already present in the first check's scratch snapshot so
+  unchanged stages remain reusable. A later stage without an input key or with a
+  lookup error still forces earlier stages without `:(scratch-independent)` to
+  run; lookup errors surface in stage order.
 
-A worker running the entire check is itself the coordinator and writes a
-receipt with its own effective settings. Transferred receipts require the same
-matching settings fingerprint for local readiness. See
-[check receipts with remote execution](../SETUP.md#check-receipts-with-remote-execution).
-
-CI and merge-queue candidates run fresh without a local worktree receipt.
+**Remote execution and CI.**
+- A worker running the entire check is itself the coordinator and writes a
+  receipt with its own effective settings; transferred receipts need the same
+  settings fingerprint for local readiness (see
+  [check receipts with remote execution](../SETUP.md#check-receipts-with-remote-execution)).
+- CI and merge-queue candidates run fresh without a local worktree receipt.
