@@ -1,0 +1,255 @@
+"""Read staffing targets and host staffing evidence."""
+
+import argparse
+import fcntl
+import json
+import math
+import tempfile
+import tomllib
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+
+DEFAULT_TARGET = {"min": 30, "max": 45, "coordinator": None}
+INTELFLO = "feder-positronics/intelflo"
+INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
+
+
+def target(path):
+    with path.open("rb") as stream:
+        table = tomllib.load(stream).get("staffing", {})
+    result = {key: table.get(key, default) for key, default in DEFAULT_TARGET.items()}
+    low, high, coordinator = result.values()
+    if type(low) is not int or type(high) is not int or not 0 <= low <= high:
+        raise ValueError("expected integer bounds with 0 <= min <= max")
+    if coordinator is not None and (not isinstance(coordinator, str) or not coordinator.strip()):
+        raise ValueError("expected a non-empty coordinator")
+    return result
+
+
+def json_file(path):
+    with path.open(encoding="utf-8") as stream:
+        result = json.load(stream)
+    json.dumps(result, allow_nan=False)
+    return result
+
+
+def latest_census(path):
+    latest = None
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("limits"):
+                latest = row
+    if latest is None:
+        raise ValueError("no fill census with limits")
+    return latest
+
+
+def age_seconds(timestamp, now):
+    return round(max(0, (now - datetime.fromisoformat(timestamp)).total_seconds()))
+
+
+def count(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("expected a nonnegative agent count")
+    return value
+
+
+def account_counts(rows, fallback):
+    result = {}
+    for account, row in rows.items():
+        provider = row.get("provider", account.partition("-")[0])
+        cap = row.get("cap")
+        if cap is None:
+            cap = fallback.get(account, {}).get("value")
+        used = row.get("used_pct")
+        result.setdefault(provider, {})[account] = {
+            "live": count(row["live"]),
+            "cap": count(cap) if cap is not None else None,
+            "used_pct": used if type(used) is int or (type(used) is float and math.isfinite(used)) else None,
+        }
+    return result
+
+
+def repo_counts(row, total):
+    runs = row.get("runs", [])
+    counts = Counter(run["repo"].lower() for run in runs if run.get("repo"))
+    if "intelflo_live_runs" in row:
+        counts[INTELFLO] = sum(count(n) for n in row["intelflo_live_runs"].values())
+    else:
+        counts[INTELFLO] += sum(run.get("intelflo") is True and not run.get("repo") for run in runs)
+        if not counts[INTELFLO]:
+            del counts[INTELFLO]
+    unassigned = count(total - sum(counts.values()))
+    return dict(counts), unassigned
+
+
+def binding_category(binding):
+    return {
+        "accounts": "account_quota",
+        "account_usage": "account_quota",
+        "account_availability": "account_availability",
+        "disk": "host_capacity",
+        "host_load": "host_capacity",
+        "waiting_prs": "merge_queue_depth",
+    }.get(binding)
+
+
+def census(path, caps_path, now, unreadable):
+    row = latest_census(path)
+    limits = row["limits"]
+    rows = limits["accounts"]["per_account"]
+    fallback = {}
+    if caps_path and any(account.get("cap") is None for account in rows.values()):
+        try:
+            fallback = json_file(caps_path)["accounts"]
+            if not isinstance(fallback, dict):
+                raise ValueError("expected an account mapping")
+        except INPUT_ERRORS as exc:
+            unreadable["caps"] = str(exc)
+    accounts = account_counts(rows, fallback)
+    total = sum(row["live"] for provider in accounts.values() for row in provider.values())
+    repos, unassigned = repo_counts(row, total)
+    binding = row.get("binding")
+    if binding is not None and not isinstance(binding, str):
+        raise ValueError("expected a fill binding name")
+    queue = limits.get("waiting_prs", {})
+    queue_counts = {key: queue.get(key) for key in ("waiting", "cap", "free")}
+    if any(value is not None and type(value) is not int for value in queue_counts.values()):
+        raise ValueError("expected integer fill queue counts")
+    return {
+        "observed_at": row["ts"],
+        "age_seconds": age_seconds(row["ts"], now),
+        "running_total": total,
+        "by_repo": repos,
+        "unassigned": unassigned,
+        "exact_repo_counts": [INTELFLO] if "intelflo_live_runs" in row else [],
+        "by_provider_account": accounts,
+        "binding": binding,
+        "binding_category": binding_category(binding),
+        "merge_queue": queue_counts,
+    }
+
+
+def delivery(path, repo, now):
+    row = json_file(path)
+    if row["repo"].lower() != repo:
+        raise ValueError("workflow-health reading belongs to a different repository")
+    return {
+        "generated_at": row["generated_at"],
+        "age_seconds": age_seconds(row["generated_at"], now),
+        "delivery": row.get("delivery"),
+        "unavailable_reason": row.get("reason"),
+    }
+
+
+def read_source(unreadable, name, reader, *args):
+    try:
+        return reader(*args)
+    except INPUT_ERRORS as exc:
+        unreadable[name] = str(exc)
+        return None
+
+
+def classify(live, bounds):
+    if live is None or bounds is None:
+        return "unknown"
+    if live < bounds["min"]:
+        return "below"
+    if live > bounds["max"]:
+        return "above"
+    return "within"
+
+
+def notice_state(reading, previous):
+    previous_state = {}
+    if previous.get("repo") == reading["repo"]:
+        previous_state = previous.get("notice_state", {})
+    status = reading["status"]
+    if status == "unknown":
+        return previous_state if previous_state.get("sent") else {}, None
+    if status == "within":
+        return {}, None
+    same = previous_state.get("direction") == status
+    sent = same and previous_state.get("sent", False)
+    coordinator = reading["target"]["coordinator"]
+    notice = None
+    if same and not sent and coordinator:
+        notice = {key: reading[key] for key in ("repo", "status", "running", "target")}
+        notice["coordinator"] = coordinator
+        sent = True
+    return {"direction": status, "sent": sent}, notice
+
+
+def read_staffing(repo, config, fill, health, caps=None, *, previous=None, now=None):
+    """Read sources afresh and use the prior reading to track excursions."""
+    now = now or datetime.now(UTC)
+    repo = repo.lower()
+    unreadable = {}
+    bounds = read_source(unreadable, "config", target, config)
+    fill_data = read_source(unreadable, "census", census, fill, caps, now, unreadable)
+    health_data = read_source(unreadable, "workflow_health", delivery, health, repo, now)
+    if health_data is not None and not isinstance(health_data["delivery"], dict):
+        unreadable["workflow_health_delivery"] = (
+            health_data["unavailable_reason"] or "no delivery data"
+        )
+    live = None
+    if fill_data is not None:
+        if not fill_data["unassigned"] or repo in fill_data["exact_repo_counts"]:
+            live = fill_data["by_repo"].get(repo, 0)
+        if live is None:
+            unreadable["repo_count"] = "census has agents without repository attribution"
+    result = {
+        "repo": repo,
+        "generated_at": now.isoformat(),
+        "target": bounds if bounds is not None else DEFAULT_TARGET.copy(),
+        "running": live,
+        "status": classify(live, bounds),
+        "census": fill_data,
+        "workflow_health": health_data,
+        "unreadable": unreadable,
+    }
+    result["notice_state"], result["notice"] = notice_state(result, previous or {})
+    return result
+
+
+def measure(args, previous=None):
+    return read_staffing(args.repo, args.config, args.fill, args.health, args.caps, previous=previous)
+
+
+def persist(args):
+    with args.output.with_name(args.output.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            previous = json_file(args.output)
+            if not isinstance(previous, dict) or not isinstance(previous.get("notice_state"), dict):
+                raise ValueError("invalid previous staffing reading")
+        except FileNotFoundError:
+            result = measure(args)
+        except INPUT_ERRORS as exc:
+            result = measure(args)
+            result["unreadable"]["previous"] = str(exc)
+        else:
+            result = measure(args, previous)
+        with tempfile.TemporaryDirectory(dir=args.output.parent) as directory:
+            temporary = Path(directory) / "reading.json"
+            temporary.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            temporary.replace(args.output)
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="consumer OWNER/REPO")
+    for option in ("config", "fill", "health"):
+        parser.add_argument(f"--{option}", type=Path, required=True)
+    parser.add_argument("--caps", type=Path)
+    parser.add_argument("--output", type=Path, help="persist and reuse the previous reading")
+    args = parser.parse_args()
+    result = persist(args) if args.output else measure(args)
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0
