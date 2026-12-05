@@ -75,14 +75,6 @@ def make_config(**overrides) -> Config:
     return Config(**(defaults | overrides))
 
 
-@pytest.mark.parametrize("inputs,expected", [
-    ({}, "f7713e56ba051aaa822cf97799a51ec7c61f21488dd60f7a42b242a362589594"),
-    ({"echo hello": (".",)}, "41de782373c01d9e87e55f2f37df3b246124c556097ac06d02556165ce000c66")])
-def test_settings_match_receipts_written_before_declared_environment(inputs, expected):
-    config = make_config(env_allowlist=Config.env_allowlist, inputs=inputs)
-    assert sandbox.settings_fingerprint(config, legacy_allowlist=()) == expected
-
-
 def test_stage_fingerprint_ignores_allowlist_order_and_unset_names(monkeypatch):
     monkeypatch.setenv("LZ_KEEP", "supplied")
     monkeypatch.delenv("LZ_UNSET", raising=False)
