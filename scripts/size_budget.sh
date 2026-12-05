@@ -7,8 +7,8 @@
 set -euo pipefail
 # Each run prints current totals and headroom against these caps.
 SRC_CAP=8290
-ROUTER_CAP=400
-ROUTER_TESTS_CAP=300
+ROUTER_CAP=560
+ROUTER_TESTS_CAP=480
 WORKFLOW_HEALTH_CAP=800
 WORKFLOW_HEALTH_TESTS_CAP=380
 TESTS_CAP=14025

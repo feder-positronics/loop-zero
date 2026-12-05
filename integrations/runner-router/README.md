@@ -80,3 +80,74 @@ callable `labels(lane, backend)` returning a list of strings. It is loaded when
 `status` displays that backend. A backend without a plugin shows its configured
 labels, and two plugins for one custom backend name are an error. Install
 plugins from sources you trust.
+
+## Host capacity
+
+Add a host table and a capacity table under each lane that can run on a
+managed host. These tables can share a file with the routing settings above.
+This example budgets 32 of danio-3's 36 cores (about 89%) and keeps 32 GiB of
+available memory. Each job's memory estimate includes its tmpfs usage.
+
+```toml
+[hosts.danio-3]
+cores = 32
+memory_floor_mib = 32768
+
+[lanes.merge-queue.capacity]
+cores = 2
+reserve_jobs = 1
+priority = 30
+
+[lanes.merge-queue-unit.capacity]
+cores = 8
+memory_mib = 10240
+reserve_cores = 8
+priority = 20
+
+[lanes.final-qa.capacity]
+cores = 3.7
+memory_mib = 8909
+reserve_jobs = 3
+priority = 10
+
+[lanes.secret-free.capacity]
+cores = 2
+memory_mib = 8192
+
+[lanes.light.capacity]
+cores = 0.5
+memory_mib = 205
+
+[lanes.loopzero-check.capacity]
+cores = 1
+memory_mib = 3072
+```
+
+The two merge-queue lanes protect about 10 cores across two jobs. The unit
+job uses the measured eight-core estimate. The short merge-queue job uses
+a provisional two-core charge. The secret-free PR job uses a two-core
+planning charge within the sampled range of 1–3.6 cores.
+
+Host and lane core budgets accept fractional cores. A lane requires a
+positive core cost. Lane memory, reserve and priority fields default to
+zero. Reserves apply on each configured host. A job reserve protects that
+many jobs' worth of CPU at the lane's configured cost. When both reserve
+fields are set, the larger unused core allowance applies. The reader rejects
+a host budget that cannot cover the combined reserves on an idle host.
+
+Use `config.read_capacity_config(path)` to load a policy for
+`capacity.fit(config, host, lane, usage)`. Supply busy core charges and job
+counts by lane, already-online idle listener counts by lane, and sampled
+available memory in MiB. Busy jobs are already reflected in that memory
+sample. Each idle listener spends one job's CPU and memory charge and can
+use its lane's reserve. A new job or listener must leave the other lanes'
+unused CPU reserves and the host's memory floor free. The fit result supplies
+a boolean and a reason.
+
+`capacity.listener_limits(config, host, usage, desired)` returns joint
+idle listener totals by lane, including existing idle listeners. Pass
+desired totals for lanes eligible for new listeners. Higher priority lanes
+get first choice of capacity, with lane name breaking ties. The helper
+leaves existing listeners accounted for even if they exceed a desired
+total or the latest capacity snapshot. A manager can use the difference
+between returned and existing counts to decide how many listeners to start.
