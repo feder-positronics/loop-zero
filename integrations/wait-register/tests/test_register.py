@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from loopzero_wait_register import cli
 from loopzero_wait_register.cli import read_register, reopen_overdue
 from loopzero_wait_register.github import APP_BOT_ID, REPOS, GitHub, GitHubError
 from loopzero_wait_register.register import latest_wait, parse_wait, status
@@ -161,3 +162,59 @@ def test_reopen_dry_run_and_retry_after_failed_patch(monkeypatch, capsys, line, 
     assert github.posts == [notice]
     assert github.issue(REPOS[0], 123)["state"] == "open"
     assert github.issue(REPOS[0], 123)["labels"] == ISSUE["labels"]
+
+
+def test_reopen_continues_past_a_failing_issue():
+    github = MemoryGitHub()
+    github.add(1, LINE)
+    github.add(2, LINE)
+    reopen = github.reopen
+
+    def fail_first(repo, number):
+        if number == 1:
+            raise GitHubError("HTTP 502")
+        reopen(repo, number)
+
+    github.reopen = fail_first
+    with pytest.raises(GitHubError, match=r"#1: HTTP 502"):
+        reopen_overdue(github, read_register(github, NOW), NOW, dry_run=False)
+    assert github.issue(REPOS[0], 2)["state"] == "open"
+
+
+def test_reopen_command_continues_past_an_unreadable_issue(monkeypatch, capsys):
+    github = MemoryGitHub()
+    github.add(1, LINE)
+    github.add(2, LINE)
+    comments = github.comments
+
+    def fail_first(repo, number):
+        if number == 1:
+            raise GitHubError("HTTP 502")
+        return comments(repo, number)
+
+    github.comments = fail_first
+    monkeypatch.setattr(cli, "GitHub", lambda: github)
+    monkeypatch.setattr(cli, "datetime", type("Clock", (), {"now": staticmethod(lambda _tz: NOW)}))
+    assert cli.main(["reopen-overdue"]) == 1
+    assert github.issue(REPOS[0], 2)["state"] == "open"
+    assert "#1: HTTP 502" in capsys.readouterr().err
+
+
+def test_reopen_keeps_waits_read_before_a_page_failure():
+    github = MemoryGitHub()
+    github.add(1, LINE)
+    github.add(2, LINE)
+
+    def issues(repo):
+        if repo == REPOS[0]:
+            yield github.by_number[1][0]
+            raise GitHubError("HTTP 502")
+        if repo == REPOS[1]:
+            yield github.by_number[2][0]
+
+    github.issues = issues
+    failed = []
+    with pytest.raises(GitHubError, match=rf"{REPOS[0]}: HTTP 502"):
+        reopen_overdue(github, read_register(github, NOW, failed), NOW, dry_run=False, failed=failed)
+    assert github.issue(REPOS[0], 1)["state"] == "open"
+    assert github.issue(REPOS[1], 2)["state"] == "open"
