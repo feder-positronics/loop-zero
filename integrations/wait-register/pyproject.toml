@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loopzero-wait-register"
+version = "0.1.0"
+description = "Track dated GitHub issue waits"
+readme = "README.md"
+requires-python = ">=3.14"
+
+[project.scripts]
+lz-waits = "loopzero_wait_register.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopzero_wait_register"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

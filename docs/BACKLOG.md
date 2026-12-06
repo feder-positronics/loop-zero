@@ -55,10 +55,13 @@ closing test and move recurring observations to their operational home.
   When evidence calls for action, reuse one open issue per failure family.
   Distinct failures, especially security or privacy defects, get their own
   issue. A confirmed recurrence reopens the corresponding closed issue.
-- **Fix issues:** a fix issue closes when the fix is merged and one clean run
-  passes; no multi-day watch windows and no waiting for a rare live event. A
-  confirmed recurrence reopens it. The clean run is the first post-merge run of
-  the check, job or QA retest that showed the failure.
+- **Fix issues:** close when the fix is merged and the first post-merge check,
+  job or QA retest passes. A confirmed recurrence reopens the issue.
+- **Waits:** open means actionable. If only a dated check remains and it is due
+  within seven days, close as completed, add `waiting`, keep `p0` or `p1`, and
+  post one [`Wait:` line](../integrations/wait-register/README.md#record-a-wait).
+  A result comment removes `waiting` and a failure reopens the issue. For longer
+  or undated waits, close with a reopen trigger in the comment and omit `waiting`.
 - **Work and close:** follow [delivery roles](DELEGATION.md) for ownership and
   closure, and the contract for [holds](../core/CONTRACT.md#merge-authority)
   and [review findings](../core/CONTRACT.md#findings). Age, a count target or an
