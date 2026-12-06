@@ -198,3 +198,23 @@ def test_reopen_command_continues_past_an_unreadable_issue(monkeypatch, capsys):
     assert cli.main(["reopen-overdue"]) == 1
     assert github.issue(REPOS[0], 2)["state"] == "open"
     assert "#1: HTTP 502" in capsys.readouterr().err
+
+
+def test_reopen_keeps_waits_read_before_a_page_failure():
+    github = MemoryGitHub()
+    github.add(1, LINE)
+    github.add(2, LINE)
+
+    def issues(repo):
+        if repo == REPOS[0]:
+            yield github.by_number[1][0]
+            raise GitHubError("HTTP 502")
+        if repo == REPOS[1]:
+            yield github.by_number[2][0]
+
+    github.issues = issues
+    failed = []
+    with pytest.raises(GitHubError, match=rf"{REPOS[0]}: HTTP 502"):
+        reopen_overdue(github, read_register(github, NOW, failed), NOW, dry_run=False, failed=failed)
+    assert github.issue(REPOS[0], 1)["state"] == "open"
+    assert github.issue(REPOS[1], 2)["state"] == "open"

@@ -20,19 +20,18 @@ def read_register(github, now, failed=None):
     entries = []
     for repo in REPOS:
         try:
-            issues = github.issues(repo)
+            # issues() pages lazily, so a page failure surfaces inside this loop.
+            for issue in github.issues(repo):
+                try:
+                    entries.append(read_entry(github, repo, issue, now)[0])
+                except GitHubError as exc:
+                    if failed is None:
+                        raise
+                    failed.append(f"{repo}#{issue['number']}: {exc}")
         except GitHubError as exc:
             if failed is None:
                 raise
             failed.append(f"{repo}: {exc}")
-            continue
-        for issue in issues:
-            try:
-                entries.append(read_entry(github, repo, issue, now)[0])
-            except GitHubError as exc:
-                if failed is None:
-                    raise
-                failed.append(f"{repo}#{issue['number']}: {exc}")
     return sorted(entries, key=entry_order)
 
 
