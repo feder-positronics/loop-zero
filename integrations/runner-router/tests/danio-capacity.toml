@@ -1,0 +1,41 @@
+[hosts.danio-3]
+cores = 32
+# The listener gate budgets CPU, the measured limit. Its memory floor matches
+# the merge-queue hook floor (8 GiB) so it never withholds a listener that the
+# job hook would admit; the hook keeps its 32 GiB floor for heavy jobs.
+memory_floor_mib = 8192
+
+# The dedicated queue-head light listener serves the short merge-queue lane.
+[lanes.merge-queue.capacity]
+cores = 2
+memory_mib = 2048
+reserve_jobs = 1
+priority = 30
+
+# Queue listeners can also be assigned the larger unit job.
+[lanes.merge-queue-unit.capacity]
+cores = 8
+memory_mib = 10240
+reserve_cores = 8
+priority = 20
+
+[lanes.final-qa.capacity]
+cores = 3.7
+memory_mib = 8909
+reserve_jobs = 3
+priority = 10
+
+[lanes.secret-free.capacity]
+cores = 2
+memory_mib = 8192
+
+# The coordinated light scopes on danio-3 have a two-core quota.
+[lanes.light.capacity]
+cores = 2
+memory_mib = 8953
+listener_reserve_jobs = 1
+priority = 1
+
+# Unclassified heavy-slot jobs use their held charges, with no reserve credit.
+[lanes.background.capacity]
+cores = 1
