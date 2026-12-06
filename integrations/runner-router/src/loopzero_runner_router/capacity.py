@@ -73,15 +73,15 @@ def _check_names(config: CapacityConfig, host: str, lanes) -> None:
         raise ValueError(f"lane {min(unknown)} has no capacity table")
 
 
-def _remaining(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
+def admission_steps(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
     """Yield progressively tighter CPU limits, followed by the memory limit."""
     _check_names(config, host, usage.busy.keys() | usage.idle.keys() | {lane})
     budget = config.hosts[host]
-    free_memory = _count(usage.available_memory_mib, "available memory") - budget.memory_floor_mib
+    measured_memory = _count(usage.available_memory_mib, "available memory") - budget.memory_floor_mib
+    free_memory = measured_memory
     free_cores = budget.cores - _cores(usage.unattributed_cores)
     reserves = {}
     lane_cost = config.lanes[lane]
-    reserved_listener_cores = 0
     for name in sorted(usage.busy.keys() | usage.idle.keys() | config.lanes.keys()):
         cost = config.lanes[name]
         busy = usage.busy.get(name, BusyUsage(0, 0))
@@ -90,24 +90,24 @@ def _remaining(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
         jobs = _count(busy.jobs, f"{name} busy jobs") + idle
         free_cores -= cores
         free_memory -= idle * cost.memory_mib
-        if name != lane:
-            reserves[name] = cost.unused_reserve(cores, jobs)
-        else:
-            reserved_listener_cores = max(0, cost.listener_reserve_jobs - jobs) * cost.cores
+        reserves[name] = cost.unused_reserve(cores, jobs)
 
-    # Honor the explicit listener minimum even if a snapshot exceeds the
-    # ordinary CPU limits. Keep charging its promises to all other lanes.
+    # Only complete unspent reserve places can bypass ordinary promises.
+    reserved_jobs = reserves.pop(lane) // lane_cost.cores
+    reserved_listener_cores = reserved_jobs * lane_cost.cores
     yield "core-budget", max(free_cores, reserved_listener_cores), lane_cost.cores
     for name, reserve in reserves.items():
         if reserve > 0:
             free_cores -= reserve
             yield f"reserve:{name}", max(free_cores, reserved_listener_cores), lane_cost.cores
+    if reserved_jobs:
+        free_memory = max(free_memory, min(measured_memory, reserved_jobs * lane_cost.memory_mib))
     yield "memory-floor", free_memory, lane_cost.memory_mib
 
 
 def fit(config: CapacityConfig, host: str, lane: str, usage: HostUsage) -> Fit:
     """Check one new job or listener in addition to the current commitments."""
-    for reason, free, cost in _remaining(config, host, lane, usage):
+    for reason, free, cost in admission_steps(config, host, lane, usage):
         if free < cost:
             return Fit(False, reason)
     return Fit(True, "fits")
@@ -125,7 +125,7 @@ def listener_limits(
     ordered = sorted(desired, key=lambda lane: (-config.lanes[lane].priority, lane))
     for lane in ordered:
         current = idle.get(lane, 0)
-        remaining = _remaining(config, host, lane, replace(usage, idle=idle))
+        remaining = admission_steps(config, host, lane, replace(usage, idle=idle))
         additional = max(0, _count(desired[lane], f"{lane} desired listeners") - current)
         for _, free, cost in remaining:
             if cost:

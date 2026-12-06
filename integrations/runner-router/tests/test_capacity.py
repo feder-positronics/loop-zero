@@ -51,30 +51,28 @@ def test_capacity_settings_are_loaded(config):
 
 
 @pytest.mark.parametrize(
-    ("light_reserve", "memory", "light_state", "expected"),
+    ("lane", "memory", "light_state", "expected", "limit"),
     [
-        ("reserve_jobs", 54000, "absent", Fit(False, "core-budget")),
-        ("listener_reserve_jobs", 54000, "absent", Fit(True, "fits")),
-        ("listener_reserve_jobs", 54000, "idle", Fit(False, "core-budget")),
-        ("listener_reserve_jobs", 54000, "busy", Fit(False, "core-budget")),
-        ("listener_reserve_jobs", 22000, "absent", Fit(False, "memory-floor")),
+        ("light", 40000, "absent", Fit(True, "fits"), 1),
+        ("merge-queue", 40000, "absent", Fit(True, "fits"), 1),
+        ("merge-queue-unit", 40000, "absent", Fit(True, "fits"), 1),
+        ("final-qa", 40000, "absent", Fit(True, "fits"), 3),
+        ("secret-free", 40000, "absent", Fit(False, "core-budget"), 4),
+        ("light", 40000, "idle", Fit(False, "core-budget"), 1),
+        ("light", 40000, "busy", Fit(False, "core-budget"), 0),
+        ("light", 17144, "absent", Fit(False, "memory-floor"), 0),
     ],
 )
-def test_light_registration_on_loaded_danio(tmp_path, light_reserve, memory, light_state, expected):
-    policy = tmp_path / "runner-capacity.toml"
-    danio = Path(__file__).with_name("danio-capacity.toml").read_text()
-    policy.write_text(danio.replace("listener_reserve_jobs", light_reserve))
-    # 26 busy cores plus 5.7 promised to idle queue and QA listeners.
-    # The unit reserve and two QA places are unused.
-    busy = {"secret-free": BusyUsage(26, 13)}
+def test_reserved_listener_replay_on_loaded_danio(lane, memory, light_state, expected, limit):
+    # Busy work and ordinary idle listeners exhaust the CPU and memory promises.
+    busy = {"background": BusyUsage(28, 8)}
     if light_state == "busy":
         busy["light"] = BusyUsage(2, 1)
-    idle = {"merge-queue": 1, "final-qa": 1, "light": int(light_state == "idle")}
+    idle = {"secret-free": 4, "light": int(light_state == "idle")}
     usage = HostUsage(memory, busy, idle)
-    config = read_capacity_config(policy)
-    assert fit(config, "danio-3", "light", usage) == expected
-    expected_idle = int(light_state == "idle" or expected.fits)
-    assert listener_limits(config, "danio-3", usage, {"light": 5})["light"] == expected_idle
+    config = read_capacity_config(Path(__file__).with_name("danio-capacity.toml"))
+    assert fit(config, "danio-3", lane, usage) == expected
+    assert listener_limits(config, "danio-3", usage, {lane: 8})[lane] == limit
 
 
 @pytest.mark.parametrize(

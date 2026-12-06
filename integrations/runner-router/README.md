@@ -132,11 +132,12 @@ Host and lane core budgets accept fractional cores. A lane requires a
 positive core cost. Lane memory, reserve and priority fields default to
 zero. Reserves apply on each configured host. A job reserve protects that
 many jobs' worth of CPU at the lane's configured cost. When both reserve
-fields are set, the larger unused core allowance applies. A lane can opt into
-`listener_reserve_jobs` to admit listeners up to that count of busy jobs plus
-idle listeners even when CPU admission would otherwise deny them. Memory
-admission still applies. Other lanes protect the larger of the ordinary
-reserve and the CPU cost of the unused listener reserve. The job hook still
+fields are set, the larger unused core allowance applies. The deployed
+`listener_reserve_jobs` setting also contributes a job-count reserve. A lane
+can admit a listener for each complete unused reserve place even when
+ordinary CPU or idle memory promises exhaust the budget. The measured
+available memory must still cover the listener cost above the host floor.
+Busy jobs and idle listeners consume reserve places. The job hook still
 governs job startup. The reader rejects
 a host budget that cannot cover the combined reserves on an idle host.
 
@@ -147,7 +148,8 @@ counts by lane, and sampled available memory in MiB. Busy jobs are already
 reflected in that memory sample. Each idle listener spends one job's CPU and memory charge and can
 use its lane's reserve. Ordinary admission leaves the other lanes'
 unused CPU reserves and the host's memory floor free. The fit result supplies
-a boolean and a reason.
+a boolean and a reason. Use `capacity.admission_steps` to inspect the effective
+free and requested amounts compared at each step.
 
 `capacity.listener_limits(config, host, usage, desired)` returns joint
 idle listener totals by lane, including existing idle listeners. Pass
