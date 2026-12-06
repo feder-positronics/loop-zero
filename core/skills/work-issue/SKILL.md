@@ -6,7 +6,7 @@ description: Own full delivery of a live GitHub issue through verified merge and
 # Work Issue
 
 Follow [the contract](../../CONTRACT.md). The issue owns intake and the PR owns delivery evidence.
-Apply the [closing test](../../../docs/BACKLOG.md#for-agents) before creating any issue.
+Apply the [closing test and wait rules](../../../docs/BACKLOG.md#for-agents) when opening or closing issues.
 Read live acceptance, comments, artifacts and linked work. Reconcile prior and partial deliveries,
 branches and competing PRs before pickup with the [dispatch authority](../../../docs/DELEGATION.md#dispatch-authority).
 Verify remote identity before mutation and connected environment before production claims.
