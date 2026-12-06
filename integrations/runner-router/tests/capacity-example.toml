@@ -1,0 +1,23 @@
+[hosts.danio-3]
+cores = 32
+memory_floor_mib = 32768
+[lanes.merge-queue.capacity]
+cores = 2
+reserve_jobs = 1
+priority = 30
+[lanes.merge-queue-unit.capacity]
+cores = 8
+memory_mib = 10240
+reserve_cores = 8
+priority = 20
+[lanes.final-qa.capacity]
+cores = 3.7
+memory_mib = 8909
+reserve_jobs = 3
+priority = 10
+[lanes.secret-free.capacity]
+cores = 2
+memory_mib = 8192
+[lanes.light.capacity]
+cores = 0.5
+memory_mib = 205

@@ -18,9 +18,11 @@ class LaneCapacity:
     reserve_cores: Fraction = Fraction(0)
     reserve_jobs: int = 0
     priority: int = 0
+    listener_reserve_jobs: int = 0
 
     def unused_reserve(self, cores: Fraction, jobs: int) -> Fraction:
-        return max(Fraction(0), self.reserve_cores - cores, (self.reserve_jobs - jobs) * self.cores)
+        reserved_jobs = max(self.reserve_jobs, self.listener_reserve_jobs)
+        return max(Fraction(0), self.reserve_cores - cores, (reserved_jobs - jobs) * self.cores)
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ def _remaining(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
     free_memory = _count(usage.available_memory_mib, "available memory") - budget.memory_floor_mib
     free_cores = budget.cores - _cores(usage.unattributed_cores)
     reserves = {}
+    lane_cost = config.lanes[lane]
+    reserved_listener_cores = 0
     for name in sorted(usage.busy.keys() | usage.idle.keys() | config.lanes.keys()):
         cost = config.lanes[name]
         busy = usage.busy.get(name, BusyUsage(0, 0))
@@ -88,13 +92,17 @@ def _remaining(config: CapacityConfig, host: str, lane: str, usage: HostUsage):
         free_memory -= idle * cost.memory_mib
         if name != lane:
             reserves[name] = cost.unused_reserve(cores, jobs)
+        else:
+            reserved_listener_cores = max(0, cost.listener_reserve_jobs - jobs) * cost.cores
 
-    yield "core-budget", free_cores, config.lanes[lane].cores
+    # Honor the explicit listener minimum even if a snapshot exceeds the
+    # ordinary CPU limits. Keep charging its promises to all other lanes.
+    yield "core-budget", max(free_cores, reserved_listener_cores), lane_cost.cores
     for name, reserve in reserves.items():
         if reserve > 0:
             free_cores -= reserve
-            yield f"reserve:{name}", free_cores, config.lanes[lane].cores
-    yield "memory-floor", free_memory, config.lanes[lane].memory_mib
+            yield f"reserve:{name}", max(free_cores, reserved_listener_cores), lane_cost.cores
+    yield "memory-floor", free_memory, lane_cost.memory_mib
 
 
 def fit(config: CapacityConfig, host: str, lane: str, usage: HostUsage) -> Fit:

@@ -110,7 +110,10 @@ def _read_host_capacity(raw: object, name: str) -> HostCapacity:
 
 def _read_lane_capacity(raw: object, name: str) -> LaneCapacity:
     table = _capacity_table(
-        raw, name, {"cores", "memory_mib", "reserve_cores", "reserve_jobs", "priority"},
+        raw, name, {
+            "cores", "memory_mib", "reserve_cores", "reserve_jobs", "priority",
+            "listener_reserve_jobs",
+        },
     )
     return LaneCapacity(
         cores=_capacity_cores(table.get("cores"), f"{name}.cores"),
@@ -120,6 +123,9 @@ def _read_lane_capacity(raw: object, name: str) -> LaneCapacity:
         ),
         reserve_jobs=_capacity_int(table.get("reserve_jobs", 0), f"{name}.reserve_jobs"),
         priority=_capacity_int(table.get("priority", 0), f"{name}.priority"),
+        listener_reserve_jobs=_capacity_int(
+            table.get("listener_reserve_jobs", 0), f"{name}.listener_reserve_jobs",
+        ),
     )
 
 

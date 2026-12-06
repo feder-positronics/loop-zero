@@ -1,36 +1,13 @@
 from dataclasses import replace
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 
 from loopzero_runner_router.capacity import BusyUsage, Fit, HostUsage, fit, listener_limits
 from loopzero_runner_router.config import read_capacity_config, read_config
 
-DANIO = """
-[hosts.danio-3]
-cores = 32
-memory_floor_mib = 32768
-[lanes.merge-queue.capacity]
-cores = 2
-reserve_jobs = 1
-priority = 30
-[lanes.merge-queue-unit.capacity]
-cores = 8
-memory_mib = 10240
-reserve_cores = 8
-priority = 20
-[lanes.final-qa.capacity]
-cores = 3.7
-memory_mib = 8909
-reserve_jobs = 3
-priority = 10
-[lanes.secret-free.capacity]
-cores = 2
-memory_mib = 8192
-[lanes.light.capacity]
-cores = 0.5
-memory_mib = 205
-"""
+DANIO = Path(__file__).with_name("capacity-example.toml").read_text()
 
 
 @pytest.fixture
@@ -50,6 +27,7 @@ def config(tmp_path):
         ("cores = 3.7", "cores = 0", "must be positive"),
         ("cores = 3.7", "", r"final-qa\.capacity\.cores"),
         ("reserve_jobs = 3", "reserve_jobs = 1.5", "reserve_jobs"),
+        ("reserve_jobs = 3", "listener_reserve_jobs = -1", "listener_reserve_jobs"),
         ("reserve_cores = 8", "reserve_cores = -1", "reserve_cores"),
         ("priority = 30", 'priority = "high"', "priority"),
         ("memory_mib = 8192", "memory_mib = 2.5", "memory_mib"),
@@ -70,6 +48,33 @@ def test_capacity_settings_are_loaded(config):
         Fraction("3.7"), 8909, 3, 10,
     )
     assert config.hosts["danio-3"].memory_floor_mib == 32768
+
+
+@pytest.mark.parametrize(
+    ("light_reserve", "memory", "light_state", "expected"),
+    [
+        ("reserve_jobs", 54000, "absent", Fit(False, "core-budget")),
+        ("listener_reserve_jobs", 54000, "absent", Fit(True, "fits")),
+        ("listener_reserve_jobs", 54000, "idle", Fit(False, "core-budget")),
+        ("listener_reserve_jobs", 54000, "busy", Fit(False, "core-budget")),
+        ("listener_reserve_jobs", 22000, "absent", Fit(False, "memory-floor")),
+    ],
+)
+def test_light_registration_on_loaded_danio(tmp_path, light_reserve, memory, light_state, expected):
+    policy = tmp_path / "runner-capacity.toml"
+    danio = Path(__file__).with_name("danio-capacity.toml").read_text()
+    policy.write_text(danio.replace("listener_reserve_jobs", light_reserve))
+    # 26 busy cores plus 5.7 promised to idle queue and QA listeners.
+    # The unit reserve and two QA places are unused.
+    busy = {"secret-free": BusyUsage(26, 13)}
+    if light_state == "busy":
+        busy["light"] = BusyUsage(2, 1)
+    idle = {"merge-queue": 1, "final-qa": 1, "light": int(light_state == "idle")}
+    usage = HostUsage(memory, busy, idle)
+    config = read_capacity_config(policy)
+    assert fit(config, "danio-3", "light", usage) == expected
+    expected_idle = int(light_state == "idle" or expected.fits)
+    assert listener_limits(config, "danio-3", usage, {"light": 5})["light"] == expected_idle
 
 
 @pytest.mark.parametrize(
@@ -94,6 +99,7 @@ def test_core_budget_boundary(config, cores, expected):
     ],
 )
 def test_only_the_protected_lane_can_use_unused_reserve(config, protected_lane, busy):
+    config.lanes["light"] = replace(config.lanes["light"], listener_reserve_jobs=1)
     usage = HostUsage(95000, busy | {"secret-free": BusyUsage(10, 5)})
     assert fit(config, "danio-3", "secret-free", usage) == Fit(False, f"reserve:{protected_lane}")
     assert fit(config, "danio-3", protected_lane, usage).fits
