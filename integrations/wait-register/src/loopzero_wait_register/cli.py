@@ -29,7 +29,7 @@ def safe_line(value):
 
 
 def reopen_overdue(github, entries, now, *, dry_run):
-    changed = False
+    changed, failed = False, []
     for entry in entries:
         if entry["status"] not in {"overdue", "invalid"}:
             continue
@@ -40,26 +40,36 @@ def reopen_overdue(github, entries, now, *, dry_run):
             changed = True
             continue
 
-        issue = github.issue(repo, number)
-        if issue["state"] != "closed" or not any(label["name"] == "waiting" for label in issue["labels"]):
-            continue
-        current, comments = read_entry(github, repo, issue, now)
-        if current["status"] not in {"overdue", "invalid"}:
-            continue
-        prefix, notice = reopen_notice(current)
-        if not any(
-            (comment["body"] == notice or (
-                current["status"] == "overdue" and comment["body"].startswith(prefix)
-            )) and github.trusted(repo, comment)
-            for comment in comments
-        ):
-            # A failed reopen can be retried without posting the notice again.
-            github.comment(repo, number, notice)
-        github.reopen(repo, number)
-        print(f"Reopened {issue_ref}")
-        changed = True
+        try:
+            changed |= reopen_one(github, repo, number, now)
+        except GitHubError as exc:
+            # One failing issue must not strand the waits after it.
+            failed.append(f"{issue_ref}: {exc}")
+    if failed:
+        raise GitHubError("reopen failed for " + "; ".join(failed))
     if not changed:
         print("No closed overdue or invalid waits.")
+
+
+def reopen_one(github, repo, number, now):
+    issue = github.issue(repo, number)
+    if issue["state"] != "closed" or not any(label["name"] == "waiting" for label in issue["labels"]):
+        return False
+    current, comments = read_entry(github, repo, issue, now)
+    if current["status"] not in {"overdue", "invalid"}:
+        return False
+    prefix, notice = reopen_notice(current)
+    if not any(
+        (comment["body"] == notice or (
+            current["status"] == "overdue" and comment["body"].startswith(prefix)
+        )) and github.trusted(repo, comment)
+        for comment in comments
+    ):
+        # A failed reopen can be retried without posting the notice again.
+        github.comment(repo, number, notice)
+    github.reopen(repo, number)
+    print(f"Reopened {repo}#{number}")
+    return True
 
 
 def main(argv=None):

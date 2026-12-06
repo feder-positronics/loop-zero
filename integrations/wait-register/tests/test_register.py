@@ -161,3 +161,20 @@ def test_reopen_dry_run_and_retry_after_failed_patch(monkeypatch, capsys, line, 
     assert github.posts == [notice]
     assert github.issue(REPOS[0], 123)["state"] == "open"
     assert github.issue(REPOS[0], 123)["labels"] == ISSUE["labels"]
+
+
+def test_reopen_continues_past_a_failing_issue():
+    github = MemoryGitHub()
+    github.add(1, LINE)
+    github.add(2, LINE)
+    reopen = github.reopen
+
+    def fail_first(repo, number):
+        if number == 1:
+            raise GitHubError("HTTP 502")
+        reopen(repo, number)
+
+    github.reopen = fail_first
+    with pytest.raises(GitHubError, match=r"#1: HTTP 502"):
+        reopen_overdue(github, read_register(github, NOW), NOW, dry_run=False)
+    assert github.issue(REPOS[0], 2)["state"] == "open"
