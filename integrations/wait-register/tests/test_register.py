@@ -1,6 +1,10 @@
+import sys
 from datetime import datetime
+from pathlib import Path
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from loopzero_wait_register.cli import read_register, reopen_overdue
 from loopzero_wait_register.github import APP_BOT_ID, REPOS, GitHub, GitHubError
