@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from loopzero_wait_register import cli
 from loopzero_wait_register.cli import read_register, reopen_overdue
 from loopzero_wait_register.github import APP_BOT_ID, REPOS, GitHub, GitHubError
 from loopzero_wait_register.register import latest_wait, parse_wait, status
@@ -178,3 +179,22 @@ def test_reopen_continues_past_a_failing_issue():
     with pytest.raises(GitHubError, match=r"#1: HTTP 502"):
         reopen_overdue(github, read_register(github, NOW), NOW, dry_run=False)
     assert github.issue(REPOS[0], 2)["state"] == "open"
+
+
+def test_reopen_command_continues_past_an_unreadable_issue(monkeypatch, capsys):
+    github = MemoryGitHub()
+    github.add(1, LINE)
+    github.add(2, LINE)
+    comments = github.comments
+
+    def fail_first(repo, number):
+        if number == 1:
+            raise GitHubError("HTTP 502")
+        return comments(repo, number)
+
+    github.comments = fail_first
+    monkeypatch.setattr(cli, "GitHub", lambda: github)
+    monkeypatch.setattr(cli, "datetime", type("Clock", (), {"now": staticmethod(lambda _tz: NOW)}))
+    assert cli.main(["reopen-overdue"]) == 1
+    assert github.issue(REPOS[0], 2)["state"] == "open"
+    assert "#1: HTTP 502" in capsys.readouterr().err

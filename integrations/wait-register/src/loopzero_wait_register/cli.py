@@ -15,12 +15,24 @@ def read_entry(github, repo, issue, now):
     return make_entry(repo, issue, wait, now), comments
 
 
-def read_register(github, now):
-    entries = [
-        read_entry(github, repo, issue, now)[0]
-        for repo in REPOS
-        for issue in github.issues(repo)
-    ]
+def read_register(github, now, failed=None):
+    """Read every wait. With a failed list, record unreadable repos or issues there and go on."""
+    entries = []
+    for repo in REPOS:
+        try:
+            issues = github.issues(repo)
+        except GitHubError as exc:
+            if failed is None:
+                raise
+            failed.append(f"{repo}: {exc}")
+            continue
+        for issue in issues:
+            try:
+                entries.append(read_entry(github, repo, issue, now)[0])
+            except GitHubError as exc:
+                if failed is None:
+                    raise
+                failed.append(f"{repo}#{issue['number']}: {exc}")
     return sorted(entries, key=entry_order)
 
 
@@ -28,8 +40,8 @@ def safe_line(value):
     return "".join(char if char.isprintable() else repr(char)[1:-1] for char in value)
 
 
-def reopen_overdue(github, entries, now, *, dry_run):
-    changed, failed = False, []
+def reopen_overdue(github, entries, now, *, dry_run, failed=None):
+    changed, failed = False, list(failed or [])
     for entry in entries:
         if entry["status"] not in {"overdue", "invalid"}:
             continue
@@ -82,13 +94,15 @@ def main(argv=None):
     now = datetime.now(UTC)
     github = GitHub()
     try:
-        entries = read_register(github, now)
         if args.command == "reopen-overdue":
-            reopen_overdue(github, entries, now, dry_run=args.dry_run)
+            # One unreadable issue must not stop the timer from reopening the others.
+            failed = []
+            entries = read_register(github, now, failed)
+            reopen_overdue(github, entries, now, dry_run=args.dry_run, failed=failed)
         elif args.json:
-            print(json.dumps(entries, indent=2))
+            print(json.dumps(read_register(github, now), indent=2))
         else:
-            for entry in entries:
+            for entry in read_register(github, now):
                 print(safe_line(
                     f"{entry['status']:8} {entry['due'] or '-'} "
                     f"{entry['repo']}#{entry['number']} {entry['title']}"
