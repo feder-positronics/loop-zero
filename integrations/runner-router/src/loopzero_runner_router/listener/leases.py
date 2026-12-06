@@ -10,7 +10,8 @@ from ..capacity import Fit
 from . import decide, usage
 
 
-def _active(directory):
+def active_leases(directory, *, prune=False):
+    """Read leases under the admission lock, optionally removing stale files."""
     for path in directory.glob("listener-*"):
         with path.open() as stream:
             try:
@@ -18,7 +19,8 @@ def _active(directory):
             except BlockingIOError:
                 yield json.load(stream)
             else:
-                path.unlink()
+                if prune:
+                    path.unlink()
 
 
 def reserve(directory, path, host, lane, identity, snapshot, aliases, background):
@@ -32,7 +34,7 @@ def reserve(directory, path, host, lane, identity, snapshot, aliases, background
     with (directory / "admission.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            active = list(_active(directory))
+            active = list(active_leases(directory, prune=True))
         except (OSError, ValueError):
             verdict = Fit(True, "usage-unavailable")
         else:
