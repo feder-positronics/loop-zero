@@ -511,7 +511,7 @@ class TestRealSandbox:
         sentinel.write_text("safe\n")
         checks = (
             'echo x > "$HOME/ok" && cat "$HOME/ok" && test ! -e /tmp/repo',
-            'test "$(pwd)" = "$PWD" && env | grep -c "^LZ_" ; true',
+            'test "$(pwd)" = "$PWD"',
             'mkdir -p "$HOME/scratch"; ln -s "$PWD/.git" "$HOME/scratch/.venv"',
             "echo escaped > .venv/external-sentinel",
         )

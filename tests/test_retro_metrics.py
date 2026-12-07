@@ -104,6 +104,16 @@ def sources(tmp_path, monkeypatch, request, capsys):
     return rows, calls, args, record
 
 
+def test_report_counts_completion_from_timeline_without_reopen(sources):
+    rows, _, _, record = sources
+    rows["outcomes"] = [issue(6, "2026-05-24T00:00:00Z", SINCE)]
+    rows["issues/6/timeline"][0]["state_reason"] = "completed"
+
+    report, _ = record()
+
+    assert report["custom_window"]["outcomes_closed"] == 1
+
+
 @pytest.mark.parametrize(("first_close", "reason_fields", "closed", "counts", "latency", "outcomes"), [
     (SINCE, {"state_reason": "completed"}, END, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
     (SINCE, {"state_reason": "not_planned"}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),

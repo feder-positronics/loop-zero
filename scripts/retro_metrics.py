@@ -434,14 +434,15 @@ def closure_reasons(inputs, repo, issue):
     # Older snapshots may contain only the current closure fields.
     timeline = issue_timeline(inputs, repo, issue, allow_unrecorded=True)
     closed = timestamp(issue["closed_at"]) if issue.get("closed_at") else None
-    if closed is not None and not any(event.get("event") == "reopened" for event in timeline):
-        return [(closed, "completed")] if issue.get("state_reason") == "completed" else []
-
     closures = sorted(
         ((timestamp(event["created_at"]), event.get("state_reason")) for event in timeline
          if event.get("event") == "closed"),
         key=lambda closure: closure[0],
     )
+    if closed is not None and not any(event.get("event") == "reopened" for event in timeline):
+        if closures and closures[-1][0] == closed and closures[-1][1] is not None:
+            return closures
+        return [(closed, "completed")] if issue.get("state_reason") == "completed" else []
     # Only the matching latest closure can inherit the issue record's reason.
     if closures and closures[-1] == (closed, None):
         closures[-1] = (closed, issue.get("state_reason"))
