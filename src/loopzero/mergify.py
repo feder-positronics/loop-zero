@@ -443,10 +443,9 @@ def queue_attempt(repo: str, number: int, head: str, queue: str) -> QueueAttempt
         if same_request:
             requested, requested_at = True, str(item.get("created_at") or "")
         confirmed = (author == login and _marker(CONFIRMED, head, queue) in lines) or (confirmed and not requeue)
-    report = None
-    if (latest and _updated_at(latest) >= requested_at
-            and "### ⏳ Waiting for queue conditions" in str(latest.get("body") or "").splitlines()):
-        report = f"https://github.com/{repo}/pull/{number}#issuecomment-{latest['id']}"
+    report = (f"https://github.com/{repo}/pull/{number}#issuecomment-{latest['id']}"
+              if latest and _updated_at(latest) >= requested_at
+              and "### ⏳ Waiting for queue conditions" in str(latest.get("body") or "").splitlines() else None)
     return QueueAttempt(requested, confirmed, departure, report)
 
 
