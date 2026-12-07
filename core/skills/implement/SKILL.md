@@ -28,7 +28,8 @@ or evidence in Acceptance. Observe required UI and runtime behavior under actual
 permissions, with visual proof for UI changes per [Reporting](../../CONTRACT.md#reporting).
 Leave unobserved acceptance open with a next-action owner. Record revision,
 observations, trade-offs and limits in Notes or human Validation.
-Follow the [receipt reuse rules](../../CONTRACT.md#check-reuse-and-delivery-priority).
+After a failed `loopzero check`, rerun only the failing stage or test directly while iterating the draft.
+Run one full `loopzero check` on the final head before readiness, following the [receipt reuse rules](../../CONTRACT.md#check-reuse-and-delivery-priority).
 
 Run commands expected to exceed about two minutes as [long-running jobs](../../../docs/DELEGATION.md#long-running-jobs)
 and follow the brief's waiting and output limits.
