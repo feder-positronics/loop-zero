@@ -309,8 +309,8 @@ review fails the contributor-independence check. Changes requested exits 5.
 SIGINT exits 130. SIGTERM is re-raised (shell status 143, subprocess code `-15`).
 
 **Never pipe `loopzero`, even with pipefail**, because it can hide the verdict.
-Redirect stdout and stderr (e.g. `loopzero check >check.log 2>&1`) and read the
-file separately. Chain dependent commands with `&&`. Report the exit code and
+Log outside the worktree (e.g. `log=$(mktemp /tmp/loopzero-check.XXXXXX) && loopzero check >"$log" 2>&1`).
+Read the log separately. Chain dependent commands with `&&`. Report the exit code and
 final output line. Progress alone cannot prove queue or merge state.
 
 Use `loopzero ready --wait` and `loopzero merge --wait`, one waiter per PR.
