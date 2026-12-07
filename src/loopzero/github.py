@@ -1278,7 +1278,6 @@ def _check_signals(
         if _has_active_replacement(repo, cr, workflows, head_sha):
             superseded.append(name)
     capped = len({suite for _, _, suite in run_keys if type(suite) is int}) >= CHECK_SUITE_LIMIT
-    # Any success may hide a failed run from another producer outside the returned suites.
     states = {name: state for name, state in states.items() if not capped or state != "success"}
     return states, (*stale, *superseded), stale_verdicts, capped
 

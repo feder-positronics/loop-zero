@@ -125,20 +125,16 @@ def api_get(repo: str, suffix: str, deadline: float | None = None) -> object | N
         return _read_queue(_api_request(repo, suffix), deadline)
 
 
-def _queue_payload(request: urllib.request.Request) -> object:
-    with _open(request) as response:
-        payload = json.load(response)
-    github.read_timeout(0)
-    if payload is None:
-        raise MergifyError("Mergify queue lookup returned JSON null")
-    return payload
-
-
 def _read_queue(request: urllib.request.Request, deadline: float | None) -> object | None:
     for retry in (True, False):
         wait = None
         try:
-            return _queue_payload(request)
+            with _open(request) as response:
+                payload = json.load(response)
+            github.read_timeout(0)
+            if payload is None:
+                raise MergifyError("Mergify queue lookup returned JSON null")
+            return payload
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
@@ -151,9 +147,7 @@ def _read_queue(request: urllib.request.Request, deadline: float | None) -> obje
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
             detail = f"Mergify queue transport failed: {reason}"
             transient = not isinstance(reason, ssl.SSLCertVerificationError)
-        if not transient:
-            raise MergifyError(detail)
-        if not retry:
+        if not transient or not retry:
             break
         delay = max(2.0, wait or 0.0)
         remaining = github.read_timeout() if deadline is not None else github.read_timeout(5.0)
@@ -164,7 +158,7 @@ def _read_queue(request: urllib.request.Request, deadline: float | None) -> obje
             raise MergifyUnavailable(f"{detail}; retry delay exceeds the wait budget")
         _retry_sleep(delay)
         github.read_timeout(0)
-    raise MergifyUnavailable(detail)
+    raise (MergifyUnavailable if transient else MergifyError)(detail)
 
 
 def _unmet_conditions(node: object) -> tuple[str, ...]:
@@ -361,16 +355,9 @@ def _pytest_node(node: str, suffix: str) -> str:
     return node + suffix[:fallback] if fallback else ""
 
 
-def _latest_report(comments: list[dict]) -> dict:
-    return max((item for item in comments if _author(item) == "mergify[bot]"
-                and type(item.get("id")) is int and item["id"] > 0),
-               key=lambda item: (_updated_at(item), item["id"]), default={})
-
-
-def _departure(comments: list[dict], repo: str, number: int, head: str, queue: str, login: str) -> tuple[Departure | None, dict]:
+def _departure(comments: list[dict], latest: dict, repo: str, number: int,
+               head: str, queue: str, login: str) -> tuple[Departure | None, dict]:
     """Return the current departure or the later command that superseded it."""
-    comments = [item for item in comments if type(item.get("id")) is int and item["id"] > 0]
-    latest = _latest_report(comments)
     body = str(latest.get("body") or "")
     payload = body.partition("-*- Mergify Payload -*-\n")[2].partition("\n-*- Mergify Payload End -*-")[0]
     with suppress(json.JSONDecodeError):
@@ -441,7 +428,10 @@ def queue_attempt(repo: str, number: int, head: str, queue: str) -> QueueAttempt
     login, requested, confirmed = github.login(token=""), False, False
     requested_at = ""
     comments = github.paged(f"repos/{repo}/issues/{number}/comments")
-    departure, retry = _departure(comments, repo, number, head, queue, login)
+    numbered = [item for item in comments if type(item.get("id")) is int and item["id"] > 0]
+    latest = max((item for item in numbered if _author(item) == "mergify[bot]"),
+                 key=lambda item: (_updated_at(item), item["id"]), default={})
+    departure, retry = _departure(numbered, latest, repo, number, head, queue, login)
     for item in comments:
         author = _author(item)
         body = str(item.get("body") or "")
@@ -453,11 +443,10 @@ def queue_attempt(repo: str, number: int, head: str, queue: str) -> QueueAttempt
         if same_request:
             requested, requested_at = True, str(item.get("created_at") or "")
         confirmed = (author == login and _marker(CONFIRMED, head, queue) in lines) or (confirmed and not requeue)
-    latest = _latest_report(comments)
     report = None
-    if (_updated_at(latest) >= requested_at and type(report_id := latest.get("id")) is int and report_id > 0
+    if (latest and _updated_at(latest) >= requested_at
             and "### ⏳ Waiting for queue conditions" in str(latest.get("body") or "").splitlines()):
-        report = f"https://github.com/{repo}/pull/{number}#issuecomment-{report_id}"
+        report = f"https://github.com/{repo}/pull/{number}#issuecomment-{latest['id']}"
     return QueueAttempt(requested, confirmed, departure, report)
 
 

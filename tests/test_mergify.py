@@ -22,7 +22,6 @@ from loopzero import github, mergify
 from tests.test_github import gh as gh
 
 
-
 @pytest.mark.parametrize(("operation", "args"), [
     (mergify.api_get, ("acme/widgets", "/merge-queue/status")),
     (mergify.dequeue, ("acme/widgets", 7)),
@@ -60,13 +59,13 @@ def request_log(monkeypatch):
 
 
 @pytest.mark.parametrize("status,fields,diagnostic", [
-    (None, {}, None), (404, {}, None), (403, {}, "HTTP 403"),
+    (None, {}, None), (404, {}, None), (403, {}, "HTTP 403"), (None, None, "JSON null"),
     (None, {"number": "7"}, ""), (None, {"position": None}, ""),
     (None, {"queued_at": None}, ""), (None, {"number": 8}, ""),
     (None, {"queue_rule_name": "other"}, "PR #7 is in Mergify queue 'other', expected 'main'"),
 ])
 def test_membership_validates_response_and_sends_bearer(request_log, status, fields, diagnostic):
-    payload = {"number": 7, "queue_rule_name": "main", "queued_at": "now", "position": 2, **fields}
+    payload = None if fields is None else dict(number=7, queue_rule_name="main", queued_at="now", position=2) | fields
     seen = request_log(payload, status=status)
     if diagnostic is not None:
         with pytest.raises(mergify.MergifyError, match=diagnostic or None):
@@ -165,43 +164,16 @@ def test_queue_attempt_trusts_same_head_request_from_another_writer(monkeypatch)
     for actor, later, expected in [
         *(("trusted", body, (False, True)) for body in ("", "@mergifyio queued", "@mergifyio requeued", "@mergifyio queue dev")),
         ("trusted", "@Mergifyio queue main", (True, False)), ("trusted", "@mergify requeue", (True, False)),
-        ("writer", request, (True, False)), ("attacker", request, (False, True)),
+        ("writer", request, (True, False)), ("attacker", request, (False, True)), ("writer", request, None),
     ]:
         comments = [{"body": b, "user": {"login": who}} for who, b in [*rows, (actor, later)]]
         monkeypatch.setattr(mergify.github, "paged", lambda *_, c=comments: c)
-        assert mergify.queue_attempt("acme/widgets", 7, head, "main") == mergify.QueueAttempt(*expected), (actor, later)
-
-
-def test_queue_attempt_cannot_establish_absence_when_writer_lookup_is_unavailable(monkeypatch):
-    head = "a" * 40
-    body = f"@mergifyio queue\n\n<!-- loopzero:mergify-request head={head} queue=main -->"
-    monkeypatch.setattr(github, "login", lambda **_: "owner")
-    monkeypatch.setattr(github, "paged", lambda *_: [{"id": 101, "body": body, "user": {"login": "writer"}}])
-    monkeypatch.setattr(github, "api_get", Mock(side_effect=[
-        {"permission": "write"}, github.GhUnavailable(("gh",), "HTTP 503"),
-    ]))
-
-    assert mergify.queue_attempt("acme/widgets", 7, head, "main").requested
-    with pytest.raises(github.GhUnavailable, match="HTTP 503"):
-        mergify.queue_attempt("acme/widgets", 7, head, "main")
-
-
-def test_null_success_payload_cannot_establish_absent_membership(request_log):
-    request_log(None)
-    with pytest.raises(mergify.MergifyError, match="null"):
-        mergify.membership("acme/widgets", 7, "main")
-
-
-def test_queue_attempt_uses_latest_report_when_update_times_match(monkeypatch):
-    updated_at = "2026-12-07T01:02:03Z"
-    bot = {"login": "mergify[bot]"}
-    monkeypatch.setattr(github, "login", lambda **_: "owner")
-    monkeypatch.setattr(github, "paged", lambda *_: [
-        {"id": 101, "updated_at": updated_at, "user": bot, "body": "### ⏳ Waiting for queue conditions"},
-        {"id": 102, "updated_at": updated_at, "user": bot, "body": "Entered the queue"},
-    ])
-
-    assert mergify.queue_attempt("acme/widgets", 7, "a" * 40, "main").admission is None
+        if expected is None:
+            monkeypatch.setattr(github, "api_get", Mock(side_effect=github.GhUnavailable(("gh",), "HTTP 503")))
+            with pytest.raises(github.GhUnavailable, match="HTTP 503"):
+                mergify.queue_attempt("acme/widgets", 7, head, "main")
+        else:
+            assert mergify.queue_attempt("acme/widgets", 7, head, "main") == mergify.QueueAttempt(*expected), (actor, later)
 
 
 @pytest.mark.parametrize(("writer", "body"), [

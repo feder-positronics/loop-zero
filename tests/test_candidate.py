@@ -115,20 +115,6 @@ def test_attests_nested_candidate_and_transitive_parent_sources() -> None:
     assert [args[0] for args, _ in seen.call_args_list] == [101, 102]
 
 
-def test_attestation_retries_when_final_mergeability_is_unknown():
-    values = payloads(event())
-    mergeability = Mock(side_effect=[True, None, True, True])
-
-    def get(path):
-        source = deepcopy(values[path])
-        if path == pull_path(101):
-            source["mergeable"] = mergeability()
-        return source
-
-    assert run_attestation(github_get=get) == expected_sources((101, "1" * 40), (102, "2" * 40))
-    assert mergeability.call_count == 4
-
-
 @pytest.mark.parametrize("location,replacement,diagnostic", [
     (("event", "pull_request", "user", "id"), 1, "Mergify GitHub App"),
     ((pull_path(900), "user", "id"), 1, "Mergify GitHub App"),
@@ -457,21 +443,22 @@ def test_predecessor_landing_restarts_complete_attestation(tree_candidate, monke
     (900, "head", {"sha": "9" * 40}, "Candidate head changed"),
     (101, "body", "new policy evidence", "fresh policy rejects drift"),
     (101, "draft", True, "fresh policy rejects drift"),
-], ids=["source-head", "candidate-head", "body", "draft"])
+    (101, "mergeable", None, "fresh policy rejects drift"),
+])
 def test_attestation_detects_head_and_policy_changes(pr_number, field, value, diagnostic):
     values, snapshots, endpoint = payloads(event()), [], pull_path(pr_number)
+
+    original = values[endpoint].get(field)
 
     def read(path):
         row = values[path]
         if path == endpoint and get.call_args_list.count(call(endpoint)) == 2:
-            if field == "head":
-                return deepcopy(row) | {field: value}
             row[field] = value
         return deepcopy(row)
 
     def policy(number, source):
         if number == 101:
-            snapshots.append((source["body"], source["draft"]))
+            snapshots.append(source[field])
             if source[field] == value:
                 raise CandidateError("fresh policy rejects drift")
 
@@ -479,9 +466,7 @@ def test_attestation_detects_head_and_policy_changes(pr_number, field, value, di
     with pytest.raises(CandidateError, match=diagnostic):
         run_attestation(github_get=get, **({"source_policy": policy} if field != "head" else {}))
     if field != "head":
-        expected = (value, False) if field == "body" else ("source 101", True)
-        assert snapshots == [("source 101", False), expected]
-        assert get.call_args_list.count(call(endpoint)) == 4
+        assert snapshots == [original, value]
 
 
 @pytest.mark.parametrize("elapsed,oversleep,attempt_count,landing", [

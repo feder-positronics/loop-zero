@@ -5068,11 +5068,11 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
         comments.append({"id": 44, "user": {"login": LOGIN},
                          "body": f"<!-- loopzero:mergify-confirmed head={head} queue=main -->"})
     if kind in requeued:  # linked_already: a command Mergify answered "already queued" before the departure
-        at = requeued[kind]
+        at = "19:01" if mode == "write_report" else requeued[kind]
         comments.append({"id": 45, "user": {"login": "carol" if foreign else LOGIN}, "body": "@mergifyio queue",
                          "created_at": f"2026-11-25T{at}{':00' if at.count(':') == 1 else ''}Z"})
     if mode == "write_report":
-        comments.append({"id": 46, "user": {"login": "mergify[bot]"}, "updated_at": "2026-11-25T19:03:00Z",
+        comments.append({"id": 46, "user": {"login": "mergify[bot]"}, "updated_at": "2026-11-25T19:01:00Z",
                          "body": MERGIFY_QUEUE_FIXTURE["admission_report"]})
     endpoint = f"api repos/{REPO}/issues/7/comments"
     gh.respond(endpoint, comments)

@@ -1408,10 +1408,10 @@ def test_branch_pr_lookup_uses_commit_and_ignores_foreign_heads(gh: FakeGh, stat
 
 
 @pytest.mark.parametrize(("unrelated", "legacy_success", "run_state", "reason"), [
-    (1000, False, None, "suite limit"),
+    (1000, False, None, "capped"),
     (999, False, None, "missing"),
-    (1000, True, None, "suite limit"),
-    (999, False, "success", "suite limit"),
+    (1000, True, None, "capped"),
+    (999, False, "success", "capped"),
     (999, True, "failure", "failure"),
     (100, True, None, None),
 ])
@@ -1425,14 +1425,8 @@ def test_readiness_at_check_suite_limit(gh: FakeGh, unrelated, legacy_success, r
     arm_check_pages(gh, *({"check_runs": runs[i:i + 100]} for i in range(0, len(runs) + 1, 100)),
                     statuses=(statuses,))
     result = readiness(required_ci=("required-ci",))
-
-    reasons = {
-        "suite limit": f"cannot determine required check 'required-ci' on {HEAD[:12]}: GitHub's 1,000-suite limit",
-        "missing": f"required check 'required-ci' missing on {HEAD[:12]}",
-        "failure": "required check 'required-ci' is failure",
-    }
     assert result.ready == (reason is None)
-    assert result.reasons == ((reasons[reason],) if reason else ())
+    assert list(result.checks.values()) == ([("required-ci", reason)] if reason else [])
 
 
 @pytest.mark.parametrize("changed_files,path,severity,live_head,anchor", [
