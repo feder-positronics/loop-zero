@@ -117,7 +117,8 @@ def test_report_and_replay_historical_closures(sources, first_close, reason_fiel
     created = "2026-05-27T00:00:00Z" if first_close == SINCE else "2026-03-09T00:00:00Z"
     rows["orders"] = [issue(8, created, closed, "completed")]
     rows["outcomes"].extend(rows["orders"])
-    for number in (5, 7):
+    rows["outcomes"][0]["state_reason"] = None
+    for number in (5, 6, 7):
         rows[f"issues/{number}/timeline"][0]["state_reason"] = "completed"
     rows["issues/8/timeline"] = lifecycle(first_close, first_close[:10] + "T12:00:00Z", closed)
     rows["issues/8/timeline"][0].update(reason_fields)
