@@ -85,16 +85,6 @@ def test_one_notice_per_excursion(sources, bounds, direction):
     assert third["pending_notices"] == [second["notice"]] and third["notice"] is None
 
 
-def test_missing_census_and_invalid_config(sources):
-    sources[0].write_text("[staffing]\nmin = true\n", encoding="utf-8")
-    sources[1].unlink()
-    result = read_staffing(REPO, *sources)
-    assert result["status"] == "unknown"
-    assert result["target"]["max"] == 45
-    assert result["running"] is None
-    assert set(result["unreadable"]) == {"config", "census"}
-
-
 def test_unknown_repo_is_not_inferred_from_unassigned_runs(sources):
     result = read_staffing("example/other", *sources)
     assert result["running"] is None
@@ -114,16 +104,26 @@ def test_unreadable_census_breaks_pending_streak(sources):
     assert recovered["notice"] is None
 
 
-def test_unknown_staffing_key_and_incomplete_delivery(sources):
-    sources[0].write_text("[staffing]\nmni = 10\n", encoding="utf-8")
-    sources[2].write_text(json.dumps({
-        "repo": REPO, "generated_at": "2026-12-05T05:30:00Z",
-        "delivery": {"status": "unknown", "complete": False, "incomplete_reasons": ["unfinished_runs"]},
-    }), encoding="utf-8")
+@pytest.mark.parametrize(("config", "reasons", "running", "status", "errors"), [
+    pytest.param("[staffing]\nmin = true", None, None, "unknown", {"config", "census"}, id="missing-census"),
+    pytest.param("[staffing]\nmni = 10", ["unfinished_runs"], 20, "unknown", {"config"}, id="unknown-key"),
+    pytest.param("[stafing]\nmin = 0", None, 20, "unknown", {"config"}, id="unknown-table"),
+    pytest.param("[staffing]", 1, 20, "below", set(), id="malformed-delivery"),
+])
+def test_bad_sources_preserve_available_evidence(sources, config, reasons, running, status, errors):
+    sources[0].write_text(config, encoding="utf-8")
+    if running is None:
+        sources[1].unlink()
+    if reasons is not None:
+        health = json.loads(sources[2].read_text(encoding="utf-8"))
+        health["delivery"] = {"complete": False, "incomplete_reasons": reasons}
+        sources[2].write_text(json.dumps(health), encoding="utf-8")
     result = read_staffing(REPO, *sources)
-    assert "mni" not in result["target"] and result["status"] == "unknown"
-    assert result["unreadable"]["workflow_health_delivery"] == "unfinished_runs"
-    assert "config" in result["unreadable"]
+    assert (result["running"], result["status"]) == (running, status)
+    assert result["target"] == {"min": 30, "max": 45, "coordinator": None}
+    expected = "invalid incomplete_reasons" if reasons == 1 else "unfinished_runs" if reasons else None
+    assert result["unreadable"].pop("workflow_health_delivery", None) == expected
+    assert result["unreadable"].keys() == errors
 
 
 @pytest.mark.parametrize("caps", ['"value":"25"}}}', '"value":25}},"updated":"yesterday"}', '"value":25}},"updated":17}'])
