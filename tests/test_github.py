@@ -1407,31 +1407,26 @@ def test_branch_pr_lookup_uses_commit_and_ignores_foreign_heads(gh: FakeGh, stat
     assert gh.argv(2) == [*endpoint.split(), "--include"]
 
 
-@pytest.mark.parametrize(("unrelated", "legacy_success", "check_failure", "reason"), [
-    (1000, False, False, "suite limit"),
-    (999, False, False, "missing"),
-    (1000, True, False, "suite limit"),
-    (100, True, True, "failure"),
-    (100, True, False, None),
+@pytest.mark.parametrize(("unrelated", "legacy_success", "run_state", "reason"), [
+    (1000, False, None, "capped"),
+    (999, False, None, "missing"),
+    (1000, True, None, "capped"),
+    (999, False, "success", "capped"),
+    (999, True, "failure", "failure"),
+    (100, True, None, None),
 ])
-def test_readiness_at_check_suite_limit(gh: FakeGh, monkeypatch, unrelated, legacy_success, check_failure, reason):
+def test_readiness_at_check_suite_limit(gh: FakeGh, unrelated, legacy_success, run_state, reason):
     gh.respond("api graphql", threads_json())
     statuses = [{"context": "required-ci", "state": "success"}] if legacy_success else []
     runs = [check_run("success", name="unrelated", check_suite={"id": suite})
             for suite in range(2, unrelated + 2)]
-    if check_failure:
-        runs.append(failed_check(name="required-ci", check_suite={"id": 1}))
+    if run_state:
+        runs.append(check_run(run_state, name="required-ci", check_suite={"id": 1}))
     arm_check_pages(gh, *({"check_runs": runs[i:i + 100]} for i in range(0, len(runs) + 1, 100)),
                     statuses=(statuses,))
     result = readiness(required_ci=("required-ci",))
-
-    reasons = {
-        "suite limit": f"cannot determine required check 'required-ci' on {HEAD[:12]}: GitHub's 1,000-suite limit",
-        "missing": f"required check 'required-ci' missing on {HEAD[:12]}",
-        "failure": "required check 'required-ci' is failure",
-    }
     assert result.ready == (reason is None)
-    assert result.reasons == ((reasons[reason],) if reason else ())
+    assert list(result.checks.values()) == ([("required-ci", reason)] if reason else [])
 
 
 @pytest.mark.parametrize("changed_files,path,severity,live_head,anchor", [
