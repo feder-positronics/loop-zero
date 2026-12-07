@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote
@@ -200,12 +200,49 @@ def run_git_paths(argv: Sequence[str], *, cwd: Path, env_allowlist: Sequence[str
     return replace(done, stdout=done.stdout.removesuffix("\n"))
 
 
+class ProcessCancellation:
+    """Stop running process groups, including launches racing with cancellation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._processes: set[subprocess.Popen] = set()
+        self._stopped = False
+
+    @contextmanager
+    def track(self, process: subprocess.Popen):
+        with self._lock:
+            self._processes.add(process)
+            if self._stopped:
+                _kill_process(process)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._processes.remove(process)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopped = True
+            for process in self._processes:
+                if process.returncode is None:
+                    _kill_process(process)
+
+
+def _kill_process(process: subprocess.Popen) -> None:
+    if os.name == "posix":
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    else:
+        process.kill()
+
+
 def run(
     argv: Sequence[str], *, cwd: Path | str, env_allowlist: Sequence[str],
     extra_env: Mapping[str, str] | None = None, timeout: float,
     merge_output: bool = False, input: str | None = None, encoding: str | None = None,
     preserve_newlines: bool = False, tail_chars: int | None = None, graceful_interrupt: bool = False,
     pass_fds: tuple[int, ...] = (), tail_secrets: Sequence[str] | None = None,
+    cancellation: ProcessCancellation | None = None,
 ) -> Completed:
     """Run directly with a filtered environment and capture the exit code.
 
@@ -228,7 +265,7 @@ def run(
             stderr=subprocess.STDOUT if merge_output else subprocess.PIPE,
             encoding=None if preserve_newlines else encoding, errors=None if preserve_newlines else "replace",
             pass_fds=pass_fds, start_new_session=os.name == "posix",
-        ) as proc:
+        ) as proc, (cancellation.track(proc) if cancellation else nullcontext()):
             try:
                 stdout, stderr = (proc.communicate(stdin, timeout=timeout) if tail_chars is None
                                   else (_read_output_tail(proc, tail_chars, timeout, tail_secrets), ""))
@@ -239,11 +276,7 @@ def run(
                             os.killpg(proc.pid, signal.SIGTERM)
                             proc.wait(timeout=5)
                 finally:
-                    if os.name == "posix":
-                        with suppress(ProcessLookupError):
-                            os.killpg(proc.pid, signal.SIGKILL)
-                    else:
-                        proc.kill()
+                    _kill_process(proc)
                     # Popen's context exit can skip reaping after KeyboardInterrupt.
                     proc.wait()
                 raise
