@@ -16,13 +16,9 @@ INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
 
 def target(path):
     with path.open("rb") as stream:
-        config = tomllib.load(stream)
-    unknown = config.keys() - {"staffing"}
-    if unknown:
-        raise ValueError(f"unknown top-level staffing keys: {', '.join(sorted(unknown))}")
-    table = config.get("staffing", {})
-    if not isinstance(table, dict) or set(table) - set(DEFAULT_TARGET):
-        raise ValueError(f"staffing accepts only {', '.join(DEFAULT_TARGET)}")
+        table = (config := tomllib.load(stream)).pop("staffing", {})
+    if config or not isinstance(table, dict) or set(table) - DEFAULT_TARGET.keys():
+        raise ValueError(f"expected only [staffing] with {', '.join(DEFAULT_TARGET)}")
     result = {key: table.get(key, default) for key, default in DEFAULT_TARGET.items()}
     low, high, coordinator = result.values()
     if type(low) is not int or type(high) is not int or not 0 <= low <= high:
@@ -91,8 +87,7 @@ def repo_counts(row, total):
     counts = Counter(run["repo"].lower() for run in row.get("runs", []) if run.get("repo"))
     for repo, accounts in row.get("repo_live_runs", {}).items():
         counts[repo.lower()] = sum(count(n) for n in accounts.values())
-    unassigned = count(total - sum(counts.values()))
-    return dict(counts), unassigned
+    return dict(counts), count(total - sum(counts.values()))
 
 
 def binding_category(binding):
@@ -150,15 +145,10 @@ def delivery(path, repo, now):
     row = json_file(path)
     if row["repo"].lower() != repo:
         raise ValueError("workflow-health reading belongs to a different repository")
-    found = row.get("delivery")
-    if isinstance(found, dict):
-        reasons = found.get("incomplete_reasons")
-        if reasons is not None and not isinstance(reasons, list):
-            raise ValueError("expected incomplete_reasons to be a list")
     return {
         "generated_at": row["generated_at"],
         "age_seconds": age_seconds(row["generated_at"], now),
-        "delivery": found,
+        "delivery": row.get("delivery"),
         "unavailable_reason": row.get("reason"),
     }
 
@@ -229,13 +219,14 @@ def read_staffing(repo, config, fill, health, caps=None, *, previous=None, now=N
             unreadable["workflow_health_delivery"] = health_data["unavailable_reason"] or "no delivery data"
         elif found.get("complete") is False or found.get("status") == "unknown":
             reasons = found.get("incomplete_reasons") or ["delivery incomplete"]
-            unreadable["workflow_health_delivery"] = ", ".join(map(str, reasons))
+            unreadable["workflow_health_delivery"] = (
+                ", ".join(map(str, reasons)) if isinstance(reasons, list) else "invalid incomplete_reasons"
+            )
     live = None
-    if fill_data is not None:
-        if not fill_data["unassigned"] or repo in fill_data["exact_repo_counts"]:
-            live = fill_data["by_repo"].get(repo, 0)
-        if live is None:
-            unreadable["repo_count"] = "census has agents without repository attribution"
+    if fill_data is not None and (not fill_data["unassigned"] or repo in fill_data["exact_repo_counts"]):
+        live = fill_data["by_repo"].get(repo, 0)
+    elif fill_data is not None:
+        unreadable["repo_count"] = "census has agents without repository attribution"
     result = {
         "repo": repo,
         "generated_at": now.isoformat(),

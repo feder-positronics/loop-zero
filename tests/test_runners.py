@@ -693,31 +693,21 @@ def test_codex_classifies_errors_without_reading_command_output(monkeypatch, tmp
         runners._run(["codex"], cwd=tmp_path, prompt="", env_allowlist=(), timeout=60, family="codex")
 
 
-def test_review_runner_reports_missing_working_directory(tmp_path):
-    cwd = tmp_path / "missing"
-    with pytest.raises(runners.RunnerError) as raised:
-        runners._run(["/bin/true"], cwd=cwd, prompt="", env_allowlist=(), timeout=3, family="codex")
-    assert str(raised.value) == f"codex: working directory {cwd} does not exist"
-
-
 @pytest.mark.parametrize("family", ["claude", "codex"])
 @pytest.mark.parametrize("mode", ["missing", "nonexecutable", "shim-only", "shim-first", "ordinary"])
 def test_reviewer_binary_selection(fake_bin: Path, git_repo: Path, monkeypatch, family, mode) -> None:
-    shim = write_fake_tool(fake_bin, "ai-accounts", "exit 99")
     if mode.startswith("shim"):
-        (fake_bin / family).symlink_to(shim)
+        (fake_bin / family).symlink_to(write_fake_tool(fake_bin, "ai-accounts", "exit 99"))
     elif mode == "nonexecutable":
         write_fake_tool(fake_bin, family, "exit 99").chmod(0o644)
     real_dir = fake_bin / "versions"
     real_dir.mkdir()
     (fake_bin / "git").symlink_to("/usr/bin/git")
     if mode in {"shim-first", "ordinary"}:
-        real = _fake_review(real_dir, family)
-        real.rename(real_dir / "2.1.286")
-        real.symlink_to(real_dir / "2.1.286")
+        real = _fake_review(fake_bin if mode == "ordinary" else real_dir, family)
+        version = real.rename(real_dir / "2.1.286")
+        real.symlink_to(version)
         if mode == "ordinary":
-            (fake_bin / family).symlink_to(real_dir / "2.1.286")
-            real.unlink()
             write_fake_tool(real_dir, family, "exit 99")
     monkeypatch.setenv("PATH", f"{fake_bin}:{real_dir}:/usr/bin:/bin" if mode in {"shim-first", "ordinary"} else str(fake_bin))
     def guard(config, *args):  # Reject shim selection before any executable can run.
@@ -1001,11 +991,13 @@ def test_codex_approve(repo, fake_bin, tmp_path, fake_bwrap, monkeypatch):
     assert command[command.index("--output-last-message") + 1] == f"{SANDBOX_HOME}/last.json"
 
 
-def test_unknown_family_and_kind(tmp_path: Path) -> None:
+def test_review_startup_errors(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         _review("gemini", tmp_path)
     with pytest.raises(ValueError):
         review_with("claude", cwd=tmp_path, head="h", kind="full", diff="", task_text="")
+    with pytest.raises(FileNotFoundError, match=r"working directory .*missing does not exist"):
+        runners._run(["/bin/true"], cwd=tmp_path / "missing", prompt="", env_allowlist=(), timeout=3, family="codex")
 
 
 @pytest.mark.parametrize("finding", [

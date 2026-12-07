@@ -233,8 +233,6 @@ def _run(argv: list[str], *, cwd: Path, prompt: str,  # delivered on stdin
                          input=prompt, encoding="utf-8")
     except _proc.ToolMissing as exc:
         raise RunnerMissing(f"{family}: {argv[0]!r} not found on PATH") from exc
-    except FileNotFoundError as exc:
-        raise RunnerError(f"{family}: {exc}") from exc
     except _proc.ProcTimeout as exc:
         lines = _tail(exc.stderr.strip() or exc.stdout.strip()).splitlines()
         last_line = lines[-1] if lines else ""
