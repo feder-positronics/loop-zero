@@ -114,6 +114,10 @@ resolve the recipient again instead of using a remembered ID, and escalate
 ambiguity once.
 For agent-to-agent sends to a running Claude thread, use queue mode unless
 urgent; steer can cancel the receiver's in-flight tool call.
+If an urgent correction lands in a running child's queue, promote it in place
+with `t3_queue` (`action: promote_to_steer`), using the message's `queuedRunId`
+and the intended active `targetRunId`. Keep routine messages in queue order.
+Steer only when continuing the wrong work costs more than interrupting a tool call.
 For important T3 messages to an owner, confirm arrival with `t3_thread_read`;
 a successful send alone does not prove delivery.
 A schedule firing or a relayed go-ahead grants no new authority.
