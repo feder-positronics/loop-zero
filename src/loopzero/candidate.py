@@ -533,6 +533,6 @@ def _attest_candidate_once(  # noqa: C901 - candidate retry loop with one outcom
         current = _lookup_source(github_get, full_name, number)
         _require(_field(current.get("head"), "sha") == expected_sha,
                  f"source PR #{number} head changed during attestation")
-        _require(_source_fingerprint(current) == expected_fingerprint,
+        _require(current.get("mergeable") is True and _source_fingerprint(current) == expected_fingerprint,
                  f"source PR #{number} metadata changed during attestation", CandidateRaceError)
     return [{"number": number, "head_sha": sha} for number, (sha, _) in source_snapshots.items()]

@@ -416,9 +416,11 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
         def poll(repo, number):
             if number == 101:
                 source = values[f"/repos/{repo}/pulls/{number}"]
+                if case == "settled_mergeability":
+                    source["mergeable"] = True
                 if case == "poll_drift":
-                    source = source | {"labels": []}
-                return github.pr_from_rest(source | {"mergeable": None if case == "pending_mergeability" else True})
+                    source = source | {"labels": [], "mergeable": True}
+                return github.pr_from_rest(source)
             return pr_view(repo, number)
 
         monkeypatch.setattr(github, "pr_view", poll)
