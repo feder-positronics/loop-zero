@@ -31,11 +31,12 @@ Use the [acceptance evidence](reference.md#acceptance-evidence) and
 
 For complete acceptance, change the task template's `Refs #N` line to `Closes #N`,
 except for p0 owner orders and QA issues, which [keep `Refs`](../../../docs/DELEGATION.md#issue-closure-owners).
-Partial delivery keeps `Refs #N` and never closes the issue, including work needing
-post-merge observation. Inspect rendered descriptions and commit messages, since even negated closing
-prose can close issues. Verify merge/SHA and cleanup when merged, and actual
-issue state and closing reference. Unobservable required conditions remain open;
-a fix issue's post-merge observation is one clean run ([fix issues](../../../docs/BACKLOG.md#for-agents)).
+Keep `Refs #N` while acceptance is pending. Keep the issue open while actionable
+work remains. If only a scheduled observation remains after merge, apply the
+[backlog wait rules](../../../docs/BACKLOG.md#for-agents) to the issue. For fixes,
+the observation is one clean post-merge run. Inspect rendered descriptions and
+commit messages, since even negated closing prose can close issues. Verify
+merge/SHA, cleanup, issue state and closing reference.
 Follow the linked safeguards when [partial delivery auto-closes the issue](reference.md#premature-closure),
 for [findings after completed acceptance](reference.md#late-findings), and for
 [monitoring after shipped acceptance or deferred work](reference.md#monitoring-and-deferred-work).

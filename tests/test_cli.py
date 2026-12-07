@@ -2890,8 +2890,9 @@ def test_merge_wait_refuses_draft_during_wait(wt, gh, capsys, head, monkeypatch)
     arm_approved_pr(gh, head, wt, "pending", isDraft=False)
     gh.respond_pr_view(pr_json(headRefOid=head, isDraft=True))
     poll_clock(monkeypatch, after_sleep=lambda: arm_check_runs(gh, head, []))
-    expect_cli(capsys, 1, "merge", "--wait=60",
-               stderr="loopzero merge: PR #7 is still a draft; next: loopzero ready --wait\n")
+    (wt / "alternate config.toml").write_text(WORKFLOW)
+    expect_cli(capsys, 1, "--config", "alternate config.toml", "merge", "--wait=60",
+               stderr="loopzero merge: PR #7 is still a draft; next: loopzero '--config=alternate config.toml' ready --wait\n")
     assert not any(is_ready_call(call) for call in gh.calls)
 
 
@@ -4202,36 +4203,34 @@ def test_status_names_base_workflow_for_invalid_pinned_checks(git_repo, monkeypa
     commit_file(git_repo, workflow.name, contents, "invalid base workflow")
     git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(git_repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-    contents = contents.replace("false", '["true"]')
-    for active in (contents, contents.replace('"example/repo"', "false")):
-        workflow.write_text(active)
+    for repo in ('"example/repo"', "false"):
+        workflow.write_text(contents.replace("false", '["true"]').replace('"example/repo"', repo))
         expect_cli(capsys, 1, "status", stderr_contains=("origin/main:workflow.toml: checks.commands must be an array",))
 
 
 def test_status_rejects_scratch_path_naming_worktree_root(git_repo, monkeypatch, capsys):
     monkeypatch.chdir(git_repo)
-    bad_config = git_repo / "bad.toml"
-    bad_config.write_text('[repo]\nname = "example/repo"\n[checks]\nscratch = ["./"]\n')
-
-    _, err = expect_cli(capsys, 1, "--config", "bad.toml", "status")
-    assert "bad.toml: checks.scratch entries must be relative, got './'" in err
-
-    bad_config.write_text(bad_config.read_text().replace('"./"', '"./.venv"'))
+    bad_config, workflow = git_repo / "bad.toml", '[repo]\nname = "example/repo"\n[checks]\nscratch = ["{scratch}"]\n'
+    bad_config.write_text(workflow.format(scratch="./"))
+    expect_cli(capsys, 1, "--config", "bad.toml", "status",
+               stderr_contains=("bad.toml: checks.scratch entries must be relative, got './'",))
+    bad_config.write_text(workflow.format(scratch="./.venv"))
     assert config.load(bad_config).scratch == ("./.venv",)
 
 
-def test_status_full(wt: Path, gh: FakeGh, capsys, git_calls, head) -> None:
+@pytest.mark.parametrize("state", ["OPEN", "MERGED", "CLOSED"])
+def test_status_full(wt: Path, gh: FakeGh, capsys, git_calls, head, state) -> None:
     gh.respond_pr_list([])
-    out, _ = expect_cli(capsys, 0, "status")
-    assert_contains(out, "branch:   lz/t1", f"head:     {head}", "dirty:    no",
-                    "pr:       none (commit changes, then open with `loopzero pr` before a long check)")
-    arm_approved_pr(gh, head, wt, "pending")
+    expect_cli(capsys, 0, "status", stdout_contains=("branch:   lz/t1", f"head:     {head}", "dirty:    no",
+                    "pr:       none (commit changes, then open with `loopzero pr` before a long check)"))
+    arm_approved_pr(gh, head, wt, "pending", state=state, isDraft=state == "OPEN")
     (wt / "scratch").write_text("x")
     git_calls.clear()
-    out, _ = expect_cli(capsys, 0, "status", stdout_contains=("dirty:    yes",))
+    reason = "required check 'checks' is pending" if state == "OPEN" else f"PR #7 is {state}, not open"
+    expect_cli(capsys, 0, "status", stdout_endswith=f"ready:    no\n  - {reason}\n", stdout_contains=(
+        "dirty:    yes", f"pr:       #7 {URL} ({'draft' if state == 'OPEN' else 'ready'}, {state})",
+        f"review:   primary on {head[:12]} (approved)"))
     assert_one_workflow_read(git_calls)
-    assert_contains(out, f"pr:       #7 {URL} (draft, OPEN)", f"review:   primary on {head[:12]} (approved)")
-    assert "ready:    no" in out and "  - required check 'checks' is pending" in out
     assert sum(1 for c in gh.calls if c["argv"][:2] == reviews_key().split()[:2]) == 1
 
 
@@ -4290,6 +4289,7 @@ def test_gh_errors_are_one_line_on_stderr(wt: Path, gh: FakeGh, capsys) -> None:
 
 @pytest.mark.parametrize("args,diagnostic", [
     (("merge", "--cancel", "--wait"), "merge --cancel cannot be combined with --wait"),
+    (("merge", "--c"), "unrecognized arguments: --c"),
     *((("review", "--repost", option, "override"), f"--repost cannot be combined with {option}")
       for option in ("--model", "--effort")),
     *((("resolve", *args), 'resolve [<finding-id> "<reply>"]') for args in (("0b9b59e7",), ("0b9b59e7", "  "))),

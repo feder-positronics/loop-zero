@@ -70,8 +70,14 @@ def reopen_one(github, repo, number, now):
     if current["status"] not in {"overdue", "invalid"}:
         return False
     prefix, notice = reopen_notice(current)
+    wait_order = next(
+        ((comment["created_at"], comment["id"]) for comment in comments
+         if comment["html_url"] == current["wait_comment_url"]),
+        None,
+    )
     if not any(
-        (comment["body"] == notice or (
+        (wait_order is None or (comment["created_at"], comment["id"]) > wait_order)
+        and (comment["body"] == notice or (
             current["status"] == "overdue" and comment["body"].startswith(prefix)
         )) and github.trusted(repo, comment)
         for comment in comments

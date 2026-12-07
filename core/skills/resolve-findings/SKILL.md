@@ -12,9 +12,10 @@ commit or unsupported. Follow the contract's [findings rule](../../CONTRACT.md#f
 
 Fix valid blocking findings within commissioned scope or hand off bounded repairs
 and validation through [response handoff](reference.md#response-handoff).
-Use `loopzero resolve <id> "<fix commit or evidence-backed reason>"` in-thread:
-resolve factual rejections now and fixes after verification on the pushed head,
-before readiness and merge. Post only the disposition for security defects.
+For inline findings, use `loopzero resolve <id> "<fix commit or evidence-backed reason>"`.
+Resolve factual rejections now and verified fixes on the pushed head before readiness
+and merge. For blockers in the review body, follow the
+[contract's reviewed-fix route](../../CONTRACT.md#the-six-steps). Post only the disposition for security defects.
 If a finding cites outdated acceptance, verify the authorized criteria against
 the current head and resolve the mistaken premise with that evidence.
 Requester-reserved, irreversible or acceptance/scope/cost changes and external
