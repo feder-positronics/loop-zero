@@ -693,6 +693,13 @@ def test_codex_classifies_errors_without_reading_command_output(monkeypatch, tmp
         runners._run(["codex"], cwd=tmp_path, prompt="", env_allowlist=(), timeout=60, family="codex")
 
 
+def test_review_runner_reports_missing_working_directory(tmp_path):
+    cwd = tmp_path / "missing"
+    with pytest.raises(runners.RunnerError) as raised:
+        runners._run(["/bin/true"], cwd=cwd, prompt="", env_allowlist=(), timeout=3, family="codex")
+    assert str(raised.value) == f"codex: working directory {cwd} does not exist"
+
+
 @pytest.mark.parametrize("family", ["claude", "codex"])
 @pytest.mark.parametrize("mode", ["missing", "nonexecutable", "shim-only", "shim-first", "ordinary"])
 def test_reviewer_binary_selection(fake_bin: Path, git_repo: Path, monkeypatch, family, mode) -> None:

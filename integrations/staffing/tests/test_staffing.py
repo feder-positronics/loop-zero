@@ -126,6 +126,26 @@ def test_unknown_staffing_key_and_incomplete_delivery(sources):
     assert "config" in result["unreadable"]
 
 
+def test_misspelled_staffing_table_makes_assessment_unknown(sources):
+    sources[0].write_text("[stafing]\nmin = 0\nmax = 25\n", encoding="utf-8")
+    result = read_staffing(REPO, *sources)
+    assert result["running"] == 20
+    assert result["status"] == "unknown"
+    assert "stafing" in result["unreadable"]["config"]
+
+
+def test_malformed_delivery_reasons_preserve_census(sources):
+    sources[2].write_text(json.dumps({
+        "repo": REPO, "generated_at": "2026-12-05T05:30:00Z",
+        "delivery": {"complete": False, "incomplete_reasons": 1},
+    }), encoding="utf-8")
+    result = read_staffing(REPO, *sources)
+    assert result["running"] == 20
+    assert result["status"] == "below"
+    assert result["workflow_health"] is None
+    assert "incomplete_reasons" in result["unreadable"]["workflow_health"]
+
+
 @pytest.mark.parametrize("caps", ['"value":"25"}}}', '"value":25}},"updated":"yesterday"}', '"value":25}},"updated":17}'])
 def test_malformed_fallback_cap_is_reported(sources, caps):
     sources[3].write_text('{"accounts":{"codex-main":{' + caps, encoding="utf-8")

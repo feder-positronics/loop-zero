@@ -16,7 +16,11 @@ INPUT_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError)
 
 def target(path):
     with path.open("rb") as stream:
-        table = tomllib.load(stream).get("staffing", {})
+        config = tomllib.load(stream)
+    unknown = config.keys() - {"staffing"}
+    if unknown:
+        raise ValueError(f"unknown top-level staffing keys: {', '.join(sorted(unknown))}")
+    table = config.get("staffing", {})
     if not isinstance(table, dict) or set(table) - set(DEFAULT_TARGET):
         raise ValueError(f"staffing accepts only {', '.join(DEFAULT_TARGET)}")
     result = {key: table.get(key, default) for key, default in DEFAULT_TARGET.items()}
@@ -146,10 +150,15 @@ def delivery(path, repo, now):
     row = json_file(path)
     if row["repo"].lower() != repo:
         raise ValueError("workflow-health reading belongs to a different repository")
+    found = row.get("delivery")
+    if isinstance(found, dict):
+        reasons = found.get("incomplete_reasons")
+        if reasons is not None and not isinstance(reasons, list):
+            raise ValueError("expected incomplete_reasons to be a list")
     return {
         "generated_at": row["generated_at"],
         "age_seconds": age_seconds(row["generated_at"], now),
-        "delivery": row.get("delivery"),
+        "delivery": found,
         "unavailable_reason": row.get("reason"),
     }
 
