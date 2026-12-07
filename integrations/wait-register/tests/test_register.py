@@ -109,7 +109,8 @@ class MemoryGitHub:
 
     def comment(self, repo, number, body):
         self.posts.append(body)
-        self.comments(repo, number).append(comment(len(self.posts) + 1, body))
+        comments = self.comments(repo, number)
+        comments.append(comment(max(item["id"] for item in comments) + 1, body))
 
     def reopen(self, repo, number):
         self.issue(repo, number)["state"] = "open"
@@ -162,6 +163,11 @@ def test_reopen_dry_run_and_retry_after_failed_patch(monkeypatch, capsys, line, 
     assert github.posts == [notice]
     assert github.issue(REPOS[0], 123)["state"] == "open"
     assert github.issue(REPOS[0], 123)["labels"] == ISSUE["labels"]
+    github.issue(REPOS[0], 123)["state"] = "closed"
+    github.comments(REPOS[0], 123).append(comment(3, line.replace("Watch", "Ops")))
+    reopen_overdue(github, entries, NOW, dry_run=False)
+    assert github.posts == [notice, notice.replace("owner Watch", "owner Ops")]
+    assert github.issue(REPOS[0], 123)["state"] == "open"
 
 
 def test_reopen_continues_past_a_failing_issue():

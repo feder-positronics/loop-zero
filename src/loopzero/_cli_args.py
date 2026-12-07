@@ -44,7 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         "ready", help="compute readiness and mark the PR ready; --wait polls required checks"
     )
     merge = sub.add_parser(
-        "merge", help="recheck readiness, merge and clean up; --wait waits for checks and landing"
+        "merge", allow_abbrev=False, help="recheck readiness, merge and clean up; --wait waits for checks and landing"
     )
     for waiter, what in ((ready, "required checks on this head"), (merge, "required checks and the landed merge")):
         waiter.add_argument(
