@@ -95,9 +95,8 @@ def test_concurrent_mints_share_one_remaining_promise(policy, tmp_path):
     lease.close()
 
 
-@pytest.mark.parametrize("lease_lane", ["secret-free", "other-lane"])
+@pytest.mark.parametrize("lease_lane", ["secret-free", "background"])
 def test_busy_broker_replaces_its_idle_promise(policy, tmp_path, lease_lane):
-    policy.write_text(POLICY + "\n[lanes.other-lane.capacity]\ncores = 2\nmemory_mib = 20\n")
     directory = tmp_path / "leases"
     aliases = {"secret-free": "secret-free"}
     snapshot = {"memory_mib": 120, "slots": []}

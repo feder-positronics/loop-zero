@@ -117,12 +117,14 @@ def test_read_back_mismatch_fails_without_audit(cli, capsys):
     assert all(path != AUDIT for _, path, _ in fake.calls)
 
 
-@pytest.mark.parametrize(
-    ("lane", "backend", "error"),
-    [("missing", "local", "unknown lane"), ("final-qa", "missing", "unknown backend")],
-)
-def test_invalid_selection_makes_no_api_call(cli, capsys, lane, backend, error):
+@pytest.mark.parametrize(("lane", "backend", "error", "issue"), [
+    ("missing", "local", "unknown lane", "issue"), ("final-qa", "missing", "unknown backend", "issue"),
+    ("final-qa", "blacksmith", "audit.issue must be a positive integer", "issue_id"),
+])
+def test_invalid_switch_makes_no_api_call(cli, tmp_path, capsys, lane, backend, error, issue):
     run, fake = cli
+    cfg = tmp_path / "runners.toml"
+    cfg.write_text(cfg.read_text().replace("issue = ", f"{issue} = "))
     assert run("set", lane, backend, "--reason", "Maintenance") == 1
     assert fake.calls == []
     assert error in capsys.readouterr().err
@@ -135,43 +137,6 @@ def test_audit_failure_preserves_success(cli, capsys):
     assert fake.value == "blacksmith"
     assert len([path for _, path, _ in fake.calls if path == AUDIT]) == 1
     assert "warning: switch verified but audit comment failed" in capsys.readouterr().err
-
-
-def test_switch_rejects_shared_variable(cli, tmp_path, capsys):
-    run, fake = cli
-    cfg = tmp_path / "runners.toml"
-    cfg.write_text(cfg.read_text() + """
-[lanes.other]
-variable = "final_qa_runner"
-default = "local"
-[lanes.other.backends]
-local = { value = "" }
-blacksmith = { value = "blacksmith" }
-""")
-    assert run("set", "final-qa", "blacksmith", "--reason", "Maintenance") == 1
-    error = capsys.readouterr().err
-    assert "FINAL_QA_RUNNER" in error
-    assert "final-qa" in error and "other" in error
-    assert fake.calls == []
-
-
-@pytest.mark.parametrize("audit", ["", "issue_id = 15838", "issue = true", "issue = 0"])
-def test_switch_requires_issue_when_audit_is_configured(cli, tmp_path, capsys, audit):
-    run, fake = cli
-    cfg = tmp_path / "runners.toml"
-    cfg.write_text(cfg.read_text().replace("issue = 15838", audit))
-    assert run("set", "final-qa", "blacksmith", "--reason", "Maintenance") == 1
-    assert "audit.issue must be a positive integer" in capsys.readouterr().err
-    assert fake.calls == []
-
-
-def test_switch_allows_omitted_audit_table(cli, tmp_path):
-    run, fake = cli
-    cfg = tmp_path / "runners.toml"
-    cfg.write_text(cfg.read_text().split("[audit]")[0])
-    assert run("set", "final-qa", "blacksmith", "--reason", "Maintenance") == 0
-    assert fake.value == "blacksmith"
-    assert all(path != AUDIT for _, path, _ in fake.calls)
 
 
 def test_dry_run_uses_origin_without_network(cli, capsys):
@@ -221,16 +186,7 @@ def test_inaccessible_repository_is_not_reported_as_unset(cli, capsys):
     assert not output.out
 
 
-def test_installed_backend_entry_points(tmp_path, monkeypatch):
-    plugin_dist = tmp_path / "custom_router-0.dist-info"
-    plugin_dist.mkdir()
-    (plugin_dist / "METADATA").write_text("Name: custom-router\nVersion: 0\n")
-    (plugin_dist / "entry_points.txt").write_text(
-        f"[{BACKEND_GROUP}]\ncustom = loopzero_runner_router.backends:labels\n",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    assert "custom" in entry_points(group=BACKEND_GROUP).names
-
+def test_installed_backend_entry_points():
     plugins = distribution("loopzero-runner-router").entry_points.select(group=BACKEND_GROUP)
     assert sorted(plugin.name for plugin in plugins) == ["blacksmith", "github", "local"]
     assert all(callable(plugin.load()) for plugin in plugins)

@@ -64,17 +64,13 @@ def read_config(path: Path) -> tuple[dict[str, Lane], int | None]:
     try:
         with path.open("rb") as file:
             data = tomllib.load(file)
-        # Capacity-only lanes share this file but carry no routing settings.
-        lanes = {
-            name: _read_lane(raw, path.parent) for name, raw in data["lanes"].items()
-            if raw.keys() - {"capacity"}
-        }
-        variable_owners = {}
-        for name, lane in lanes.items():
-            if lane.variable in variable_owners:
-                owner = variable_owners[lane.variable]
-                raise ValueError(f"lanes {owner!r} and {name!r} share Actions variable {lane.variable}")
-            variable_owners[lane.variable] = name
+        lanes, variable_owners = {}, {}
+        for name, raw in data["lanes"].items():
+            if raw.keys() - {"capacity"}:  # Skip capacity-only lanes.
+                lane = _read_lane(raw, path.parent)
+                if (owner := variable_owners.get(lane.variable)) is not None:
+                    raise ValueError(f"lanes {owner!r} and {name!r} share Actions variable {lane.variable}")
+                lanes[name], variable_owners[lane.variable] = lane, name
         issue = data.get("audit", {}).get("issue")
         if "audit" in data and (type(issue) is not int or issue < 1):
             raise ValueError("audit.issue must be a positive integer")
