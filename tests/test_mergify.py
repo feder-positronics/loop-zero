@@ -172,6 +172,38 @@ def test_queue_attempt_trusts_same_head_request_from_another_writer(monkeypatch)
         assert mergify.queue_attempt("acme/widgets", 7, head, "main") == mergify.QueueAttempt(*expected), (actor, later)
 
 
+def test_queue_attempt_cannot_establish_absence_when_writer_lookup_is_unavailable(monkeypatch):
+    head = "a" * 40
+    body = f"@mergifyio queue\n\n<!-- loopzero:mergify-request head={head} queue=main -->"
+    monkeypatch.setattr(github, "login", lambda **_: "owner")
+    monkeypatch.setattr(github, "paged", lambda *_: [{"id": 101, "body": body, "user": {"login": "writer"}}])
+    monkeypatch.setattr(github, "api_get", Mock(side_effect=[
+        {"permission": "write"}, github.GhUnavailable(("gh",), "HTTP 503"),
+    ]))
+
+    assert mergify.queue_attempt("acme/widgets", 7, head, "main").requested
+    with pytest.raises(github.GhUnavailable, match="HTTP 503"):
+        mergify.queue_attempt("acme/widgets", 7, head, "main")
+
+
+def test_null_success_payload_cannot_establish_absent_membership(request_log):
+    request_log(None)
+    with pytest.raises(mergify.MergifyError, match="null"):
+        mergify.membership("acme/widgets", 7, "main")
+
+
+def test_queue_attempt_uses_latest_report_when_update_times_match(monkeypatch):
+    updated_at = "2026-12-07T01:02:03Z"
+    bot = {"login": "mergify[bot]"}
+    monkeypatch.setattr(github, "login", lambda **_: "owner")
+    monkeypatch.setattr(github, "paged", lambda *_: [
+        {"id": 101, "updated_at": updated_at, "user": bot, "body": "### ⏳ Waiting for queue conditions"},
+        {"id": 102, "updated_at": updated_at, "user": bot, "body": "Entered the queue"},
+    ])
+
+    assert mergify.queue_attempt("acme/widgets", 7, "a" * 40, "main").admission is None
+
+
 @pytest.mark.parametrize(("writer", "body"), [
     (mergify.request, "@mergifyio queue\n\n<!-- loopzero:mergify-request head=abc queue=main -->"),
     (mergify.mark_confirmed, "<!-- loopzero:mergify-confirmed head=abc queue=main -->"),

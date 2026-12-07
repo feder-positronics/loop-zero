@@ -125,14 +125,20 @@ def api_get(repo: str, suffix: str, deadline: float | None = None) -> object | N
         return _read_queue(_api_request(repo, suffix), deadline)
 
 
+def _queue_payload(request: urllib.request.Request) -> object:
+    with _open(request) as response:
+        payload = json.load(response)
+    github.read_timeout(0)
+    if payload is None:
+        raise MergifyError("Mergify queue lookup returned JSON null")
+    return payload
+
+
 def _read_queue(request: urllib.request.Request, deadline: float | None) -> object | None:
     for retry in (True, False):
         wait = None
         try:
-            with _open(request) as response:
-                payload = json.load(response)
-            github.read_timeout(0)
-            return payload
+            return _queue_payload(request)
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 return None
@@ -355,11 +361,16 @@ def _pytest_node(node: str, suffix: str) -> str:
     return node + suffix[:fallback] if fallback else ""
 
 
+def _latest_report(comments: list[dict]) -> dict:
+    return max((item for item in comments if _author(item) == "mergify[bot]"
+                and type(item.get("id")) is int and item["id"] > 0),
+               key=lambda item: (_updated_at(item), item["id"]), default={})
+
+
 def _departure(comments: list[dict], repo: str, number: int, head: str, queue: str, login: str) -> tuple[Departure | None, dict]:
     """Return the current departure or the later command that superseded it."""
     comments = [item for item in comments if type(item.get("id")) is int and item["id"] > 0]
-    latest = max((item for item in comments if _author(item) == "mergify[bot]"),
-                 key=lambda item: (_updated_at(item), item["id"]), default={})
+    latest = _latest_report(comments)
     body = str(latest.get("body") or "")
     payload = body.partition("-*- Mergify Payload -*-\n")[2].partition("\n-*- Mergify Payload End -*-")[0]
     with suppress(json.JSONDecodeError):
@@ -417,10 +428,13 @@ class QueueAttempt:
 
 
 def _verified_writer(repo: str, author: str | None) -> bool:
-    with suppress(github.GhError):
+    try:
         permission = github.api_get(f"repos/{repo}/collaborators/{quote(author, safe='')}/permission") if isinstance(author, str) else None
         return isinstance(permission, dict) and permission.get("permission") in ("write", "maintain", "admin")
-    return False
+    except github.GhUnavailable:
+        raise
+    except github.GhError:
+        return False
 
 
 def queue_attempt(repo: str, number: int, head: str, queue: str) -> QueueAttempt:
@@ -439,7 +453,7 @@ def queue_attempt(repo: str, number: int, head: str, queue: str) -> QueueAttempt
         if same_request:
             requested, requested_at = True, str(item.get("created_at") or "")
         confirmed = (author == login and _marker(CONFIRMED, head, queue) in lines) or (confirmed and not requeue)
-    latest = max((item for item in comments if _author(item) == "mergify[bot]"), key=_updated_at, default={})
+    latest = _latest_report(comments)
     report = None
     if (_updated_at(latest) >= requested_at and type(report_id := latest.get("id")) is int and report_id > 0
             and "### ⏳ Waiting for queue conditions" in str(latest.get("body") or "").splitlines()):

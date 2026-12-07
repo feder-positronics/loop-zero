@@ -59,7 +59,7 @@ def status(*, lineage="stacked", extra_source=None, candidate_id="candidate") ->
 
 def pull(number: int, sha: str) -> dict:
     return {
-        "number": number, "state": "open", "draft": False,
+        "number": number, "state": "open", "draft": False, "mergeable": True,
         "body": f"source {number}", "head": {"sha": sha},
         "base": {"ref": "main", "repo": {"id": 7, "full_name": "owner/repo"}},
     }
@@ -113,6 +113,20 @@ def test_attests_nested_candidate_and_transitive_parent_sources() -> None:
     sources = run_attestation(source_policy=seen)
     assert sources == expected_sources((101, "1" * 40), (102, "2" * 40))
     assert [args[0] for args, _ in seen.call_args_list] == [101, 102]
+
+
+def test_attestation_retries_when_final_mergeability_is_unknown():
+    values = payloads(event())
+    mergeability = Mock(side_effect=[True, None, True, True])
+
+    def get(path):
+        source = deepcopy(values[path])
+        if path == pull_path(101):
+            source["mergeable"] = mergeability()
+        return source
+
+    assert run_attestation(github_get=get) == expected_sources((101, "1" * 40), (102, "2" * 40))
+    assert mergeability.call_count == 4
 
 
 @pytest.mark.parametrize("location,replacement,diagnostic", [

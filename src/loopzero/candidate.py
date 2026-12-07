@@ -535,4 +535,6 @@ def _attest_candidate_once(  # noqa: C901 - candidate retry loop with one outcom
                  f"source PR #{number} head changed during attestation")
         _require(_source_fingerprint(current) == expected_fingerprint,
                  f"source PR #{number} metadata changed during attestation", CandidateRaceError)
+        _require(current.get("mergeable") is True,
+                 f"source PR #{number} mergeability is not confirmed", CandidateRaceError)
     return [{"number": number, "head_sha": sha} for number, (sha, _) in source_snapshots.items()]
