@@ -157,17 +157,21 @@ def test_listener_limits_cap_memory_even_when_cores_are_available(config):
 
 def test_routing_and_capacity_share_one_file(tmp_path):
     path = tmp_path / "runners.toml"
-    path.write_text(DANIO + """
+    routing = """
 [lanes.final-qa]
 variable = "FINAL_QA_RUNNER"
 default = "local"
 [lanes.final-qa.backends.local]
 value = ""
 labels = ["self-hosted"]
-""")
-    lanes, _ = read_config(path)
-    assert list(lanes) == ["final-qa"]
+"""
+    path.write_text(DANIO + routing)
+    lanes, audit = read_config(path)
+    assert (list(lanes), audit) == (["final-qa"], None)
     assert read_capacity_config(path).lanes["final-qa"].reserve_jobs == 3
+    path.write_text(DANIO + routing + routing.replace("final-qa", "other").replace("FINAL_QA_RUNNER", "final_qa_runner"))
+    with pytest.raises(ValueError, match=r"'final-qa' and 'other'.*FINAL_QA_RUNNER"):
+        read_config(path)
 
 
 @pytest.mark.parametrize(("host", "lane", "error"), [("other", "light", "host other"), ("danio-3", "gpu", "lane gpu")])
