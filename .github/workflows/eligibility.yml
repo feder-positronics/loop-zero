@@ -3,7 +3,7 @@ run-name: "${{ inputs.pr && format('Refresh eligibility for PR #{0}', inputs.pr)
 # Use the trusted checkout in loop-zero itself so landed publisher fixes take
 # effect immediately. Consumer repositories install the same upstream pin.
 env:
-  LOOPZERO_PUBLISHER: ${{ github.repository == 'feder-positronics/loop-zero' && '.' || 'git+https://github.com/feder-positronics/loop-zero@442c40104731c4aa396ed56886248c1024cb4b3d' }}
+  LOOPZERO_PUBLISHER: ${{ github.repository == 'feder-positronics/loop-zero' && '.' || 'git+https://github.com/feder-positronics/loop-zero@2a7d6bc5375eb5a6e2fdbcb85dce6db4e48300ad' }}
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, edited, ready_for_review, converted_to_draft, labeled, unlabeled]
