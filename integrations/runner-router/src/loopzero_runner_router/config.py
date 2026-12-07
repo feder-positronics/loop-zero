@@ -69,8 +69,14 @@ def read_config(path: Path) -> tuple[dict[str, Lane], int | None]:
             name: _read_lane(raw, path.parent) for name, raw in data["lanes"].items()
             if raw.keys() - {"capacity"}
         }
+        variable_owners = {}
+        for name, lane in lanes.items():
+            if lane.variable in variable_owners:
+                owner = variable_owners[lane.variable]
+                raise ValueError(f"lanes {owner!r} and {name!r} share Actions variable {lane.variable}")
+            variable_owners[lane.variable] = name
         issue = data.get("audit", {}).get("issue")
-        if issue is not None and (type(issue) is not int or issue < 1):
+        if "audit" in data and (type(issue) is not int or issue < 1):
             raise ValueError("audit.issue must be a positive integer")
     except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError) as exc:
         raise ValueError(f"{path}: {exc}") from exc

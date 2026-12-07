@@ -31,7 +31,7 @@ def usage(config, snapshot, leases, aliases, background):
     idle = Counter()
     busy = Counter()
     jobs = Counter()
-    slots = {}
+    busy_identities = set()
     memory = snapshot["memory_mib"]
     for row in snapshot["slots"]:
         lane = aliases.get(row["label"], background)
@@ -42,12 +42,12 @@ def usage(config, snapshot, leases, aliases, background):
             raise ValueError("invalid busy charge")
         identity = row["identity"]
         if identity:
-            slots[identity] = lane
+            busy_identities.add(identity)
         busy[lane] += max(charge, config.lanes[lane].cores) if lane != background else charge
         jobs[lane] += 1
     for lane, identity in leases:
         # A lease from before a policy edit must not fail every admission.
-        if lane in config.lanes and slots.get(identity) != lane:
+        if lane in config.lanes and identity not in busy_identities:
             idle[lane] += 1
     unattributed_cores = busy.pop(background, 0) if background not in config.lanes else 0
     return HostUsage(
