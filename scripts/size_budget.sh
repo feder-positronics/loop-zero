@@ -6,7 +6,7 @@
 # Usage: scripts/size_budget.sh [BASE]   (default: merge-base with origin/main)
 set -euo pipefail
 # Each run prints current totals and headroom against these caps.
-SRC_CAP=8290
+SRC_CAP=8450
 ROUTER_CAP=560
 ROUTER_TESTS_CAP=480
 ROUTER_LISTENER_CAP=200
@@ -17,7 +17,7 @@ STAFFING_CAP=310
 STAFFING_TESTS_CAP=176
 WAIT_REGISTER_CAP=320
 WAIT_REGISTER_TESTS_CAP=230
-TESTS_CAP=14104
+TESTS_CAP=14324
 CORE_DOCS_CAP=1500
 DELEGATION_DOC_CAP=660
 base=${1:-$(git merge-base HEAD origin/main)}

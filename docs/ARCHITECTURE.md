@@ -113,6 +113,11 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    require a fresh check because their tails may have been cut before redaction.
    Between stages, a locally observed trusted plan change stops the check
    before it runs more obsolete commands. This read makes no network request.
+   A four-core slot can overlap two of IntelFlo's four affected integration
+   shards after the first shard publishes the selection and timings. Each
+   shard uses its own offline sandbox with two workers. The parent records
+   outcomes in stage order, waits for the group before running the retry
+   stage, and resumes incomplete receipts serially.
    Trusted-base commands remain authoritative;
    stale task trees need integration only when prerequisites are missing,
    preserving source-preserving queue eligibility for behind branches.
