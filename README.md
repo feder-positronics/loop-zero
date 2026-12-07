@@ -28,7 +28,7 @@ ownership and the contributor routine that keeps documentation current.
 | `loopzero review` | Run one Claude or Codex review on the exact head; post it and append its summary under Review. Exits 0 on approval, 5 on changes requested. |
 | `loopzero ready [--wait[=SECONDS]]` | Verify readiness and take the PR out of draft. Wait for required checks and mergeability on that head with `--wait`. |
 | `loopzero merge [--wait[=SECONDS]]` | Recheck readiness and merge. With `--wait`, wait for source checks, mergeability and verified landing before cleanup. |
-| `loopzero status` | Show task, PR, check and readiness state (details below). |
+| `loopzero status` | Show task and PR state, plus check and readiness details for open PRs. |
 | `loopzero resolve [<id> "<what changed>"]` | List open blocking findings, or reply to one and resolve its thread. |
 
 For a picture of the whole flow, see the [workflow diagrams](docs/WORKFLOW.md).

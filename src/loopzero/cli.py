@@ -34,11 +34,10 @@ CHECKS_FILE = Path(".loopzero") / "checks.json"
 GIT_TIMEOUT = 60.0
 RUNNER_FAILURES = (runners.RunnerMissing, runners.RunnerAuthFailed, runners.RunnerBadOutput)
 HANDLED = (LoopZeroError, OSError, ValueError)
-# Each readiness poll spends shared GitHub API quota.
-WAIT_INTERVAL, MISSING_RUN_GRACE = 30.0, 120.0
+WAIT_INTERVAL, MISSING_RUN_GRACE = 30.0, 120.0  # Readiness polls spend shared GitHub API quota.
 STALE_VERDICT_GRACE, MAX_REVIEW_CLOCK_SKEW = 900.0, 30.0
 PUSH_TIMEOUT = 600.0  # consumer pre-push hooks (lint, tests) routinely exceed GIT_TIMEOUT
-NEXT_WAIT = "next: loopzero ready --wait"  # named at the moment of need; agents hand-roll polls otherwise
+NEXT_WAIT = "next: loopzero ready --wait"
 _sleep = time.sleep
 OFFLINE_FAILURE_RE = re.compile(
     r"failed to fetch|dns error|network is unreachable|temporary failure in name resolution|"
@@ -1517,7 +1516,8 @@ def _check_reasons(readiness: github.Readiness, *states: str) -> dict[str, str]:
 
 def _refuse_merge_draft(args: argparse.Namespace, pr: github.PR) -> None:
     if args.command == "merge" and pr.state == "OPEN" and pr.is_draft:
-        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero ready --wait")
+        override = " " + shlex.quote(f"--config={args.config}") if args.config else ""
+        raise CliError(f"PR #{pr.number} is still a draft; next: loopzero{override} ready --wait")
 
 
 def _draft_checks_waiting(config: Config, pr: github.PR, readiness: github.Readiness) -> tuple[str, ...]:
@@ -2121,12 +2121,13 @@ def cmd_status(args: argparse.Namespace) -> int:
     if latest := next(reversed(markers), None):
         summary = f"{latest.kind} on {latest.head[:12]} ({latest.state.lower() or 'posted'})"
     _print_display(f"review:   {summary}")
-    readiness = (github.Readiness(False, ()) if problem else
+    terminal = (f"PR #{pr.number} is {pr.state}, not open",) if pr.state != "OPEN" else ()
+    readiness = (github.Readiness(False, terminal) if terminal or problem else
                  _readiness(wt, config, pr, head, reviews, diagnostics=True, dates=tuple(dates)))
     _print_display(f"ready:    {'yes' if readiness.ready else 'no'}")
     for reason in readiness.reasons:
         _print_display(f"  - {reason}")
-    if config.merge_strategy == "mergify" and pr.state == "OPEN" and pr.head_sha == head:
+    if config.merge_strategy == "mergify" and not terminal and pr.head_sha == head:
         _show_mergify_status(config, pr, readiness.ready)
     return 0
 
