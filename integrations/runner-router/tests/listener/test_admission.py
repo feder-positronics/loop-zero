@@ -95,18 +95,19 @@ def test_concurrent_mints_share_one_remaining_promise(policy, tmp_path):
     lease.close()
 
 
-def test_busy_broker_replaces_its_idle_promise(policy, tmp_path):
+@pytest.mark.parametrize("lease_lane", ["secret-free", "background"])
+def test_busy_broker_replaces_its_idle_promise(policy, tmp_path, lease_lane):
     directory = tmp_path / "leases"
     aliases = {"secret-free": "secret-free"}
     snapshot = {"memory_mib": 120, "slots": []}
 
-    def attempt(identity):
+    def attempt(identity, lane="secret-free"):
         return reserve(
-            directory, policy, "danio-3", "secret-free", identity,
+            directory, policy, "danio-3", lane, identity,
             lambda: snapshot, aliases, "background",
         )
 
-    _, first = attempt("first")
+    _, first = attempt("first", lease_lane)
     with first:
         snapshot["slots"].append({"identity": "first", "label": "secret-free", "cores": 1})
         verdict, second = attempt("second")

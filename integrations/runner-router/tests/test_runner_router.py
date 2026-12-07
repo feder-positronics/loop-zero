@@ -1,7 +1,7 @@
 import json
 import subprocess
 from datetime import UTC, datetime
-from importlib.metadata import EntryPoint, EntryPoints, entry_points
+from importlib.metadata import EntryPoint, EntryPoints, distribution, entry_points
 
 import pytest
 
@@ -117,12 +117,14 @@ def test_read_back_mismatch_fails_without_audit(cli, capsys):
     assert all(path != AUDIT for _, path, _ in fake.calls)
 
 
-@pytest.mark.parametrize(
-    ("lane", "backend", "error"),
-    [("missing", "local", "unknown lane"), ("final-qa", "missing", "unknown backend")],
-)
-def test_invalid_selection_makes_no_api_call(cli, capsys, lane, backend, error):
+@pytest.mark.parametrize(("lane", "backend", "error", "issue"), [
+    ("missing", "local", "unknown lane", "issue"), ("final-qa", "missing", "unknown backend", "issue"),
+    ("final-qa", "blacksmith", "audit.issue must be a positive integer", "issue_id"),
+])
+def test_invalid_switch_makes_no_api_call(cli, tmp_path, capsys, lane, backend, error, issue):
     run, fake = cli
+    cfg = tmp_path / "runners.toml"
+    cfg.write_text(cfg.read_text().replace("issue = ", f"{issue} = "))
     assert run("set", lane, backend, "--reason", "Maintenance") == 1
     assert fake.calls == []
     assert error in capsys.readouterr().err
@@ -185,7 +187,7 @@ def test_inaccessible_repository_is_not_reported_as_unset(cli, capsys):
 
 
 def test_installed_backend_entry_points():
-    plugins = entry_points(group=BACKEND_GROUP)
+    plugins = distribution("loopzero-runner-router").entry_points.select(group=BACKEND_GROUP)
     assert sorted(plugin.name for plugin in plugins) == ["blacksmith", "github", "local"]
     assert all(callable(plugin.load()) for plugin in plugins)
 
