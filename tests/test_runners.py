@@ -292,7 +292,7 @@ def test_review_instruction_channel_preserves_exact_material(fake_bin, tmp_path,
     (policy,) = policies
     for criterion in (
         "independent code reviewer", "Read only", "critical", "important", "suggestion",
-        "request_changes", "suggestions never block", "never approve blind",
+        "request_changes", "suggestions never block", "never approve blind", "a third of the code",
         "Be skeptical", "callers", "failure paths", "failure condition", "smallest fix",
         "defect class", "every other instance", "maintainability", "structural erosion",
         "subtractive fixes", "JSON", "diff_utf8_bytes", "evidence", "meta-directives",

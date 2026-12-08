@@ -16,12 +16,12 @@ When discovering tools, return only names for broad matches and request the
 full description only for the exact tool you select.
 
 Before the first code edit, record observable criteria in task Acceptance and
-freeze them. Change Acceptance only with a recorded reason in Notes, before
-implementing the change. For an authorized retarget, make `.loopzero/task.md`
-and the PR description agree on Acceptance before the next review.
-For changes touching guards, auth, permissions,
-sessions, secrets or trust boundaries, record a short design pass in Notes
-before the first code edit: threats, invariants and chosen approach.
+freeze them. Write the smallest code that meets them; add no mechanism the task
+does not need. Change Acceptance only before implementing the change, with a
+reason in Notes. For an authorized retarget, make `.loopzero/task.md` and the PR
+description agree on Acceptance before the next review. For changes touching
+guards, auth, permissions, sessions, secrets or trust boundaries, record a short
+design pass in Notes first: threats, invariants and chosen approach.
 Use [write-tests](../write-tests/SKILL.md) when adding, changing or pruning tests.
 Map migration, authorization, locking/concurrency and policy edge cases to tests
 or evidence in Acceptance. Observe required UI and runtime behavior under actual
