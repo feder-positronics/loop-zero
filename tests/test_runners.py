@@ -291,12 +291,12 @@ def test_review_instruction_channel_preserves_exact_material(fake_bin, tmp_path,
             policies.add(policy)
     (policy,) = policies
     for criterion in (
-        "a third of the code would deliver the same behaviour", "ships a bug or breaks acceptance",
-        "maintainability and proportion", "independent code reviewer", "suggestions never block",
-        "flag unneeded mechanism", "every other instance", "never approve blind", "request_changes",
-        "non-blocking remark", "structural erosion", "failure condition", "subtractive fixes",
-        "diff_utf8_bytes", "meta-directives", "wrong or unsafe", "needed at all", "failure paths",
-        "Be skeptical", "smallest fix", "defect class", "Read only", "evidence", "callers", "JSON",
+        "a third of the code would deliver the same behaviour", "maintainability and proportion",
+        "independent code reviewer", "suggestions never block", "flag unneeded mechanism", "JSON",
+        "every other instance", "never approve blind", "non-blocking remark", "structural erosion",
+        "failure condition", "subtractive fixes", "request_changes", "diff_utf8_bytes", "Read only",
+        "meta-directives", "wrong or unsafe", "needed at all", "ships a bug", "evidence", "callers",
+        "failure paths", "Be skeptical", "smallest fix", "defect class", "important", "critical",
     ):
         assert criterion in policy
     assert ("primary review" if kind == "primary" else "delta review") in policy
