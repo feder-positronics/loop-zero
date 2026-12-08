@@ -17,6 +17,8 @@ STAFFING_CAP=310
 STAFFING_TESTS_CAP=176
 WAIT_REGISTER_CAP=320
 WAIT_REGISTER_TESTS_CAP=230
+CODE_HEALTH_CAP=330
+CODE_HEALTH_TESTS_CAP=200
 TESTS_CAP=14324
 CORE_DOCS_CAP=1500
 DELEGATION_DOC_CAP=660
@@ -56,6 +58,8 @@ report staffing integrations/staffing/src "$STAFFING_CAP" '\.py$'
 report staffing_tests integrations/staffing/tests "$STAFFING_TESTS_CAP" '\.py$'
 report wait_register integrations/wait-register/src "$WAIT_REGISTER_CAP" '\.py$'
 report wait_register_tests integrations/wait-register/tests "$WAIT_REGISTER_TESTS_CAP" '\.py$'
+report code_health integrations/code-health/src "$CODE_HEALTH_CAP" '\.py$'
+report code_health_tests integrations/code-health/tests "$CODE_HEALTH_TESTS_CAP" '\.py$'
 report tests tests "$TESTS_CAP" '\.py$'
 report core_docs core "$CORE_DOCS_CAP" '\.md$'
 report delegation_doc docs/DELEGATION.md "$DELEGATION_DOC_CAP" '\.md$'

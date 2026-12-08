@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loopzero-code-health"
+version = "0.1.0"
+description = "Rank local repository cleanup candidates"
+readme = "README.md"
+requires-python = ">=3.14"
+
+[project.scripts]
+loopzero-code-health = "loopzero_code_health.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopzero_code_health"]
