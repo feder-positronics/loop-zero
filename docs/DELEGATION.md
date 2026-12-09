@@ -212,9 +212,10 @@ calls or output on the deliverable), including nested reviewers; report test-slo
 review, queue and hold waiters separately, excluding them from productive counts.
 Delegates waiting on a question or permission prompt are waiters, not productive work.
 
-**The coordinator decides.** Outside the contract's six
-[reserved classes](../core/CONTRACT.md#merge-authority), the coordinator decides
-and records the decision on the issue; it sends no notices to the decisions owner.
+**The coordinator decides.** Within existing commissions and grants and outside
+the contract's six [reserved classes](../core/CONTRACT.md#merge-authority), the
+coordinator, or an owner it commissions, decides and records the decision on the
+issue or PR; it sends no notices to the decisions owner.
 
 **Merge authority.** See the contract's [merge authority](../core/CONTRACT.md#merge-authority).
 
@@ -555,8 +556,8 @@ the coordinator must verify the copy and its one-field difference. Keep the
 producer as the base through primary review and any delta covering a merge
 of the producer. Retarget to main before the producer's `loopzero merge`
 deletes its branch. Take later producer updates by merging main. Once the
-producer lands, confirm the consumer is open against main and the CI trigger is supported.
-Restore the canonical configuration and [resume at `loopzero ready --wait`](../core/CONTRACT.md#the-six-steps).
+producer lands, confirm the consumer is open against main, restore the canonical
+configuration, fire the supported CI trigger, then [resume at `loopzero ready --wait`](../core/CONTRACT.md#the-six-steps).
 Follow the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority)
 and [review budget](../core/CONTRACT.md#review-budget).
 
