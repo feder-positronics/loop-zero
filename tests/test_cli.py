@@ -618,7 +618,7 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     before = len(gh.calls)
     expect_cli(capsys, 0, command)
     history = HISTORY_CALLS if command == "pr" else []
-    lookup = LOOKUP_CALLS if command == "pr" else [commit_pr_read(original_head), *LOOKUP_CALLS[1:]]
+    lookup = LOOKUP_CALLS[1:] if command == "pr" else [commit_pr_read(original_head), *LOOKUP_CALLS[1:]]
     assert [c["argv"][:2] for c in gh.calls[before:]] == history + lookup + LOOKUP_CALLS[-1:]
 
 
@@ -787,7 +787,7 @@ def test_malformed_live_markers_do_not_mask_check_verdict(
     gh.respond_pr_list([pr_json(headRefOid=head_of(wt), body=body)])
     out, _ = expect_cli(capsys, exit_code, command, stderr_contains=("malformed loopzero checks block", "PR description on GitHub"))
     history = HISTORY_CALLS if command == "pr" else []
-    calls = history + LOOKUP_CALLS if command == "pr" else [
+    calls = history + LOOKUP_CALLS[1:] if command == "pr" else [
         commit_pr_read(head_of(wt)), *LOOKUP_CALLS[1:], LOOKUP_CALLS[-1],
     ]
     assert [c["argv"][:2] for c in gh.calls] == calls
@@ -1463,7 +1463,7 @@ def test_pr_updates_existing_open_pr(wt, gh, capsys, corrupt_report, git_calls):
     _, err = expect_cli(capsys, 0, "pr", stdout=URL + "\n")
     assert not any(call[:2] == ["merge-base", "--is-ancestor"] for call in git_calls)
     assert ("warning: ignoring unreadable" in err) == corrupt_report
-    assert [c['argv'][:2] for c in gh.calls] == HISTORY_CALLS + [['api', f'repos/{REPO}/pulls/8']] + LOOKUP_CALLS + [['api', f'repos/{REPO}/pulls/7']] * 2
+    assert [c['argv'][:2] for c in gh.calls] == HISTORY_CALLS + [['api', f'repos/{REPO}/pulls/8']] + LOOKUP_CALLS[1:] + [['api', f'repos/{REPO}/pulls/7']] * 2
     assert_contains(gh.calls[-1]["--input"], "(no `loopzero check` run recorded)", "Live staging evidence")
 
 
