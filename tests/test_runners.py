@@ -57,9 +57,10 @@ def codex_context(head, base, patch, **fields):
                 diff_sha256=hashlib.sha256(patch_bytes).hexdigest()) | fields
 
 
-def _native_codex_result(head, *, repo="acme/widgets", number=7, publisher="bot", cwd="/synthetic/repo"):
+def _native_codex_result(head, *, repo="acme/widgets", number=7, publisher="bot", cwd="/synthetic/repo",
+                         session="native-session", index=1, chunks=1):
     """Synthetic native stream with explicit immutable commands, terminal and caller pins."""
-    base, session = "b" * 40, "native-session"
+    base = "b" * 40
     patch = "diff --git a/feature.py b/feature.py\n+corrected"
     payload = json.dumps(APPROVE)
     usage = {"input_tokens": 10, "output_tokens": 2}
@@ -75,7 +76,7 @@ def _native_codex_result(head, *, repo="acme/widgets", number=7, publisher="bot"
     ]
     settings = {"model": "gpt-6.2-astra", "effort": "medium"}
     context = codex_context(head, base, patch, repo=repo, pr=number, publisher=publisher,
-                            cwd=cwd, index=1, chunks=1, requested=settings)
+                            cwd=cwd, index=index, chunks=chunks, requested=settings)
     for field in ("fragment", "prompt", "policy", "source", "binary", "argv"):
         context[f"{field}_sha256"] = "1" * 64
     raw = json.dumps({
