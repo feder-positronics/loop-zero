@@ -25,7 +25,7 @@ from typing import Literal, cast
 from urllib.parse import quote
 
 from loopzero import runners
-from loopzero._proc import PROXY_ENV, SECRET_PATTERNS, Completed, ProcTimeout, ToolMissing, redact, run, secret_forms
+from loopzero._proc import PROXY_ENV, SECRET_PATTERNS, ProcTimeout, ToolMissing, redact, run, secret_forms
 from loopzero.runners import review_settings
 from loopzero.types import BLOCKING, Finding, LoopZeroError, ReviewResult, is_sha
 
@@ -541,14 +541,6 @@ def api_get(endpoint: str, **kwargs) -> object:
     return _gh_json("api", endpoint, conditional=True, **kwargs)
 
 
-def job_log(repo: str, job_id: str) -> Completed:
-    selected = _select_token(None, _read_scope.get(), True)
-    return run(["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs",
-                "--hostname", "github.com", "--allow-escape-sequences"], cwd=Path.cwd(), env_allowlist=GH_ENV,
-               extra_env={"GH_TOKEN": selected} if selected else None,
-               timeout=read_timeout(5), encoding="utf-8", merge_output=True, tail_chars=256 * 1024)
-
-
 def response_date(value: str) -> datetime | None:
     if _HTTP_DATE.fullmatch(value):
         with suppress(OverflowError, ValueError):
@@ -682,7 +674,7 @@ def remote_branch_sha(repo: str, branch: str) -> str | None:
                        "invalid remote branch SHA", full_sha=True)
 
 
-def _commit_branch_prs(repo: str, branch: str, head_sha: str | None = None) -> tuple[str, list[dict]]:
+def commit_branch_prs(repo: str, branch: str, head_sha: str | None = None) -> tuple[str, list[dict]]:
     sha = head_sha if head_sha is not None else remote_branch_sha(repo, branch)
     if sha is None:
         return "", []
@@ -711,9 +703,10 @@ def _confirm_branch_pr(repo: str, branch: str, endpoint: str, number: int, state
     return pr
 
 
-def pr_for_branch(repo: str, branch: str, *, open_only: bool = False, head_sha: str | None = None) -> PR | None:
+def pr_for_branch(repo: str, branch: str, *, open_only: bool = False, head_sha: str | None = None,
+                  associations: tuple[str, list[dict]] | None = None) -> PR | None:
     """Return the open PR, falling back to the most recent closed PR unless open_only."""
-    endpoint, matches = _commit_branch_prs(repo, branch, head_sha)
+    endpoint, matches = associations or commit_branch_prs(repo, branch, head_sha)
     newest = max((row for row in matches if row["state"] == "open"),
                  key=lambda row: (row["created_at"], row["number"]), default=None)
     if newest is not None:
@@ -753,10 +746,11 @@ def _closed_history_number(repo: str, branch: str, endpoint: str, row: dict,
     return number
 
 
-def merged_pr_for_branch(repo: str, branch: str, *, base: str | None = None) -> PR | None:
+def merged_pr_for_branch(repo: str, branch: str, *, base: str | None = None,
+                         associations: tuple[str, list[dict]] | None = None) -> PR | None:
     """Prove completion, or read the complete closed history before publication."""
     head = quote(f"{repo.split('/', 1)[0]}:{branch}", safe="")
-    commit_endpoint, matches = _commit_branch_prs(repo, branch)
+    commit_endpoint, matches = associations or commit_branch_prs(repo, branch)
     seen: set[int] = set()
     for page in range(101):
         if page == 0:
@@ -1045,7 +1039,7 @@ _RESOLVE_MUTATION = (
 def open_findings(repo: str, number: int,
                   publishers: tuple[str, ...]) -> list[tuple[str, str, Finding]]:
     """(marker id, thread id, finding) for resolve, omitting fallback-only locations."""
-    return [(parsed[0], node["id"], parsed[1]) for node in _review_threads(repo, number)
+    return [(parsed[0], node["id"], parsed[1]) for node in review_threads(repo, number)
             if (parsed := _parse_thread(node, None, publishers, keep_attachment=False))]
 
 
@@ -1093,7 +1087,7 @@ def resolve_finding(repo: str, number: int, finding_id: str, reply: str,
                     publishers: tuple[str, ...]) -> Finding:
     """Reply to a blocking finding, or resume an identical resolution."""
     with pr_lock(repo, number):
-        threads = _review_threads(repo, number, include_resolved=True)
+        threads = review_threads(repo, number, include_resolved=True)
         for node in sorted(threads, key=lambda node: not node.get("isResolved")):
             if (parsed := _parse_thread(node, None, publishers)) is None or parsed[0] != finding_id:
                 continue
@@ -1178,7 +1172,11 @@ def open_blocking_findings(
     repo: str, number: int, current_head: str | None, publishers: tuple[str, ...],
 ) -> list[Finding]:
     """Unresolved findings with a trusted first-line marker, filtering outdated heads when supplied."""
-    return [parsed[1] for node in _review_threads(repo, number)
+    return blocking_findings(review_threads(repo, number), current_head, publishers)
+
+
+def blocking_findings(threads: list[dict], current_head: str | None, publishers: tuple[str, ...]) -> list[Finding]:
+    return [parsed[1] for node in threads
             if (parsed := _parse_thread(node, current_head, publishers))]
 
 
@@ -1188,7 +1186,7 @@ def _pull_query(repo: str, number: int, query: str) -> tuple[str, ...]:
             "-f", f"name={name}", "-F", f"number={number}")
 
 
-def _review_threads(repo: str, number: int, *, include_resolved: bool = False) -> list[dict]:
+def review_threads(repo: str, number: int, *, include_resolved: bool = False) -> list[dict]:
     args = _pull_query(repo, number, _THREADS_QUERY)
     seen: set[str] = set()
     found: list[dict] = []
