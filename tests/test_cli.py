@@ -1756,13 +1756,6 @@ def arm_mergify_pr(wt, gh, conclusion="success", *, message="use mergify", **ove
     return head
 
 
-def assert_claude_review_material(fake_bin, head, kind, task, expected_diff):
-    header, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
-    assert json.loads(header) == dict(head=head, kind=kind, task_text=task, diff_utf8_bytes=len(expected_diff))
-    assert diff == expected_diff
-    return header, diff
-
-
 @pytest.mark.parametrize("kind,branch", [
     *(("primary", branch) for branch in TASK_BRANCHES), ("delta", "lz/t1"),
 ])
@@ -1789,7 +1782,9 @@ def test_review_posts_the_selected_scope(wt, gh, fake_bin, capsys, kind, branch,
     assert out.splitlines()[0].startswith("reviewer paths pinned to origin/main@")
     payload = posted_review(gh)
     assert payload["commit_id"] == head and marker(head, kind) in payload["body"]
-    _, diff = assert_claude_review_material(fake_bin, head, kind, task, expected_diff)
+    header, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
+    assert json.loads(header) == dict(head=head, kind=kind, task_text=task, diff_utf8_bytes=len(expected_diff))
+    assert diff == expected_diff
     if primary:
         assert out.splitlines()[-1] == (
             f"primary review by claude on {head[:12]}: request_changes "
@@ -4025,14 +4020,12 @@ def test_mergify_admission_rechecks_only_the_selected_pr(wt, gh, capsys, monkeyp
     assert calls.count(detail.split()) == 2
     if outcome == "merged":
         assert (code, err) == (0, "") and out.splitlines()[-1] == merged_sha
-        assert not wt.exists()
     elif outcome == "open":
         assert (code, err) == (3 if wait else 0, "")
-        assert wt.exists()
     else:
         diagnostic = {"changed": "head changed", "closed": "closed without", "invalid": "invalid PR"}
         assert code == 1 and diagnostic[outcome] in err
-        assert wt.exists()
+    assert wt.exists() == (outcome != "merged")
 
 
 @pytest.mark.parametrize("admission_expires", [True, False], ids=["admission-expiry", "landing-budget"])
