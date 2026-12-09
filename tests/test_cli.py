@@ -3404,9 +3404,10 @@ def test_ready_transition_immediate_green_is_best_effort(wt, gh, capsys, head, b
 def test_ready_wait_review_failure_freshness(
     wt: Path, gh: FakeGh, capsys, monkeypatch, name, pending, age, new_failure, wait, expected, waited, head,
 ) -> None:
-    (wt / "workflow.toml").write_text(WORKFLOW.replace('["checks"]', json.dumps([name])))
     current, earlier = "12:00:00Z", "11:59:59Z"
     refresh = name == "Loop-zero Eligibility" and new_failure == "server-old-review"
+    required = [name, "checks"] if refresh else [name]
+    (wt / "workflow.toml").write_text(WORKFLOW.replace('["checks"]', json.dumps(required)))
     expected, waited = (0, True) if refresh else (expected, waited)
     if refresh:
         gh.respond(f"api {ELIGIBILITY_DISPATCH.removesuffix('/dispatches')}/runs?event=workflow_dispatch&branch=main&per_page=100", {"workflow_runs": [{"display_title": "Refresh eligibility for PR #7", "status": "queued"}]})
@@ -3439,12 +3440,12 @@ def test_ready_wait_review_failure_freshness(
     else:
         runs = [{"name": name, "status": "in_progress", "started_at": pending_at}] if pending else []
         statuses = [{"context": name, "state": "failure", "created_at": failed_at}]
-    arm_check_runs(gh, head, runs)
+    arm_check_runs(gh, head, [*runs, {"name": "checks", "conclusion": "skipped"}] if refresh else runs)
     status_key = f"api repos/{REPO}/commits/{head}/statuses"
     gh.respond(status_key, statuses)
     def advance():
         if expected == 0 and (age != 300 or len(clock.sleeps) > 1):
-            arm_check_runs(gh, head, [{"name": name, "conclusion": "success"}])
+            arm_check_runs(gh, head, [{"name": check, "conclusion": "success"} for check in required])
             gh.respond(status_key, [{"context": name, "state": "success"}])
     clock = poll_clock(monkeypatch, after_sleep=advance)
     monkeypatch.setattr(cli.time, "time", lambda: start + clock.now)

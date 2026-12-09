@@ -362,18 +362,16 @@ def test_invalid_review_evidence_is_rejected(published_native, mutation):
         assert (found is not None) is (mutation == "after_prose")
 
 
-@pytest.mark.parametrize("valid,diagnostic", [
-    (True, r"evidence header.*8192.*split the PR"), (False, "invalid native evidence projection"),
-], ids=["overflow", "wrong-schema"])
-def test_codex_evidence_rejects_invalid_or_oversized_projections(valid, diagnostic):
-    value = {"version": 2}
-    if valid:
-        value = runners.codex_evidence(SYNTHETIC_NATIVE)
-        value["calls"] = [dict(value["calls"][0], index=i, session=f"s{i}") for i in range(1, 40)]
-        value["chunk_count"] = len(value["calls"])
-        assert runners.valid_codex_evidence(value)
-    with pytest.raises(runners.RunnerBadOutput, match=diagnostic):
-        runners.encode_codex_evidence(value)
+def test_oversized_native_projection_publishes_review():
+    result = runners.merge_reviews([
+        test_runners._native_codex_result(SYNTHETIC_NATIVE.head, session=f"s{i}", index=i, chunks=39)
+        for i in range(1, 40)
+    ])
+    assert len(packed(runners.codex_evidence(result))) > runners.CODEX_HEADER_LIMIT
+    review = row(result)
+    assert review["body"].startswith(cli.review_marker(result.head, result.kind) + "\n")
+    assert projection(result, review["body"]) == (False, None)
+    assert eligible(review) is review
 
 
 @pytest.mark.parametrize("source", ["pair", "pair-repost"])
@@ -513,8 +511,8 @@ def test_non_object_publisher_is_ignored_not_a_crash():
 
 @pytest.mark.parametrize("rendered, publication, diagnostic", [
     (cli.review_marker(SYNTHETIC_NATIVE.head, "primary"), ("acme/widgets", 8), "publication context mismatch"),
-    (cli.review_marker(SYNTHETIC_NATIVE.head, "delta"), ("acme/widgets", 7), "invalid/oversized leading machine block"),
-    (cli.review_marker("b" * 40, "primary"), ("acme/widgets", 7), "invalid/oversized leading machine block"),
+    (cli.review_marker(SYNTHETIC_NATIVE.head, "delta"), ("acme/widgets", 7), "invalid leading machine block"),
+    (cli.review_marker("b" * 40, "primary"), ("acme/widgets", 7), "invalid leading machine block"),
 ])
 def test_codex_publication_rejects_inconsistent_context(rendered, publication, diagnostic):
     with pytest.raises(runners.RunnerBadOutput, match=diagnostic):
@@ -533,6 +531,8 @@ def test_codex_evidence_rejects_invalid_transport(header, diagnostic):
 
 
 def test_native_evidence_projection_requires_schema_validation(monkeypatch):
+    with pytest.raises(runners.RunnerBadOutput, match="invalid native evidence projection"):
+        runners.encode_codex_evidence({"version": 2})
     monkeypatch.setattr(runners, "valid_codex_evidence", lambda _evidence: False)
     with pytest.raises(runners.RunnerBadOutput, match="invalid full native evidence"):
         runners._codex_evidence(SYNTHETIC_NATIVE)
@@ -592,11 +592,8 @@ def test_raw_leading_utf8_span_at_limit_and_overflow(separator, overflow, tighte
     if not tightened:
         assert (eligible(row(result), row(result, rendered)) is not None) is (overflow == 0)
     if separator == "\n":  # Publication stays LF; readers count every accepted separator verbatim.
-        if overflow:
-            with pytest.raises(runners.RunnerBadOutput, match=r"leading machine block.*split the PR"):
-                github._review_body(result, [], padded + "\n" + adjudication)
-        else:
-            assert github._review_body(result, [], padded + "\n" + adjudication).startswith(padded)
+        published = github._review_body(result, [], padded + "\n" + adjudication)
+        assert published.startswith(padded) and (header in published) is (overflow == 0)
 
 
 @pytest.mark.parametrize("case", ["v1", "extended", "v2", "extra", "bad-settings", "too-long", "untrusted"])

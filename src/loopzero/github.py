@@ -829,13 +829,12 @@ def _review_body(result: ReviewResult, unplaced: list[Finding], prefix: str = ""
             raise runners.RunnerBadOutput("codex: publication context mismatch")
         first, separator, rest = prefix.partition("\n")
         marker = runners.REVIEW_MARKER_RE.fullmatch(first)
-        header = runners.encode_codex_evidence(evidence)
         if not marker or marker[1] != result.head or marker[2] != result.kind:
-            raise runners.RunnerBadOutput("codex: invalid/oversized leading machine block")
-        prefix = first + "\n" + header + separator + rest
-        _, span = runners.leading_review_block(prefix)
-        if len(span.encode("utf-8")) > runners.CODEX_HEADER_LIMIT:
-            raise runners.RunnerBadOutput("codex: oversized leading machine block. To publish a review, split the PR and review the smaller changes.")
+            raise runners.RunnerBadOutput("codex: invalid leading machine block")
+        projected = first + "\n" + runners.encode_codex_evidence(evidence) + separator + rest
+        _, span = runners.leading_review_block(projected)
+        if len(span.encode("utf-8")) <= runners.CODEX_HEADER_LIMIT:
+            prefix = projected
     severities = [f.severity for f in result.findings]
     summary = ", ".join(f"{severities.count(s)} {s}" for s in ("critical", "important", "suggestion"))
     duration = "unknown" if result.duration_s is None else f"{result.duration_s:.1f}s"
