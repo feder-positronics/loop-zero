@@ -562,10 +562,9 @@ loopzero --config .loopzero/stack-workflow.toml review
 the coordinator must verify the copy and its one-field difference. Keep the
 producer as the base through primary review and any delta covering a merge
 of the producer. Retarget to main before the producer's `loopzero merge`
-deletes its branch. After retargeting, take producer updates by merging main. After
-the producer lands, confirm the consumer is open against main, return to the
-canonical configuration, and use the supported CI trigger. Verify that all
-required checks pass on the current head against main before readiness.
+deletes its branch. Take later producer updates by merging main. Once the
+producer lands, confirm the consumer is open against main, restore the canonical
+configuration, fire the supported CI trigger, then [resume at `loopzero ready --wait`](../core/CONTRACT.md#the-six-steps).
 Follow the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority)
 and [review budget](../core/CONTRACT.md#review-budget).
 
@@ -579,9 +578,7 @@ in the brief: inspect returned diffs and evidence; worker success claims are not
 proof. Route returned heads to that executor. Run decisive tests unavailable to
 the delegate before review, and required broad verification and `loopzero check`
 under the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority). If declared checks do not isolate host tools, run a
-focused restricted-PATH probe and report the limitation. Only a sandboxed
-`loopzero check` receipt satisfies `loopzero ready`; continue under the
-[contract](../core/CONTRACT.md).
+focused restricted-PATH probe and report the limitation.
 
 ## Configuration and upgrades
 
