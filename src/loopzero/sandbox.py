@@ -108,7 +108,6 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                           if config.inputs and base and not dirty else ({}, False))
     common_dir, git_dir = ((worktree / _git(config, worktree, "rev-parse", flag, paths=True)).resolve()
                            for flag in ("--git-common-dir", "--git-dir"))
-
     _validate_scratch(config.scratch, worktree, common_dir, git_dir)
     with _private_directories("loopzero-home-", "loopzero-scratch-") as (home, scratch_root), ExitStack() as active:
         private_parent = Path(commonpath((home, scratch_root)))
@@ -128,7 +127,8 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
         missing, preparations = check_preflight(config, worktree)
         results = [missing] if missing else []
         commands = () if missing else (*preparations, *config.checks)
-        last_run = _scratch_reuse_boundary(config, worktree, commands, base, previous, resuming)
+        digests: InputDigests = {}
+        last_run = _scratch_reuse_boundary(config, worktree, commands, base, previous, resuming, digests)
         scratch_writers: set[int] = set()
         group: Iterator[tuple[CheckResult, bool]] = iter(())
         for ordinal, command in enumerate(_current_commands(config, worktree, commands, settings_sha256), 1):
@@ -136,7 +136,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
             if progress:
                 progress(command)
             key = _input_key(config, worktree, command, "" if dirty else base or None,
-                             status=status, workflow=workflow)
+                             status=status, workflow=workflow, digests=digests)
             old = previous.get((check_ordinal, command))
             if key and old and old.input_key == key and (
                 ordinal > last_run or SCRATCH_INDEPENDENT in config.inputs.get(command, ())
@@ -293,13 +293,13 @@ def _run_intelflo_shards(
             cancellation.stop()
 
 
-def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str, ...],
-                            base: str, previous: dict[tuple[int, str], CheckResult], resuming: bool) -> int:
+def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str, ...], base: str,
+                            previous: dict[tuple[int, str], CheckResult], resuming: bool, digests: InputDigests) -> int:
     if config.scratch and previous:
         preparation_count = len(commands) - len(config.checks)
         for ordinal, command in reversed(list(enumerate(commands, 1))):
             try:
-                key = _input_key(config, worktree, command, base)
+                key = _input_key(config, worktree, command, base, digests=digests)
             except (SandboxUnavailable, _proc.ProcTimeout, OSError, ValueError):
                 # Retry the lookup in stage order so earlier failures win.
                 return ordinal
