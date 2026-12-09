@@ -29,7 +29,6 @@ permissions, with visual proof for UI changes per [Reporting](../../CONTRACT.md#
 Leave unobserved acceptance open with a next-action owner. Record revision,
 observations, trade-offs and limits in Notes or human Validation.
 After a failed `loopzero check`, rerun only the failing stage or test directly while iterating the draft.
-Run one full `loopzero check` on the final head before readiness, following the [receipt reuse rules](../../CONTRACT.md#check-reuse-and-delivery-priority).
 
 Run commands expected to exceed about two minutes as [long-running jobs](../../../docs/DELEGATION.md#long-running-jobs)
 and follow the brief's waiting and output limits.
@@ -46,10 +45,6 @@ For confirmed-abandoned tasks outside its scope, give the owner the [manual proc
 Finish planned tests, docs and generated files before primary review.
 Apply the contract's [delivery steps](../../CONTRACT.md#the-six-steps) and
 [review budget](../../CONTRACT.md#review-budget) to every pushed head.
-With a passing local receipt and an eligible review, start `loopzero ready --wait`
-even if hosted checks are pending or missing. When it exits 0, start
-`loopzero merge --wait`. Let the active waiter follow hosted checks and handle
-any refusal through the contract's [blocker rules](../../CONTRACT.md#blockers).
 Keep review suggestions within scope.
 Rebase onto `origin/<base>` only for new, unreviewed work before the first
 draft push and check (`[repo].base`, default `main`). After review, merge

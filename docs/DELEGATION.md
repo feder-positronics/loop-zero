@@ -212,17 +212,9 @@ calls or output on the deliverable), including nested reviewers; report test-slo
 review, queue and hold waiters separately, excluding them from productive counts.
 Delegates waiting on a question or permission prompt are waiters, not productive work.
 
-**Owners decide without the decisions owner.** Within existing commissions and
-grants, owners act and record the decision on the issue/PR or their own log:
-
-- Re-own a stalled delegate under its existing brief and grant.
-- Integrate base changes under the [review budget](../core/CONTRACT.md#review-budget)
-  and [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority).
-  Product conflicts or new migrations go to the decisions owner.
-- Close non-QA work whose full acceptance is proved; preserve separate QA,
-  umbrella and hold conditions.
-- Revert their own failed trial to its previously authorized setting under its
-  recorded rollback terms.
+**The coordinator decides.** Outside the contract's six
+[reserved classes](../core/CONTRACT.md#merge-authority), the coordinator decides
+and records the decision on the issue; it sends no notices to the decisions owner.
 
 **Merge authority.** See the contract's [merge authority](../core/CONTRACT.md#merge-authority).
 
@@ -562,10 +554,9 @@ loopzero --config .loopzero/stack-workflow.toml review
 the coordinator must verify the copy and its one-field difference. Keep the
 producer as the base through primary review and any delta covering a merge
 of the producer. Retarget to main before the producer's `loopzero merge`
-deletes its branch. After retargeting, take producer updates by merging main. After
-the producer lands, confirm the consumer is open against main, return to the
-canonical configuration, and use the supported CI trigger. Verify that all
-required checks pass on the current head against main before readiness.
+deletes its branch. Take later producer updates by merging main. Once the
+producer lands, confirm the consumer is open against main and the CI trigger is supported.
+Restore the canonical configuration and [resume at `loopzero ready --wait`](../core/CONTRACT.md#the-six-steps).
 Follow the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority)
 and [review budget](../core/CONTRACT.md#review-budget).
 
@@ -579,9 +570,7 @@ in the brief: inspect returned diffs and evidence; worker success claims are not
 proof. Route returned heads to that executor. Run decisive tests unavailable to
 the delegate before review, and required broad verification and `loopzero check`
 under the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority). If declared checks do not isolate host tools, run a
-focused restricted-PATH probe and report the limitation. Only a sandboxed
-`loopzero check` receipt satisfies `loopzero ready`; continue under the
-[contract](../core/CONTRACT.md).
+focused restricted-PATH probe and report the limitation.
 
 ## Configuration and upgrades
 
