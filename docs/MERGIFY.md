@@ -79,10 +79,8 @@ that cannot inventory organization secrets gives no basis to delete them.
 After a failed-check dequeue, `loopzero merge --wait` reports the available
 failure details. These can include the Mergify report link, failed checks,
 whether Mergify isolated the PR, and links to failed GitHub Actions jobs.
-It looks up checks if Mergify only links the candidate and scans
-the last 256 Ki characters of up to three job logs, preferring jobs in reusable
-workflows, and shows up to ten distinct test IDs per log, including pytest
-parameters. Open the job link for the full log if the report has no test IDs.
+It looks up checks if Mergify only links the candidate. Open a job link for
+the full log.
 
 For a lint failure in **Architecture docs and size budget**, open that step in
 the job log. A size budget fails when the count is above its cap and grew

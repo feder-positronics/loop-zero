@@ -618,7 +618,7 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
     before = len(gh.calls)
     expect_cli(capsys, 0, command)
     history = HISTORY_CALLS if command == "pr" else []
-    lookup = LOOKUP_CALLS if command == "pr" else [commit_pr_read(original_head), *LOOKUP_CALLS[1:]]
+    lookup = LOOKUP_CALLS[1:] if command == "pr" else [commit_pr_read(original_head), *LOOKUP_CALLS[1:]]
     assert [c["argv"][:2] for c in gh.calls[before:]] == history + lookup + LOOKUP_CALLS[-1:]
 
 
@@ -787,7 +787,7 @@ def test_malformed_live_markers_do_not_mask_check_verdict(
     gh.respond_pr_list([pr_json(headRefOid=head_of(wt), body=body)])
     out, _ = expect_cli(capsys, exit_code, command, stderr_contains=("malformed loopzero checks block", "PR description on GitHub"))
     history = HISTORY_CALLS if command == "pr" else []
-    calls = history + LOOKUP_CALLS if command == "pr" else [
+    calls = history + LOOKUP_CALLS[1:] if command == "pr" else [
         commit_pr_read(head_of(wt)), *LOOKUP_CALLS[1:], LOOKUP_CALLS[-1],
     ]
     assert [c["argv"][:2] for c in gh.calls] == calls
@@ -1216,7 +1216,7 @@ def test_pr_pushes_and_creates_draft(
     assert git(repo.parent / "origin.git", "for-each-ref", "refs/tags") == ""
     assert [c["argv"][:2] for c in gh.calls] == [
         branch_head_key(branch).split(), history_key.split(),
-        branch_head_key(branch).split(), pr_list_key(branch).split(), ["api", f"repos/{REPO}/pulls"],
+        pr_list_key(branch).split(), ["api", f"repos/{REPO}/pulls"],
         ["api", f"repos/{REPO}/pulls/7"], ["api", f"repos/{REPO}/pulls/7"],
     ]
     payload = json.loads(gh.calls[-3]["--input"])
@@ -1303,6 +1303,8 @@ def test_pr_requires_proven_branch_history(wt, gh, fake_tool, tmp_path, capsys, 
         arm_draft_validation(gh, head, cli.worktree.task_text(wt))
         expect_cli(capsys, 0, "pr", stdout=URL + "\n", stderr="")
         assert any(c["argv"][:2] == ["api", f"repos/{REPO}/pulls"] for c in gh.calls) is (failure != "reused-open")
+        if failure == "reused-open":
+            assert sum(c["argv"][:2] == commit_pr_read(head) for c in gh.calls) == 1
         return
     completed = failure in {"merged", "CLOSED", "OPEN"}
     if completed:
@@ -1461,7 +1463,7 @@ def test_pr_updates_existing_open_pr(wt, gh, capsys, corrupt_report, git_calls):
     _, err = expect_cli(capsys, 0, "pr", stdout=URL + "\n")
     assert not any(call[:2] == ["merge-base", "--is-ancestor"] for call in git_calls)
     assert ("warning: ignoring unreadable" in err) == corrupt_report
-    assert [c['argv'][:2] for c in gh.calls] == HISTORY_CALLS + [['api', f'repos/{REPO}/pulls/8']] + LOOKUP_CALLS + [['api', f'repos/{REPO}/pulls/7']] * 2
+    assert [c['argv'][:2] for c in gh.calls] == HISTORY_CALLS + [['api', f'repos/{REPO}/pulls/8']] + LOOKUP_CALLS[1:] + [['api', f'repos/{REPO}/pulls/7']] * 2
     assert_contains(gh.calls[-1]["--input"], "(no `loopzero check` run recorded)", "Live staging evidence")
 
 
@@ -3610,7 +3612,9 @@ def test_delivery_checks_receipt_environment(wt, gh, fake_bin, capsys, head, mon
 
             monkeypatch.setattr(cli, "_sleep", change_policy)
             hint = "retry with the current settings" if case == "fresh" else "run loopzero check"
-            expect_cli(capsys, 1, *args, command, "--wait", stderr_contains=(f"workflow settings changed while waiting; {hint}",))
+            out, _ = expect_cli(capsys, 1, *args, command, "--wait",
+                                stderr_contains=(f"workflow settings changed while waiting; {hint}",))
+            assert out.count("checks are unpinned because --config was provided") == 1
             arm_check_progress(gh, head, "success")
         else:
             config_path.write_text(new_config)
@@ -4529,7 +4533,8 @@ REPLY_ACCEPTED = {"data": {"addPullRequestReviewThreadReply": {"comment": {"id":
 THREAD_RESOLVED = {"data": {"resolveReviewThread": {"thread": {"isResolved": True}}}}
 
 
-@pytest.mark.parametrize("outcome", ["refreshed", "remaining", "outdated", "inherited", "denied", "applied", "retry", "unknown", "missing", "missing-required"])
+@pytest.mark.parametrize("outcome", ["refreshed", "remaining", "outdated", "inherited", "denied", "applied",
+                                    "retry", "retry-blocked", "unknown", "missing", "missing-required"])
 def test_resolve_lists_then_replies_and_resolves_one_finding(wt, finding_pr, gh: FakeGh, capsys, monkeypatch, outcome, head) -> None:
     if outcome == "missing-required":
         publish_workflow(wt, WORKFLOW.replace('required_ci = ["checks"]', 'required_ci = ["Loop-zero Eligibility"]'))
@@ -4539,12 +4544,14 @@ def test_resolve_lists_then_replies_and_resolves_one_finding(wt, finding_pr, gh:
     outdated = threads_json(dict(_finding_thread("a1b2c3d4", "a" * 40), isOutdated=True))
     remaining = outdated if outcome in {"outdated", "inherited"} else {"remaining": listing}.get(outcome, threads_json())
     gh.respond("api graphql", listing, listing, REPLY_ACCEPTED, THREAD_RESOLVED, remaining)
+    if outcome == "retry-blocked":
+        gh.append("api graphql", threads_json(_finding_thread("a1b2c3d4", head)))
     gh.respond(reviews_key(), [rev("a" * 40 if outcome == "inherited" else head, "primary")])
-    transient = outcome in {"applied", "retry", "unknown"}
+    transient = outcome in {"applied", "retry", "retry-blocked", "unknown"}
     error_status = 503 if transient else {"denied": 403, "missing": 404, "missing-required": 404}.get(outcome)
     gh.respond("api -X", {"stdout": "", "exit": 1, "stderr": f"HTTP {error_status}"} if error_status else "", "")
     monkeypatch.setattr(github, "_retry_sleep", backoffs.append)
-    runs = [{"display_title": f"Refresh eligibility for PR #{8 if outcome == 'retry' else 7}"}]
+    runs = [{"display_title": f"Refresh eligibility for PR #{8 if outcome.startswith('retry') else 7}"}]
     monkeypatch.setattr(github.time, "time", lambda: 1795640554)
     endpoint = ELIGIBILITY_DISPATCH.removesuffix("/dispatches")
     gh.respond(f"api {endpoint}/runs?event=workflow_dispatch&branch=main&created=%3E%3D2026-11-25T21%3A02%3A34%2B00%3A00&per_page=100", {"workflow_runs": runs, "total_count": len(runs) + (outcome == "unknown")})
@@ -4557,13 +4564,16 @@ def test_resolve_lists_then_replies_and_resolves_one_finding(wt, finding_pr, gh:
              if c["argv"][:2] == ["api", "graphql"] and "viewer {" not in c["argv"][3]][2:]
     assert "addPullRequestReviewThreadReply" in calls[0][3] and "resolveReviewThread" in calls[1][3]
     assert "body=Fixed in abc1234: loop bound corrected." in calls[0] and "thread=THREAD_1" in calls[1]
+    assert len(calls[2:]) == (2 if outcome.startswith("retry") else 1)
     dispatches = [c["argv"] for c in gh.calls if ELIGIBILITY_DISPATCH in c["argv"]]
     assert dispatches == [["api", "-X", "POST", ELIGIBILITY_DISPATCH, "-f", "ref=main", "-f", "inputs[pr]=7", "--include"]] * {"remaining": 0, "inherited": 0, "retry": 2}.get(outcome, 1)
     assert backoffs == ([5] if transient else [])
     if outcome == "missing-required":
         assert code == 1 and "Check that eligibility.yml exists" in err and "before retrying" not in err
-    elif outcome in {"denied", "unknown"}:
-        assert code == 1 and "is resolved." in err and ("HTTP 403" if outcome == "denied" else "identify all recent refresh runs") in err
+    elif outcome in {"denied", "unknown", "retry-blocked"}:
+        reason = {"denied": "HTTP 403", "unknown": "identify all recent refresh runs",
+                  "retry-blocked": "blocking findings appeared after resolution"}
+        assert code == 1 and "is resolved." in err and reason[outcome] in err
         assert f"gh api -X POST {ELIGIBILITY_DISPATCH} -f ref=main -f 'inputs[pr]=7'" in err
     else:
         assert (code, err) == (0, "")
@@ -5034,10 +5044,6 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
         if kind in {"isolated", "stacked"}:
             job = 139880043495 if kind == "isolated" else 139939028086
             job_url = f"https://github.com/{REPO}/actions/runs/99/job/{job}"
-            node = ("tests/unit/research_protocol/test_research_protocol_export.py"
-                    "::TestCheckedInArtifact::test_main_check_exit_code_is_zero" if kind == "isolated"
-                    else "tests/unit/infrastructure/test_final_qa_capabilities.py"
-                         "::test_role_and_catalog_capability_failures_are_advisory[CREATE ROLE isolated NOLOGIN]")
             if confirmed and kind == "stacked":
                 body += f"\n- ❌ [`Backend static checks and unit lane / Backend validation`]({job_url})"
             else:
@@ -5050,8 +5056,6 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
                         {"name": "Successful sibling", "conclusion": "success", "details_url": job_url},
                         {"name": "Foreign check", "conclusion": "failure", "details_url": "https://example.com/check"},
                     ]})
-            log = f"2026-11-26T11:47:24.4155165Z FAILED {node} - detail from the test\n"
-            gh.respond(f"api repos/{REPO}/actions/jobs/{job}/logs", log)
         comments.append({"id": 43, "user": {"login": "someone-else" if kind == "author" else "mergify[bot]"},
                          "updated_at": MERGIFY_QUEUE_FIXTURE["admission"].get(kind, "2026-11-25T19:01:00Z"),
                          "body": body})
@@ -5112,36 +5116,17 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
             assert sum(c["argv"][:2] == endpoint.split() for c in gh.calls) == 1
         assert code == 1 and wt.exists() and f"{URL}#issuecomment-43" in err and ("'checks'" in err) == (kind not in {"conflict", "dequeued"})
         assert all(part in err for part in MERGIFY_QUEUE_FIXTURE["expected"][kind])
+        assert not any("/actions/jobs/" in " ".join(call["argv"]) for call in gh.calls)
         if kind in {"isolated", "stacked"}:
             if confirmed or kind == "stacked":
-                assert job_url in err and "Backend validation" in err and node in err and "detail from the test" not in err
+                assert job_url in err and "Backend validation" in err
                 assert "Successful sibling" not in err and "Foreign check" not in err
             else:
                 assert "GitHub could not read the candidate checks" in err
-        else:
-            assert not any("--allow-escape-sequences" in call["argv"] for call in gh.calls)
         assert all(part in err for part in MERGIFY_QUEUE_FIXTURE["requeue_guidance"]) is (kind not in {"conflict", "dequeued"})
     else:
         assert code == 3 and wt.exists() and "waiting for admission" in out
         assert (f"{URL}#issuecomment-43" in out) is (kind == "current")
-
-
-@pytest.mark.parametrize("job,count", [("139880043495", 2), ("139939028086", 10), ("140702396477", 7)])
-def test_candidate_job_log_summary(gh, job, count):
-    log = (Path(__file__).parent / "fixtures" / f"mergify-job-{job}.log").read_text()
-    nodes = list(dict.fromkeys(line.split(" ", 2)[2].removesuffix(" - [assertion omitted]") for line in log.splitlines()))
-    gh.respond(f"api repos/{REPO}/actions/jobs/{job}/logs", log)
-    assert mergify._job_failure(REPO, job) == ", ".join(repr(node) for node in nodes[:count])
-
-
-@pytest.mark.parametrize("param_id", ["two - parts", "outer [inner] - tail"])
-def test_candidate_job_log_failure_formats(gh, param_id):
-    log = (f"\x1b[31mFAILED\x1b[0m test_example.py::test_node[{param_id}] - assertion\n"
-           "FAIL  suite.test.ts > suite > test\n  1) [chromium] \u203a test.spec.ts:1 \u203a title\n"
-           "\x1b]8;;https://example.com\x07ERROR test_probe.py::test_probe\x1b]8;;\x07")
-    gh.respond(f"api repos/{REPO}/actions/jobs/7/logs", log)
-    assert mergify._job_failure(REPO, "7") == (f"'test_example.py::test_node[{param_id}]', 'suite.test.ts > suite > test', "
-                                            "'[chromium] \u203a test.spec.ts:1 \u203a title', 'test_probe.py::test_probe'")
 
 
 @pytest.mark.parametrize("result", ["blocking", "neutral", "skipped", None, "long", "many", "any_of"])
@@ -5654,7 +5639,7 @@ def test_concurrent_pr_writes(wt, tmp_path, monkeypatch, operation):
                      else partial(merge, init_git_repo(tmp_path / "other")))
     else:
         monkeypatch.setattr(github, "_parse_thread", lambda *_: ("abcdef01", None))
-        monkeypatch.setattr(github, "_review_threads", lambda *_a, **_k: read([{"id": "T", "isResolved": posted.is_set()}]))
+        monkeypatch.setattr(github, "review_threads", lambda *_a, **_k: read([{"id": "T", "isResolved": posted.is_set()}]))
         monkeypatch.setattr(github, "_has_thread_reply", lambda node, _: node["isResolved"])
         monkeypatch.setattr(github, "_gh_json", write)
         monkeypatch.setattr(github, "_gh", Mock(return_value=json.dumps(THREAD_RESOLVED)))
