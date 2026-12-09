@@ -145,8 +145,6 @@ def _load_config(
 ) -> Config:
     require_ci = args.command in {"ready", "merge"} and not getattr(args, "cancel", False)
     if args.config:
-        if args.command != "check":
-            print("checks are unpinned because --config was provided")
         config = config_mod.load(args.config, require_ci=require_ci)
     else:
         config = config_mod.load_trusted(root, previous=previous, refresh=refresh,
@@ -160,6 +158,8 @@ def _context(args: argparse.Namespace, deadline: float | None = None) -> tuple[P
     with github.bounded_reads(deadline, token=None) if deadline is not None else nullcontext():
         try:
             wt = _toplevel()
+            if args.config and args.command != "check":
+                print("checks are unpinned because --config was provided")
             return wt, _load_config(args, wt, refresh=args.command in {"ready", "merge"})
         except _proc.ProcTimeout:
             github.read_timeout(0)
@@ -811,7 +811,8 @@ def cmd_pr(args: argparse.Namespace) -> int:
     if unfilled:
         raise CliError(f"fill {', '.join(unfilled)} in {worktree.task_file(wt)}"
                        " (Context, Problem and Goal become the PR description)")
-    pr = github.merged_pr_for_branch(config.repo, branch, base=config.base_branch)
+    associations = github.commit_branch_prs(config.repo, branch)
+    pr = github.merged_pr_for_branch(config.repo, branch, base=config.base_branch, associations=associations)
     if pr is not None and not (
         pr.head_sha != head and github.remote_branch_sha(config.repo, branch) != pr.head_sha
         and (landed := github.merged_sha(config.repo, pr.number, expected_head=pr.head_sha, expected_base=config.base_branch))
@@ -819,7 +820,7 @@ def cmd_pr(args: argparse.Namespace) -> int:
     ):
         raise CliError(f"task branch {branch} already merged as PR #{pr.number} ({pr.url}); "
                        "run `loopzero start <new-task-slug>` from the main checkout")
-    pr = github.pr_for_branch(config.repo, branch, open_only=True)
+    pr = github.pr_for_branch(config.repo, branch, open_only=True, associations=associations)
     _require_pr_head_and_base(pr, config.base_branch)
     created = pr is None
     existing = _sync_task_narrative(task, pr.body if pr else "")
@@ -1544,11 +1545,9 @@ def _readiness_messages(pr: github.PR, readiness: github.Readiness) -> Iterator[
         yield reason
 
 
-def _merge_check_hint(config: Config, pr: github.PR, readiness: github.Readiness) -> str:
+def _merge_check_hint(readiness: github.Readiness) -> str:
     if _pending_checks(readiness):
         return "; next: loopzero merge --wait"
-    if _draft_checks_waiting(config, pr, readiness):
-        return "; next: loopzero ready --wait"
     return ""
 
 
@@ -1898,7 +1897,7 @@ _FOLLOW_QUEUE = "next: loopzero merge --wait follows the queue, verifies and cle
 def _follow_blocked_mergify(
     config: Config, pr: github.PR, readiness: github.Readiness, queue: str, deadline: float | None, *, bounded: bool,
 ) -> str | None:
-    hint = _merge_check_hint(config, pr, readiness)
+    hint = _merge_check_hint(readiness)
     if deadline is not None and pr.base_ref == config.base_branch:
         try:
             state = mergify.membership(config.repo, pr.number, queue, deadline if bounded else None)
@@ -2001,7 +2000,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
             return 3
     else:
         if not readiness.ready:
-            hint = _merge_check_hint(config, pr, readiness)
+            hint = _merge_check_hint(readiness)
             raise CliError("not ready to merge: " + "; ".join(_readiness_messages(pr, readiness)) + hint)
         _require_receipt(wt, config, pr.head_sha)
         sha = _merge_and_follow(config, pr, deadline, admit_by)
@@ -2062,10 +2061,11 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 
     def has_blockers() -> bool:
         repo, number, head = config.repo, pr.number, pr.head_sha
-        if not github.open_blocking_findings(repo, number, None, publishers):
+        threads = github.review_threads(repo, number)
+        if not github.blocking_findings(threads, None, publishers):
             return False
         exact = eligibility.eligible_review(_pr_reviews(repo, number), head, publishers, repo=repo, number=number)
-        return exact is None or bool(github.open_blocking_findings(repo, number, head, publishers))
+        return exact is None or bool(github.blocking_findings(threads, head, publishers))
 
     try:
         with github.api_error_diagnostics():

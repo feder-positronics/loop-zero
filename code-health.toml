@@ -1,0 +1,26 @@
+targets = ["src/**", "core/**", "integrations/**", "scripts/**", "docs/**", "tests/**", ".github/**"]
+normal_review = [
+    ".github/**",
+    "scripts/**/install*",
+    "scripts/**/publish*",
+    "scripts/**/release*",
+    "integrations/**/install*",
+    "integrations/**/publish*",
+    "integrations/**/release*",
+]
+stale_paths = ["scripts/**", "docs/**"]
+
+[[test_pairs]]
+source = "src/loopzero"
+test = "tests/test_{name}"
+max_ratio = 4
+
+[[test_pairs]]
+source = "scripts"
+test = "tests/test_{stem}.py"
+max_ratio = 4
+
+[[test_pairs]]
+source = "integrations/wait-register/src/loopzero_wait_register"
+test = "integrations/wait-register/tests/test_{name}"
+max_ratio = 4

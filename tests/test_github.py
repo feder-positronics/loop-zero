@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import pytest
 
-from loopzero import eligibility, github, mergify
+from loopzero import eligibility, github
 from loopzero._proc import Completed, build_env
 from loopzero.types import Finding, ReviewResult
 from tests.conftest import write_fake_tool
@@ -786,17 +786,6 @@ def test_app_token_age_counts_suspend_during_mint_and_retry(gh: FakeGh, tmp_path
     github.api_get("repos/acme/widgets")  # mint, then suspend before the token is used
     github.api_get("repos/acme/widgets")  # fails transiently, then suspends in the backoff
     assert [c["token"] for c in gh.calls] == ["operator-token", "synthetic-token-2", "synthetic-token-3"]
-
-
-@pytest.mark.parametrize("app", [True, False], ids=["app", "failed-helper"])
-def test_job_log_uses_the_github_read_credential(gh: FakeGh, monkeypatch, app_token_helper, app) -> None:
-    app_token_helper("echo synthetic-app-token\n" if app else "exit 1\n")
-    monkeypatch.setenv("GH_TOKEN", "operator-token")
-    gh.respond("api repos/acme/widgets", {})
-    gh.respond(f"api repos/{REPO}/actions/jobs/123/logs", "FAILED tests/test_example.py::test_case - AssertionError\n")
-    github.api_get("repos/acme/widgets")
-    assert mergify._job_failure(REPO, "123") == "'tests/test_example.py::test_case'"
-    assert [call["token"] for call in gh.calls] == ["synthetic-app-token" if app else "operator-token"] * 2
 
 
 def test_marker_parser_and_finding_ids() -> None:

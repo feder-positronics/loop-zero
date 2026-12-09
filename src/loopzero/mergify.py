@@ -307,7 +307,7 @@ class Departure:
         if self.failure_report is None:
             return ""
         base = f"https://github.com/{repo}/actions/runs/"
-        links = re.findall(rf"^- ❌ \[`([^\n]+?)`\]\({re.escape(base)}([0-9]+/job/([0-9]+))\)",
+        links = re.findall(rf"^- ❌ \[`([^\n]+?)`\]\({re.escape(base)}([0-9]+/job/[0-9]+)\)",
                            self.failure_report, re.M)
         if not links and (candidates := re.findall(rf"^- ❌ \*\*Checks failed\*\* [^\n]*\(/{re.escape(repo)}/pull/(\d+)\)",
                                                     self.failure_report, re.M)):
@@ -316,43 +316,15 @@ class Departure:
                     sha = github.pr_view(repo, int(candidates[-1])).head_sha
                     runs = github.paged(f"repos/{repo}/commits/{sha}/check-runs", "check_runs")
                 for run in runs:
-                    job = re.fullmatch(rf"{re.escape(base)}([0-9]+/job/([0-9]+))", str(run.get("details_url") or ""))
+                    job = re.fullmatch(rf"{re.escape(base)}([0-9]+/job/[0-9]+)", str(run.get("details_url") or ""))
                     if job and run.get("conclusion") in {"failure", "timed_out", "startup_failure"}:
-                        links.append((str(run.get("name") or "Unnamed job"), *job.groups()))
+                        links.append((str(run.get("name") or "Unnamed job"), job[1]))
             except (github.GhError, github.ProcTimeout, github.ToolMissing, OSError, ValueError):
                 return " Candidate jobs unavailable: GitHub could not read the candidate checks."
         jobs = sorted(dict.fromkeys(links), key=lambda job: " / " not in job[0])
         return " " + " ".join(
-            f"{github._redact_tokens(name)!r} ({base}{path}): " + (_job_failure(repo, job_id) if index < 3 else "log limit reached") + "."
-            for index, (name, path, job_id) in enumerate(jobs)
+            f"{github._redact_tokens(name)!r} ({base}{path})." for name, path in jobs
         ) if jobs else " Candidate jobs unavailable: no failed GitHub Actions jobs found."
-
-
-def _job_failure(repo: str, job_id: str) -> str:
-    try:
-        result = github.job_log(repo, job_id)
-        if result.exit_code:
-            return f"GitHub log request failed (exit {result.exit_code})"
-    except (github.ProcTimeout, github.ToolMissing, OSError, github.ReadDeadline) as exc:
-        return f"log unavailable ({type(exc).__name__})"
-    log = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))", "", result.stdout)
-    headers = re.findall(r"^(?:\d{4}-\d\d-\d\dT\S+Z )? *(?:(?:FAILED|ERROR) ((?=[^\s\[]*(?:::|\.py\b))[^\s\[]++)(\[[^\r\n]*)?(?= - |\r?$)"
-                         r"|(?:FAIL +|\d+\) +(?=[^\r\n]*\u203a))([^\r\n]+))", log, re.M)
-    names = (github._redact_tokens(name)[:500] for node, suffix, header in headers
-             if (name := _pytest_node(node, suffix) if suffix else node or header))
-    return ", ".join(repr(name) for name in tuple(dict.fromkeys(names))[:10]) or "no test failures in log tail"
-
-
-def _pytest_node(node: str, suffix: str) -> str:
-    depth = fallback = 0
-    for bracket in re.finditer(r"\[|\](?P<boundary>(?= - |$))|\]", suffix):
-        depth += 1 if bracket[0] == "[" else -1
-        if bracket["boundary"] is not None:
-            if depth == 0:
-                return node + suffix[:bracket.end()]
-            fallback = fallback or bracket.end()
-    # Pytest allows literal unmatched brackets in IDs.
-    return node + suffix[:fallback] if fallback else ""
 
 
 def _departure(comments: list[dict], latest: dict, repo: str, number: int,

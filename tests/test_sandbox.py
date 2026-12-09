@@ -984,24 +984,24 @@ def test_external_symlink_forces_fresh_check(git_repo, bwrap_log, fetched_base, 
     assert cli._load_report(git_repo).results[0].reused_from is None
 
 
-def test_local_check_reuse_tracks_checkout_bytes(git_repo, bwrap_log, fetched_base, cache_check):
+def test_local_check_reuse_tracks_checkout_bytes(git_repo, bwrap_log, fetched_base, cache_check, monkeypatch):
     path = git_repo / "README.md"
     command = "python3 -c 'from pathlib import Path; exit(13 in Path(\"README.md\").read_bytes())'"
-    config = make_config(checks=(command,), inputs={command: ("README.md",)})
+    config = make_config(checks=(command,), scratch=(".venv",), inputs={command: ("README.md",)})
     # Input keys hash diff-tree output; stripping would invalidate saved receipts.
     empty = git(git_repo, "hash-object", "-t", "tree", "/dev/null").strip()
     raw = git(git_repo, "-c", "core.quotePath=true", "diff-tree", "--no-commit-id",
               "--raw", "-r", "--no-abbrev", empty, "HEAD", "--", path.name)
     assert raw.endswith("\n") and sandbox._input_blobs(config, git_repo, (path.name,)) == raw
-    assert path.read_bytes() == b"hello\n" and cache_check(config, verify_reuse=True).head == fetched_base
-    cli._require_receipt(git_repo, config, fetched_base)
-    git(git_repo, "config", "core.autocrlf", "true")
-    path.unlink()
-    git(git_repo, "checkout-index", "-u", "--", path.name)
-    assert path.read_bytes() == b"hello\r\n" and not git(git_repo, "status", "--porcelain")
+    assert path.read_bytes() == b"hello\n" and cache_check(config).head == fetched_base
+    git(git_repo, "update-index", "--assume-unchanged", "--", path.name)
+    file_digest = Mock(wraps=sandbox.hashlib.file_digest)
+    monkeypatch.setattr(sandbox.hashlib, "file_digest", file_digest)
+    assert sandbox.run_checks(config, git_repo).results[0].reused_from == fetched_base
+    assert file_digest.call_count == 1
+    report = sandbox.run_checks(config, git_repo, progress=lambda _: path.write_bytes(b"hello\r\n"))
     with pytest.raises(cli.CliError, match=r"input bytes.*Rerun `loopzero check`"):
         cli._require_receipt(git_repo, config, fetched_base)
-    report = sandbox.run_checks(config, git_repo)
     assert (report.dirty, report.head, report.results[0].exit_code, report.results[0].reused_from) == (False, fetched_base, 1, None)
 
 
