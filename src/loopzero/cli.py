@@ -299,7 +299,7 @@ def _select_review_round(config: Config, pr: github.PR, head: str, reviews: list
 def _readiness(
     wt: Path, config: Config, pr: github.PR, head: str, reviews: list[dict] | None = None,
     *, workflow_wait: bool = False, announce_receipt: bool = False, diagnostics: bool = False,
-    mergify_deadline: float | None = None, dates: tuple[str, ...] = (),
+    mergify_deadline: float | None = None, dates: tuple[str, ...] = (), allow_skipped: bool = False,
     input_digests: sandbox.InputDigests | None = None,
 ) -> github.Readiness:
     if problem := github.merge_hold(pr.number, pr.labels) or (
@@ -360,11 +360,11 @@ def _readiness(
         return github.Readiness(False, (*result.reasons, receipt_problem), checks=result.checks)
     if announce_receipt:
         _print_receipt(wt, report, "accepted")
-    return _waitable_eligibility_refresh(config, pr, result, workflow_wait=workflow_wait)
+    return _waitable_eligibility_refresh(config, pr, result, workflow_wait=workflow_wait, allow_skipped=allow_skipped)
 
 
 def _waitable_eligibility_refresh(
-    config: Config, pr: github.PR, readiness: github.Readiness, *, workflow_wait: bool,
+    config: Config, pr: github.PR, readiness: github.Readiness, *, workflow_wait: bool, allow_skipped: bool,
 ) -> github.Readiness:
     if not workflow_wait:
         return readiness
@@ -373,7 +373,7 @@ def _waitable_eligibility_refresh(
     if reason is None or reason in readiness.waitable_failures:
         return readiness
     waiting = dataclasses.replace(readiness, waitable_failures=(*readiness.waitable_failures, reason))
-    if not _pending_checks(waiting):
+    if not _pending_checks(waiting, allow_skipped=allow_skipped):
         return readiness
     branch = quote(config.base_branch, safe="")
     endpoint = f"repos/{config.repo}/actions/workflows/eligibility.yml/runs"
@@ -1381,7 +1381,7 @@ def _load_review(
 
 def _pr_readiness(
     wt: Path, config: Config, branch: str | None = None, *, allow_merged: bool = False,
-    workflow_wait: bool = False, mergify_deadline: float | None = None,
+    workflow_wait: bool = False, mergify_deadline: float | None = None, allow_skipped: bool = False,
 ) -> tuple[github.PR, github.Readiness | None]:
     with github.bounded_reads(mergify_deadline, token=None, retry=True) if mergify_deadline is not None else nullcontext():
         branch = worktree.branch(wt) if branch is None else branch
@@ -1390,7 +1390,8 @@ def _pr_readiness(
         pr = _require_pr(config, branch, allow_finished=allow_merged, head_sha=head)
         _require_pushed(pr, head)
         return pr, None if pr.state != "OPEN" else _readiness(
-            wt, config, pr, head, workflow_wait=workflow_wait, announce_receipt=True, mergify_deadline=mergify_deadline,
+            wt, config, pr, head, workflow_wait=workflow_wait, announce_receipt=True,
+            mergify_deadline=mergify_deadline, allow_skipped=allow_skipped,
         )
 
 
@@ -1471,7 +1472,8 @@ def cmd_ready(args: argparse.Namespace) -> int:  # noqa: C901 - wait and draft a
     started = time.monotonic()
     deadline = started + args.wait if args.wait else None
     wt, config = _context(args, deadline)
-    pr, readiness = _pr_readiness(wt, config, workflow_wait=args.wait is not None, mergify_deadline=deadline)
+    pr, readiness = _pr_readiness(wt, config, workflow_wait=args.wait is not None,
+                                  mergify_deadline=deadline, allow_skipped=True)
     assert readiness is not None
     wait = partial(_wait_with_deadline, wt, config, started=started, args=args,
                    initial_read_time=time.monotonic() - started)
@@ -1666,13 +1668,14 @@ def _wait_for_checks(
     previous = config
     deadline = started + timeout
     input_digests: sandbox.InputDigests = {}
+    allow_skipped = kicked or args.command == "ready"
 
     def poll() -> tuple[github.PR, Config, github.Readiness | None]:
         observed = github.pr_view(config.repo, pr.number)
         latest = _verify_wait_snapshot(args, wt, config, pr.head_sha, observed.head_sha, previous)
         readiness = None if observed.state == "MERGED" else _readiness(
             wt, config, observed, pr.head_sha, workflow_wait=True, mergify_deadline=deadline if bounded else None,
-            input_digests=input_digests,
+            input_digests=input_digests, allow_skipped=allow_skipped,
         )
         return observed, latest, readiness
 
@@ -1689,7 +1692,7 @@ def _wait_for_checks(
             print("marked ready; " + "; ".join(readiness.reasons))
             return _wait_for_checks(wt, config, pr, timeout, kicked=True, started=started,
                                     shown=_by_check(readiness, readiness.reasons), args=args, bounded=bounded)
-        pending = _pending_checks(readiness, allow_skipped=kicked or args.command == "ready")
+        pending = _pending_checks(readiness, allow_skipped=allow_skipped)
         if pending or readiness.ready:
             _print_wait_changes(shown, shown := _by_check(readiness, pending))
         if not pending:
