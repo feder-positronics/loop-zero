@@ -212,17 +212,10 @@ calls or output on the deliverable), including nested reviewers; report test-slo
 review, queue and hold waiters separately, excluding them from productive counts.
 Delegates waiting on a question or permission prompt are waiters, not productive work.
 
-**Owners decide without the decisions owner.** Within existing commissions and
-grants, owners act and record the decision on the issue/PR or their own log:
-
-- Re-own a stalled delegate under its existing brief and grant.
-- Integrate base changes under the [review budget](../core/CONTRACT.md#review-budget)
-  and [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority).
-  Product conflicts or new migrations go to the decisions owner.
-- Close non-QA work whose full acceptance is proved; preserve separate QA,
-  umbrella and hold conditions.
-- Revert their own failed trial to its previously authorized setting under its
-  recorded rollback terms.
+**The coordinator decides.** Within existing commissions and grants and outside
+the contract's six [reserved classes](../core/CONTRACT.md#merge-authority), the
+coordinator, or an owner it commissions, decides and records the decision on the
+owning issue or PR. No notices go to the decisions owner.
 
 **Merge authority.** See the contract's [merge authority](../core/CONTRACT.md#merge-authority).
 
