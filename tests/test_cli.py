@@ -4294,7 +4294,7 @@ def test_gh_errors_are_one_line_on_stderr(wt: Path, gh: FakeGh, capsys) -> None:
     *(((command, f"--wait={budget}"), "argument --wait: expected a finite, nonnegative number of seconds")
       for command in ("ready", "merge") for budget in ("-1", "NaN", "inf", "-inf")),
 ])
-def test_invalid_options_fail_before_loading_delivery_context(wt, gh, capsys, monkeypatch, args, diagnostic):
+def test_invalid_options_fail_before_loading_delivery_context(gh, capsys, monkeypatch, args, diagnostic):
     monkeypatch.setattr(cli, "_context", lambda *_: pytest.fail("loaded context for invalid options"))
     with pytest.raises(SystemExit) as error:
         cli.main(list(args))

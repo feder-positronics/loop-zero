@@ -360,7 +360,7 @@
       margin: 0;
     }
 
-    code, .mono {
+    code {
       font-family: var(--font-mono, ui-monospace, monospace);
       font-size: 0.78rem;
       background: var(--code-background);
@@ -1320,7 +1320,6 @@
         budget: {
           round: 0,
           ordinaryApprovedAt: null,
-          delta2Approved: false,
           conflictUsed: false,
           conflictOutcome: null, // null | 'approved' | 'changes'
           lane: 0, // 0=independent #1, 1=next independent, 2=same-family fresh, 3=none (exit 4)
@@ -1347,6 +1346,13 @@
           });
         }
         return node;
+      }
+
+      function detailBox(label, text, { command = false, source } = {}) {
+        return el('div', source ? { className: 'kv-box', 'data-src': source } : { className: 'kv-box' }, [
+          el('span', { className: 'kv-label', text: label }),
+          command ? el('code', { className: 'cmd-block', text }) : el('p', { className: 'kv-value', text })
+        ]);
       }
 
       function renderTabs() {
@@ -1384,24 +1390,11 @@
         srcEl.textContent = cur.src;
         srcEl.setAttribute('data-src', cur.src);
 
-        const grid = document.getElementById('step-grid');
-        grid.replaceChildren(
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'What happens' }),
-            el('p', { className: 'kv-value', text: cur.what })
-          ]),
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'Command' }),
-            el('code', { className: 'cmd-block', text: cur.command })
-          ]),
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'Written evidence' }),
-            el('p', { className: 'kv-value', text: cur.evidence })
-          ]),
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'Common failure → recovery' }),
-            el('p', { className: 'kv-value', text: cur.failure })
-          ])
+        document.getElementById('step-grid').replaceChildren(
+          detailBox('What happens', cur.what),
+          detailBox('Command', cur.command, { command: true }),
+          detailBox('Written evidence', cur.evidence),
+          detailBox('Common failure → recovery', cur.failure)
         );
 
         document.getElementById('hands-off-banner').hidden = !(state.step === 5 || state.step === 6);
@@ -1433,24 +1426,11 @@
         srcEl.textContent = cur.src;
         srcEl.setAttribute('data-src', cur.src);
 
-        const grid = document.getElementById('layer-grid');
-        grid.replaceChildren(
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'Owns' }),
-            el('p', { className: 'kv-value', text: cur.owns })
-          ]),
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'Cannot forge / limits' }),
-            el('p', { className: 'kv-value', text: cur.forges })
-          ]),
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'Guarantees & locks' }),
-            el('p', { className: 'kv-value', text: cur.guarantees })
-          ]),
-          el('div', { className: 'kv-box' }, [
-            el('span', { className: 'kv-label', text: 'What if lost?' }),
-            el('p', { className: 'kv-value', text: cur.lost })
-          ])
+        document.getElementById('layer-grid').replaceChildren(
+          detailBox('Owns', cur.owns),
+          detailBox('Cannot forge / limits', cur.forges),
+          detailBox('Guarantees & locks', cur.guarantees),
+          detailBox('What if lost?', cur.lost)
         );
       }
 
@@ -1671,6 +1651,7 @@
 
       function renderBudget() {
         const b = state.budget;
+        const delta2Approved = b.ordinaryApprovedAt === 2;
         const meter = document.getElementById('budget-meter');
         const slots = [
           { name: 'Primary', idx: 0, cond: false },
@@ -1692,7 +1673,7 @@
               if (b.conflictOutcome === 'approved') { cls += ' slot-done'; txt = 'Approved'; }
               else if (b.conflictOutcome === 'changes') { cls += ' slot-spent'; txt = 'Exhausted'; }
               else { cls += ' slot-active'; txt = 'Current round'; }
-            } else if (b.delta2Approved) {
+            } else if (delta2Approved) {
               cls += ' slot-active';
               txt = 'Unlocked (1x)';
             } else {
@@ -1709,7 +1690,7 @@
           ? b.conflictOutcome === null
           : (b.ordinaryApprovedAt === null && b.round < 3);
         const canReview = hasOpenRound && b.lane < 3;
-        const canConflict = b.delta2Approved && !b.conflictUsed && b.lane < 3;
+        const canConflict = delta2Approved && !b.conflictUsed && b.lane < 3;
 
         const actions = document.getElementById('budget-actions');
         actions.replaceChildren(
@@ -1748,7 +1729,7 @@
         } else if (b.lane >= 3) {
           out.textContent = 'Outcome: Exit 4 (no reviewer). Restore a configured reviewer and retry, or report the blocker.';
         } else if (b.conflictOutcome === 'approved' || (b.ordinaryApprovedAt !== null && !b.conflictUsed)) {
-          out.textContent = b.delta2Approved && !b.conflictUsed
+          out.textContent = delta2Approved && !b.conflictUsed
             ? 'Outcome: Approved — continue to loopzero ready --wait (or, with blockers resolved, test a verified base-merge conflict delta).'
             : 'Outcome: Approved — continue to loopzero ready --wait.';
         } else {
@@ -1775,20 +1756,10 @@
         });
 
         const cur = ROLES.find(function (r) { return r.id === state.role; }) || ROLES[2];
-        const grid = document.getElementById('role-grid');
-        grid.replaceChildren(
-          el('div', { className: 'kv-box', 'data-src': cur.src }, [
-            el('span', { className: 'kv-label', text: 'Does' }),
-            el('p', { className: 'kv-value', text: cur.does })
-          ]),
-          el('div', { className: 'kv-box', 'data-src': cur.src }, [
-            el('span', { className: 'kv-label', text: 'Never does' }),
-            el('p', { className: 'kv-value', text: cur.never })
-          ]),
-          el('div', { className: 'kv-box', 'data-src': cur.src }, [
-            el('span', { className: 'kv-label', text: 'Reports / hands off to' }),
-            el('p', { className: 'kv-value', text: cur.reports })
-          ])
+        document.getElementById('role-grid').replaceChildren(
+          detailBox('Does', cur.does, { source: cur.src }),
+          detailBox('Never does', cur.never, { source: cur.src }),
+          detailBox('Reports / hands off to', cur.reports, { source: cur.src })
         );
       }
 
@@ -1849,7 +1820,6 @@
             b.log.push('Conflict delta approved (exit 0) → ready to land.');
           } else if (!b.conflictUsed && b.ordinaryApprovedAt === null && b.round < 3) {
             b.ordinaryApprovedAt = b.round;
-            if (b.round === 2) b.delta2Approved = true;
             b.log.push(['Primary', 'Delta 1', 'Delta 2'][b.round] + ' approved (exit 0) → continue to ready.');
           }
         } else if (action === 'b-changes') {
@@ -1880,14 +1850,14 @@
           }
         } else if (action === 'b-conflict') {
           const b = state.budget;
-          if (b.delta2Approved && !b.conflictUsed && b.lane < 3) {
+          if (b.ordinaryApprovedAt === 2 && !b.conflictUsed && b.lane < 3) {
             b.conflictUsed = true;
             b.conflictOutcome = null;
             b.lane = 0;
             b.log.push('Δ2 approved + blockers resolved + verified base-merge conflict → unlocked 1x Conflict Delta (fresh independent selection).');
           }
         } else if (action === 'b-reset') {
-          state.budget = { round: 0, ordinaryApprovedAt: null, delta2Approved: false, conflictUsed: false, conflictOutcome: null, lane: 0, log: ['Ready for primary review on authored head.'] };
+          state.budget = { round: 0, ordinaryApprovedAt: null, conflictUsed: false, conflictOutcome: null, lane: 0, log: ['Ready for primary review on authored head.'] };
         }
         render();
       });
