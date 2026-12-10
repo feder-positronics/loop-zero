@@ -231,14 +231,18 @@ def closed_unmerged_in(pull, start, end):
     return any(kind == "closed" and start <= when < end for when, kind in pull["state_changes"] or ())
 
 
-def count_outcome_closures(outcomes, start, end):
+def count_outcome_closures(outcomes, start, end, on_undecidable=None):
     completions = [first_completion(closures, start, end) for closures in outcomes]
-    if (None, True) in completions:
+    decided = sum(closed is not None for closed, _ in completions)
+    undecidable = sum(closed is None and uncertain for closed, uncertain in completions)
+    if undecidable and on_undecidable is not None:
+        on_undecidable(undecidable)
+    if undecidable and not decided:
         return UNKNOWN
-    return sum(closed is not None for closed, _ in completions)
+    return decided
 
 
-def window_stats(start, end, pulls, outcomes, acceptance, p0, checks):
+def window_stats(start, end, pulls, outcomes, acceptance, p0, checks, outcome_alert=None):
     def inside(value):
         return value is not None and start <= timestamp(value) < end
 
@@ -255,7 +259,9 @@ def window_stats(start, end, pulls, outcomes, acceptance, p0, checks):
         if histories_complete(pulls, end):
             result["prs_closed_unmerged"] = sum(closed_unmerged_in(pull, start, end) for pull in pulls)
     if outcomes is not None:
-        result["outcomes_closed"] = count_outcome_closures(outcomes, start, end)
+        result["outcomes_closed"] = count_outcome_closures(
+            outcomes, start, end, outcome_alert
+        )
     result["orders_accepted"], timings = acceptance
     result["order_to_acceptance_median_hours"], result["order_to_acceptance_p90_hours"] = distribution(
         hours for hours, _ in timings or ()
@@ -409,10 +415,11 @@ def stalled_p0s(inputs, args, p0, end):
     return stalls, complete
 
 
-def find_alerts(inputs, args, metrics, p0, host, end):
+def find_alerts(inputs, args, metrics, p0, host, end, partial=()):
     for key, minimum, maximum in args.band:
         value = metrics[key]
-        if value != UNKNOWN and not minimum <= value <= maximum:
+        # A partial count is a lower bound: only exceeding the maximum is certain.
+        if value != UNKNOWN and (value > maximum or (value < minimum and key not in partial)):
             inputs.alerts.append({"kind": "outside_band", "metric": key, "value": value,
                                   "min": minimum, "max": maximum})
     stalls, _ = stalled_p0s(inputs, args, p0, end)
@@ -597,17 +604,26 @@ def main(argv=None):
     host_key = "host/" + json.dumps(host_request, sort_keys=True)
     host = inputs.get(host_key, lambda: run_json(args.host_command, json.dumps(host_request))
                       if args.host_command else {}, dict) or {}
-    metrics = {}
+    metrics, partial = {}, {}
     for name, (start, stop) in windows.items():
-        row = window_stats(start, stop, pulls, outcomes, acceptances[name], p0, checks)
+        def outcome_alert(count, window=name):
+            partial.setdefault(window, set()).add("outcomes_closed")
+            suffix = "" if count == 1 else "s"
+            inputs.alert(f"{window}/outcomes_closed", f"{count} undecidable completion{suffix}")
+
+        row = window_stats(start, stop, pulls, outcomes, acceptances[name], p0, checks,
+                           outcome_alert)
         row.update(host_fields(host, name))
         for key in sorted(row):
             if row[key] == UNKNOWN:
+                if key == "outcomes_closed" and outcomes is not None:
+                    continue
                 inputs.alert(f"{name}/{key}", "no data or no observations")
         metrics[name] = row
-    selected = metrics.get("custom_window", metrics["last_7_days"])
+    selected_name = "custom_window" if "custom_window" in metrics else "last_7_days"
+    selected = metrics[selected_name]
     if args.alerts:
-        find_alerts(inputs, args, selected, p0, host, end)
+        find_alerts(inputs, args, selected, p0, host, end, partial.get(selected_name, ()))
         if not inputs.save():
             return 1
         print(json.dumps({"alerts": inputs.alerts}, indent=2, sort_keys=True))
