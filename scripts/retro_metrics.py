@@ -418,7 +418,8 @@ def stalled_p0s(inputs, args, p0, end):
 def find_alerts(inputs, args, metrics, p0, host, end, partial=()):
     for key, minimum, maximum in args.band:
         value = metrics[key]
-        if value != UNKNOWN and key not in partial and not minimum <= value <= maximum:
+        # A partial count is a lower bound: only exceeding the maximum is certain.
+        if value != UNKNOWN and (value > maximum or (value < minimum and key not in partial)):
             inputs.alerts.append({"kind": "outside_band", "metric": key, "value": value,
                                   "min": minimum, "max": maximum})
     stalls, _ = stalled_p0s(inputs, args, p0, end)
