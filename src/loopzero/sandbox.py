@@ -6,7 +6,6 @@ import ast
 import errno
 import hashlib
 import json
-import math
 import os
 import re
 import resource
@@ -16,7 +15,6 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict, replace
 from os.path import commonpath
@@ -36,13 +34,6 @@ FIRST_HEARTBEAT_DELAY = 30.0
 HEARTBEAT_INTERVAL = 300.0
 SANDBOX_HOME = "/tmp/home"
 CPU_GRANT_ENV = "HEAVY_SLOT_GRANTED_CORES"
-INTELFLO_SHARD_FIRST = 14
-INTELFLO_SHARD_LAST = 17
-INTELFLO_SHARD_COMMAND = (
-    '"$INTELFLO_CHECK_PYTHON" -I scripts/util/check_scope.py product '
-    '"$INTELFLO_CHECK_PYTHON" -I scripts/util/check_runtime.py exec '
-    'bash scripts/util/check-heavy.sh integration-affected'
-)
 SCRATCH_INDEPENDENT = ":(scratch-independent)"
 _VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
 # Only these system directories are exposed read-only by default; home tool paths
@@ -109,7 +100,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
     common_dir, git_dir = ((worktree / _git(config, worktree, "rev-parse", flag, paths=True)).resolve()
                            for flag in ("--git-common-dir", "--git-dir"))
     _validate_scratch(config.scratch, worktree, common_dir, git_dir)
-    with _private_directories("loopzero-home-", "loopzero-scratch-") as (home, scratch_root), ExitStack() as active:
+    with _private_directories("loopzero-home-", "loopzero-scratch-") as (home, scratch_root):
         private_parent = Path(commonpath((home, scratch_root)))
         for exposed in (*config.sandbox_ro, *config.writable):
             if private_parent.is_relative_to(Path(exposed).resolve()):
@@ -130,7 +121,6 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
         digests: InputDigests = {}
         last_run = _scratch_reuse_boundary(config, worktree, commands, base, previous, resuming, digests)
         scratch_writers: set[int] = set()
-        group: Iterator[tuple[CheckResult, bool]] = iter(())
         for ordinal, command in enumerate(_current_commands(config, worktree, commands, settings_sha256), 1):
             check_ordinal = ordinal - len(preparations)
             if progress:
@@ -146,21 +136,11 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
             else:
                 track_scratch = checkpoint is not None and bool(key) and bool(scratch) and check_ordinal > 0
                 before = _scratch_snapshot(scratch.values()) if track_scratch else None
-                if check_ordinal == INTELFLO_SHARD_FIRST and not resuming and not dirty and (
-                    not previous or last_run >= len(preparations) + INTELFLO_SHARD_LAST
-                ) and (plan := _intelflo_canary_plan(config, scratch, head)) is not None:
-                    group = _run_intelflo_shards(config, worktree, prefix, timeout, plan, ordinal, len(commands),
-                                                 settings_sha256, status)
-                    active.callback(group.close)
-                overlapped = False
-                if (parallel := next(group, None)) is None:
-                    with _stage_status(status, ordinal, len(commands)):
-                        result = _run_one(config, worktree, prefix, command, timeout)
-                else:
-                    result, overlapped = parallel
+                with _stage_status(status, ordinal, len(commands)):
+                    result = _run_one(config, worktree, prefix, command, timeout)
                 result = replace(result, input_key=key)
                 if track_scratch and not result.exit_code and (
-                    overlapped or before is None or before != _scratch_snapshot(scratch.values())
+                    before is None or before != _scratch_snapshot(scratch.values())
                 ):
                     scratch_writers.add(check_ordinal)
             if check_ordinal > 0 or result.exit_code:
@@ -191,106 +171,6 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
         )))
         dirty = True
     return CheckReport(head, dirty, tuple(results), settings_sha256, base)
-
-
-def _intelflo_canary_plan(config: Config, scratch: dict[str, Path], head: str) -> Path | None:
-    if (config.repo.casefold() != "feder-positronics/intelflo" or not config.trusted_base_revision
-            or config.network or len(config.checks) != 27 or ".test-runs" not in scratch
-            or CPU_GRANT_ENV not in config.env_allowlist or CPU_GRANT_ENV in dict(config.env)):
-        return None
-    expected = tuple(f"{INTELFLO_SHARD_COMMAND} {part}" for part in ("1", "2", "3", "4", "retry"))
-    if config.checks[INTELFLO_SHARD_FIRST - 1:INTELFLO_SHARD_LAST + 1] != expected or any(
-        SCRATCH_INDEPENDENT in config.inputs.get(command, ()) for command in expected[:4]
-    ):
-        return None
-    try:
-        cores = float(os.environ.get(CPU_GRANT_ENV, ""))
-    except ValueError:
-        return None
-    if not math.isfinite(cores) or cores < 4:
-        return None
-    plan = scratch[".test-runs"] / f"integration-selection-{head}" / "selection.json"
-    return plan if _multiple_intelflo_shards(plan) is None else None
-
-
-def _multiple_intelflo_shards(plan: Path) -> bool | None:
-    """Wait for the first stage's atomic publication without following scratch symlinks."""
-    try:
-        directory = os.open(plan.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            fd = os.open(plan.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(fd, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    return False
-                data = stream.read(1024 * 1024 + 1)
-        finally:
-            os.close(directory)
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return False
-    if len(data) > 1024 * 1024:
-        return False
-    try:
-        selection, shards, snapshot = json.loads(data)
-    except (ValueError, TypeError, RecursionError):
-        return False
-    if selection == "ALL" and shards == [] and snapshot is None:
-        return True
-    return (isinstance(selection, str) and isinstance(snapshot, str)
-            and isinstance(shards, list) and len(shards) == 4 and all(isinstance(part, list) for part in shards)
-            and sum(bool(part) for part in shards) >= 2)
-
-
-def _await_intelflo_plan(plan: Path, first: Future[CheckResult]) -> bool:
-    while (multiple := _multiple_intelflo_shards(plan)) is None and not first.done():
-        wait((first,), timeout=0.25)
-    return bool(multiple)
-
-
-def _run_intelflo_shards(
-    config: Config, worktree: Path, prefix: list[str], timeout: float, plan: Path,
-    start: int, total: int, settings: str, status: Callable[[str], None] | None,
-) -> Iterator[tuple[CheckResult, bool]]:
-    commands = config.checks[INTELFLO_SHARD_FIRST - 1:INTELFLO_SHARD_LAST]
-    stages = iter(enumerate(_current_commands(config, worktree, commands, settings), start))
-    cancellation = _proc.ProcessCancellation()
-
-    def run(ordinal: int, command: str) -> CheckResult:
-        with _stage_status(status, ordinal, total):
-            return _run_one(config, worktree, prefix, command, timeout, cancellation=cancellation, worker_cores=2)
-
-    with ThreadPoolExecutor(max_workers=2) as workers:
-        try:
-            first = workers.submit(run, *next(stages))
-            if not _await_intelflo_plan(plan, first) or (first.done() and first.result().exit_code):
-                yield first.result(), False
-                return
-
-            if status:
-                status(f"stages {start}-{start + len(commands) - 1}/{total}: integration canary, two concurrent shards")
-            running = {first: start}
-            finished = {}
-            next_result = start
-            failed = False
-            while True:
-                while len(running) < 2 and not failed and (stage := next(stages, None)) is not None:
-                    ordinal, command = stage
-                    running[workers.submit(run, ordinal, command)] = ordinal
-                if not running:
-                    return
-                completed, _ = wait(running, return_when=FIRST_COMPLETED)
-                for future in completed:
-                    finished[running.pop(future)] = future
-                    failed |= future.exception() is not None or future.result().exit_code != 0
-                while next_result in finished:
-                    result = finished.pop(next_result).result()
-                    yield result, True
-                    next_result += 1
-                    if result.exit_code:
-                        return
-        finally:
-            cancellation.stop()
 
 
 def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str, ...], base: str,
@@ -661,8 +541,7 @@ def _check_tail(text: str) -> str:
 
 
 def _run_one(
-    config: Config, worktree: Path, prefix: list[str], command: str, timeout: float, *,
-    cancellation: _proc.ProcessCancellation | None = None, worker_cores: int | None = None,
+    config: Config, worktree: Path, prefix: list[str], command: str, timeout: float
 ) -> CheckResult:
     try:
         limits = config.limits
@@ -671,8 +550,7 @@ def _run_one(
             f"--fsize={_cap_limit(limits.file_mb * 1024 * 1024, resource.RLIMIT_FSIZE)}",
             "--", *CHECK_SHELL, command,
         )
-        done = _run_bwrap(config, worktree, prefix, argv, timeout=timeout, tail_chars=CHECK_TAIL_BYTES,
-                          cancellation=cancellation, worker_cores=worker_cores)
+        done = _run_bwrap(config, worktree, prefix, argv, timeout=timeout, tail_chars=CHECK_TAIL_BYTES)
     except _proc.ProcTimeout as exc:
         tail = _proc.redact(exc.stdout, _check_secrets(config), *_proc.SECRET_PATTERNS)
         return CheckResult(command, TIMEOUT_EXIT, timeout, _check_tail(f"{tail}\n[loopzero] timed out after {timeout:g}s"))
@@ -707,16 +585,12 @@ def check_environment(config: Config) -> dict[str, str]:
 def _run_bwrap(
     config: Config, worktree: Path, prefix: list[str], command: Sequence[str],
     *, timeout: float, tail_chars: int | None = None,
-    cancellation: _proc.ProcessCancellation | None = None, worker_cores: int | None = None,
 ) -> _proc.Completed:
     if not prefix or prefix[-1] != "--":
         raise ValueError("sandbox prefix must end at the command separator")
     # Keep the environment option stream out of the launcher argv.
     with tempfile.TemporaryFile() as options:
-        environment = check_environment(config)
-        if worker_cores is not None:
-            environment[CPU_GRANT_ENV] = str(worker_cores)
-        for name, value in environment.items():
+        for name, value in check_environment(config).items():
             if "\0" in value:
                 raise ValueError("embedded null byte in check environment")
             options.write(os.fsencode(f"--setenv\0{name}\0{value}\0"))
@@ -727,7 +601,6 @@ def _run_bwrap(
             cwd=worktree, env_allowlist=("PATH",) if "PATH" in config.env_allowlist else (),
             timeout=timeout, merge_output=tail_chars is not None, tail_chars=tail_chars, pass_fds=(fd,),
             tail_secrets=_check_secrets(config) if tail_chars is not None else None,
-            cancellation=cancellation,
         )
 
 

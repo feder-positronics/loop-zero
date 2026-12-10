@@ -61,7 +61,7 @@ def stage_tree(repo):
 
 
 @pytest.mark.parametrize("path,cap", [("core/CONTRACT.md", 1500), ("docs/DELEGATION.md", 660),
-                                     ("src/loopzero/original.py", 8450)])
+                                     ("src/loopzero/original.py", 8289)])
 @pytest.mark.parametrize("case", ["grow", "hold", "symlink"])
 def test_line_budgets(git_repo, path, cap, case):
     doc = git_repo / path
