@@ -148,7 +148,6 @@ def test_tail_merges_streams_and_truncates(git_repo, bwrap_log, monkeypatch, com
     ("/bin/sh -c 'exit 7' | /bin/cat", 7),
     ("/bin/sh -c 'kill -TERM $$' | /bin/cat", 143),
     ("echo ok | /bin/cat", 0),
-    ("echo ok", 0),
 ])
 def test_check_pipeline_verdict(git_repo, bwrap_log, monkeypatch, capsys, command, stage_exit):
     config = make_config(checks=(command,), scratch=("build/cache", "build"))

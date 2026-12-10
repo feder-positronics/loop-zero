@@ -95,8 +95,7 @@ def eligible_review(reviews: list[dict], head: str, publishers: tuple[str, ...],
     present, evidence = review_projection(latest, head, repo, number)
     if present and (evidence is None or any(call["fatal"] != "absent" for call in evidence["calls"])):
         return None
-    envelopes = review_envelopes(body)
-    if not present and any(runners.codex_fatal_startup(item) for item in envelopes):
+    if not present and any(runners.codex_fatal_startup(item) for item in review_envelopes(body)):
         return None
     return latest if verdict else None
 
