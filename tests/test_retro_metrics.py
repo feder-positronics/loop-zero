@@ -117,6 +117,8 @@ def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
         {"kind": "unknown", "source": "custom_window/outcomes_closed",
          "reason": "1 undecidable completion"}
     ]
+    banded, _ = record("--alerts", "--band", "outcomes_closed", "5", "9")
+    assert not [alert for alert in banded["alerts"] if alert.get("metric") == "outcomes_closed"]
 
     rows["outcomes"] = [undecidable]
     report, _ = record()

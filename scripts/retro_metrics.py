@@ -415,10 +415,10 @@ def stalled_p0s(inputs, args, p0, end):
     return stalls, complete
 
 
-def find_alerts(inputs, args, metrics, p0, host, end):
+def find_alerts(inputs, args, metrics, p0, host, end, partial=()):
     for key, minimum, maximum in args.band:
         value = metrics[key]
-        if value != UNKNOWN and not minimum <= value <= maximum:
+        if value != UNKNOWN and key not in partial and not minimum <= value <= maximum:
             inputs.alerts.append({"kind": "outside_band", "metric": key, "value": value,
                                   "min": minimum, "max": maximum})
     stalls, _ = stalled_p0s(inputs, args, p0, end)
@@ -603,9 +603,10 @@ def main(argv=None):
     host_key = "host/" + json.dumps(host_request, sort_keys=True)
     host = inputs.get(host_key, lambda: run_json(args.host_command, json.dumps(host_request))
                       if args.host_command else {}, dict) or {}
-    metrics = {}
+    metrics, partial = {}, {}
     for name, (start, stop) in windows.items():
         def outcome_alert(count, window=name):
+            partial.setdefault(window, set()).add("outcomes_closed")
             suffix = "" if count == 1 else "s"
             inputs.alert(f"{window}/outcomes_closed", f"{count} undecidable completion{suffix}")
 
@@ -618,9 +619,10 @@ def main(argv=None):
                     continue
                 inputs.alert(f"{name}/{key}", "no data or no observations")
         metrics[name] = row
-    selected = metrics.get("custom_window", metrics["last_7_days"])
+    selected_name = "custom_window" if "custom_window" in metrics else "last_7_days"
+    selected = metrics[selected_name]
     if args.alerts:
-        find_alerts(inputs, args, selected, p0, host, end)
+        find_alerts(inputs, args, selected, p0, host, end, partial.get(selected_name, ()))
         if not inputs.save():
             return 1
         print(json.dumps({"alerts": inputs.alerts}, indent=2, sort_keys=True))
