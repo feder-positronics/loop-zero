@@ -104,10 +104,34 @@ def sources(tmp_path, monkeypatch, request, capsys):
     return rows, calls, args, record
 
 
+def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
+    rows, _, _, record = sources
+    undecidable = issue(11, "2026-05-20T00:00:00Z")
+    rows["outcomes"].append(undecidable)
+    rows["issues/11/timeline"] = lifecycle(SINCE, RECENT)
+
+    report, _ = record()
+    assert report["custom_window"]["outcomes_closed"] == 1
+    assert [alert for alert in report["alerts"]
+            if alert.get("source") == "custom_window/outcomes_closed"] == [
+        {"kind": "unknown", "source": "custom_window/outcomes_closed",
+         "reason": "1 undecidable completion"}
+    ]
+
+    rows["outcomes"] = [undecidable]
+    report, _ = record()
+    assert report["custom_window"]["outcomes_closed"] == retro_metrics.UNKNOWN
+    assert [alert for alert in report["alerts"]
+            if alert.get("source") == "custom_window/outcomes_closed"] == [
+        {"kind": "unknown", "source": "custom_window/outcomes_closed",
+         "reason": "1 undecidable completion"}
+    ]
+
+
 @pytest.mark.parametrize(("first_close", "reason_fields", "closed", "counts", "latency", "outcomes"), [
     (SINCE, {"state_reason": "completed"}, END, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
     (SINCE, {"state_reason": "not_planned"}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
-    (SINCE, {}, END, [0, 0, 0, "UNKNOWN"], "UNKNOWN", [0, 2, 0, "UNKNOWN"]),
+    (SINCE, {}, END, [0, 0, 0, "UNKNOWN"], "UNKNOWN", [0, 2, 0, 1]),
     (SINCE, {}, RECENT, [0, 0, 0, 1], "UNKNOWN", [0, 2, 0, 2]),
     ("2026-03-10T00:00:00Z", {}, SINCE, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
     ("2026-05-15T00:00:00Z", {}, SINCE, [0, 0, "UNKNOWN", 1], 1920, [0, 2, "UNKNOWN", 2]),
