@@ -572,6 +572,12 @@ def _hex(value, length):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{" + str(length) + "}", value)
 
 
+def _codex_settings(source: object) -> dict[str, str | None]:
+    fields = source if isinstance(source, dict) else {}
+    return {key: value if _identifier(value := fields.get(key), limit) else None
+            for key, limit in (("model", 128), ("effort", 32))}
+
+
 def _valid_codex_evidence(value):  # noqa: C901 - one check per evidence field
     """Strict closed schema, including exact context/order/offset bounds; no coercion."""
     if not isinstance(value, dict) or set(value) != {
@@ -733,11 +739,8 @@ def _codex_evidence(result):  # noqa: C901 - one check per Codex evidence field
         requests = result.provenance.get("requested_settings", [])
         if len(requests) != len(envelopes) or requests[index - 1] != context.get("requested"):
             raise RunnerBadOutput("codex: requested settings/context mismatch")
-        settings = {}
-        for label, source in (("requested", context.get("requested", {})),
-                              ("reported", envelope.get("reported_settings", {}))):
-            settings[label] = {key: claim if _identifier(claim := source.get(key), limit) else None
-                               for key, limit in (("model", 128), ("effort", 32))}
+        settings = {"requested": _codex_settings(context.get("requested")),
+                    "reported": _codex_settings(envelope.get("reported_settings"))}
         if "configured_settings" in envelope:
             configured = envelope["configured_settings"]
             if not isinstance(configured, dict) or configured != context.get("requested"):
@@ -916,9 +919,7 @@ def _review_codex(
     ro_paths: tuple[str, ...], model: str | None, effort: str | None, review_context: dict | None = None,
 ) -> ReviewResult:
     with sandbox.private_review_home() as home:
-        schema_file = home / "schema.json"
-        last_file = home / "last.json"
-        schema_file.write_text(json.dumps(REVIEW_SCHEMA), encoding="utf-8")
+        (home / "schema.json").write_text(json.dumps(REVIEW_SCHEMA), encoding="utf-8")
         prefix, config, binary = _sandbox_prefix("codex", cwd, home, ro_paths, _auth_binds("codex", home))
         skill_overrides = _codex_repository_skill_overrides(cwd)  # before Codex runs at all
         argv = [
@@ -940,7 +941,7 @@ def _review_codex(
         configured = {key: value or None for key, value in requested.items()}  # explicit flags above
         done = _run(argv, cwd=cwd, prompt=prompt, timeout=timeout, family="codex",
                     env_allowlist=(*config.env_allowlist, *CODEX_AUTH_ENV))
-        message_bytes = _read_codex_file(last_file)
+        message_bytes = _read_codex_file(home / "last.json")
         if message_bytes is None:
             raise RunnerMalformedOutput("codex: final message file could not be read completely")
         try:
@@ -1147,13 +1148,6 @@ def _validated_evidence(result: ReviewResult) -> tuple[bool, dict | None]:
     return False, None
 
 
-def families_from_trailer(value: str) -> set[str]:
-    """Every reviewer family a ``Co-Authored-By`` value names."""
-    tokens = set(re.findall(r"[^\W\d_]+", value.lower()))
-    words = {"claude": ("claude", "anthropic"), "codex": ("codex", "gpt", "chatgpt", "openai")}
-    return {family for family, names in words.items() if tokens.intersection(names)}
-
-
 def author_families(cwd: Path, head: str, base: str) -> set[str]:
     """Return every recognized contributor family in the PR's ``base..head`` lineage.
 
@@ -1161,7 +1155,9 @@ def author_families(cwd: Path, head: str, base: str) -> set[str]:
     use the PR merge-base, including for delta reviews of a narrower diff.
     """
     revision = f"{base}..{head}"
+    words = {"claude": ("claude", "anthropic"), "codex": ("codex", "gpt", "chatgpt", "openai")}
     # Writer lines count anywhere in a message, not only in Git's final trailer paragraph.
     messages = _review_git(cwd, Config.env_allowlist, f"log {revision}", "log", "--format=%B", revision)
     return {family for value in re.findall(r"(?im)^co-authored-by[ \t]*:(.+)$", messages)
-            for family in families_from_trailer(value)}
+            for tokens in (set(re.findall(r"[^\W\d_]+", value.lower())),)
+            for family, names in words.items() if tokens.intersection(names)}

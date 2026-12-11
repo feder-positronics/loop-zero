@@ -13,7 +13,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -121,7 +121,7 @@ def api_get(repo: str, suffix: str, deadline: float | None = None) -> object | N
     """GET one documented endpoint below this repository's fixed Mergify API path."""
     if not suffix.startswith("/") or "://" in suffix or ".." in suffix:
         raise ValueError("Mergify API suffix must be a repository-relative absolute path")
-    with github.bounded_reads(deadline, token=None, retry=True) if deadline is not None else nullcontext():
+    with github.bounded_reads(deadline, token=None, retry=True):
         return _read_queue(_api_request(repo, suffix), deadline)
 
 
