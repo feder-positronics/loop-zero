@@ -135,9 +135,11 @@ def test_daily_trend_and_markdown(repo, tmp_path):
         "estimated_deletable_lines_delta": 3,
     }
     assert result["estimated_deletable_lines"] == 6
+    assert result["growth"] == {"added": 50, "removed": 0, "net": 50}
     comment = markdown.read_text()
     assert "Code health (daily)" in comment
     assert "1 added, 1 removed and 1 carried (+3 estimated deletable lines)" in comment
+    assert "Repo growth since the previous report: +50 -0 lines (net +50)." in comment
 
 
 def test_configured_module_windows(repo):
