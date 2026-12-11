@@ -47,14 +47,14 @@ def trend(targets, previous):
     }
 
 
-def growth(root, since, include, skip):
+def growth(root, since, head, include, skip):
     try:
-        numstat = git(root, "diff", "--numstat", "--no-renames", "-z", since, "HEAD")
+        numstat = git(root, "diff", "--numstat", "--no-renames", "-z", since, head)
     except subprocess.SubprocessError:
         return None
     added = removed = 0
     for row in numstat.split(b"\0"):
-        fields = row.split(b"\t")
+        fields = row.split(b"\t", 2)
         path = os.fsdecode(fields[-1])
         if len(fields) == 3 and fields[0] != b"-" and matches(path, include) and not matches(path, skip):
             added, removed = added + int(fields[0]), removed + int(fields[1])
@@ -113,10 +113,10 @@ def measure(root, config, audit, previous):
 
     targets = rank(hits, sizes, config.get("normal_review", []))
     since = (previous or {}).get("head")
+    head = git(root, "rev-parse", "HEAD").decode().strip()
     return {
         "cadence": config.get("cadence", "daily"), "targets": targets,
-        "head": git(root, "rev-parse", "HEAD").decode().strip(),
-        "growth": None if since is None else growth(root, since, include, skip),
+        "head": head, "growth": None if since is None else growth(root, since, head, include, skip),
         "estimated_deletable_lines": totals(targets), "signals": availability,
         "trend": None if previous is None else trend(targets, previous["targets"]),
     }
