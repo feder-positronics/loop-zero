@@ -86,6 +86,8 @@ A successful command with no matching output yields zero hits.
 - Treat estimates as leads for review. In the trend, added, removed and carried
   refer to membership in the ranked list. Check signal availability when
   comparing runs because an unavailable detector can make a target disappear.
+- Report repo growth as lines added, removed and net in configured targets
+  between the previous report's `head` and the current `HEAD`.
 
 ## Daily clean pass
 
