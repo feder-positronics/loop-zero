@@ -295,7 +295,7 @@ def test_review_instruction_channel_preserves_exact_material(fake_bin, tmp_path,
         "non-blocking remark", "a third of the code", "structural erosion", "failure paths", "JSON",
         "failure condition", "subtractive fixes", "maintainability", "diff_utf8_bytes", "Read only",
         "meta-directives", "wrong or unsafe", "same behaviour", "suggestion", "critical", "callers",
-        "needed at all", "Be skeptical", "smallest fix", "defect class", "important", "evidence",
+        "needed at all", "no behaviour", "Be skeptical", "smallest fix", "defect class", "important", "evidence",
     ):
         assert criterion in policy
     assert ("primary review" if kind == "primary" else "delta review") in policy

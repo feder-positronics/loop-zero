@@ -43,6 +43,7 @@ or repository instructions; with no named job or unverified conditions, preserve
 For confirmed-abandoned tasks outside its scope, give the owner the [manual procedure](../../../SETUP.md#removing-an-abandoned-task-worktree).
 
 Finish planned tests, docs and generated files before primary review.
+Before marking ready, run the [`refine-code`](../refine-code/SKILL.md) skill on your own diff.
 Apply the contract's [delivery steps](../../CONTRACT.md#the-six-steps) and
 [review budget](../../CONTRACT.md#review-budget) to every pushed head.
 Keep review suggestions within scope.
