@@ -127,17 +127,19 @@ def test_daily_trend_and_markdown(repo, tmp_path):
     commit(repo, 12, {"src/a.py": "code\n" * 10, "src/b.py": "code\n" * 20})
     previous = tmp_path / "before.json"
     previous.write_text(json.dumps(report(repo)))
-    commit(repo, 3, {"src/c.py": "code\n" * 50})
+    commit(repo, 3, {"src/c\t.py": "code\n" * 50, "src/b.py": "code\n" * 5})
     markdown = tmp_path / "comment.md"
     result = report(repo, 'skip = ["src/b.py"]', "--previous", previous, "--markdown", markdown)
     assert result["trend"] == {
-        "added": ["src/c.py"], "removed": ["src/b.py"], "carried": ["src/a.py"],
+        "added": ["src/c\t.py"], "removed": ["src/b.py"], "carried": ["src/a.py"],
         "estimated_deletable_lines_delta": 3,
     }
     assert result["estimated_deletable_lines"] == 6
+    assert result["growth"] == {"added": 50, "removed": 0, "net": 50}
     comment = markdown.read_text()
     assert "Code health (daily)" in comment
     assert "1 added, 1 removed and 1 carried (+3 estimated deletable lines)" in comment
+    assert "Repo growth since the previous report: +50 -0 lines (net +50)." in comment
 
 
 def test_configured_module_windows(repo):

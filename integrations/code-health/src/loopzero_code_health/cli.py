@@ -47,6 +47,20 @@ def trend(targets, previous):
     }
 
 
+def growth(root, since, head, include, skip):
+    try:
+        numstat = git(root, "diff", "--numstat", "--no-renames", "-z", since, head)
+    except subprocess.SubprocessError:
+        return None
+    added = removed = 0
+    for row in numstat.split(b"\0"):
+        fields = row.split(b"\t", 2)
+        path = os.fsdecode(fields[-1])
+        if len(fields) == 3 and fields[0] != b"-" and matches(path, include) and not matches(path, skip):
+            added, removed = added + int(fields[0]), removed + int(fields[1])
+    return {"added": added, "removed": removed, "net": added - removed}
+
+
 def markdown(report):
     targets = report["targets"]
     comparison = report["trend"]
@@ -65,6 +79,14 @@ def markdown(report):
         lines.append(
             f"- Target trend has {added} added, {removed} removed and {carried} carried "
             f"({delta:+} estimated deletable lines)."
+        )
+    if report["growth"] is None:
+        lines.append("- Repo growth awaits a previous report with a head.")
+    else:
+        size = report["growth"]
+        lines.append(
+            f"- Repo growth since the previous report: +{size['added']} -{size['removed']} lines "
+            f"(net {size['net']:+})."
         )
     unavailable = [name for name, status in report["signals"].items() if status != "available"]
     if unavailable:
@@ -90,8 +112,11 @@ def measure(root, config, audit, previous):
         merge_hits(hits, sizes, availability, "intelflo_audit", lambda: audit_hits(audit))
 
     targets = rank(hits, sizes, config.get("normal_review", []))
+    since = (previous or {}).get("head")
+    head = git(root, "rev-parse", "HEAD").decode().strip()
     return {
         "cadence": config.get("cadence", "daily"), "targets": targets,
+        "head": head, "growth": None if since is None else growth(root, since, head, include, skip),
         "estimated_deletable_lines": totals(targets), "signals": availability,
         "trend": None if previous is None else trend(targets, previous["targets"]),
     }
