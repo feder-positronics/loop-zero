@@ -33,6 +33,10 @@ class MergifyError(LoopZeroError):
 class MergifyUnavailable(MergifyError):
     """Transient Mergify lookup failure after retry or budget exhaustion."""
 
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
 
 @dataclass(frozen=True)
 class Membership:
@@ -155,10 +159,10 @@ def _read_queue(request: urllib.request.Request, deadline: float | None) -> obje
             if wait is None:
                 _retry_sleep(remaining)
                 github.read_timeout(0)
-            raise MergifyUnavailable(f"{detail}; retry delay exceeds the wait budget")
+            raise MergifyUnavailable(f"{detail}; retry delay exceeds the wait budget", wait)
         _retry_sleep(delay)
         github.read_timeout(0)
-    raise (MergifyUnavailable if transient else MergifyError)(detail)
+    raise MergifyUnavailable(detail, wait) if transient else MergifyError(detail)
 
 
 def _unmet_conditions(node: object) -> tuple[str, ...]:

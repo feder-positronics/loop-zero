@@ -178,11 +178,9 @@ def threads_json(*nodes: dict, has_next: bool = False, cursor: str | None = None
 
 
 def thread(body: str, resolved: bool = False, path: str = "src/a.py", line: int = 3,
-           author: str = "bot-user", edited: str | None = None,
-           outdated: bool = False) -> dict:
+           author: str = "bot-user", outdated: bool = False) -> dict:
     return {"isResolved": resolved, "isOutdated": outdated, "path": path, "line": line,
-            "comments": {"nodes": [{"body": body, "createdAt": "2026-09-18T00:00:00Z",
-                                    "lastEditedAt": edited, "author": {"login": author}}]}}
+            "comments": {"nodes": [{"body": body, "author": {"login": author}}]}}
 
 
 def marker(sev: str, head: str = HEAD) -> str:
@@ -656,9 +654,9 @@ def test_open_blocking_findings_filters_and_parses(gh: FakeGh) -> None:
     app = thread(f"{marker('important')}\n**important: From the App**", path="src/c.py")
     app["comments"]["nodes"][0]["author"] = {"__typename": "Bot", "login": "loopzero-app"}
     gh.respond("api graphql", threads_json(
-        thread(f"{versioned}\n**critical: Null deref**\n\nx may be None", edited="2026-09-18T01:00:00Z"),
+        thread(f"{versioned}\n**critical: Null deref**\n\nx may be None"),
         thread(f"{marker('important')}\nplain title", resolved=True),
-        thread(f"{marker('suggestion')}\n**suggestion: Rename**", edited="2026-09-18T01:00:00Z"),
+        thread(f"{marker('suggestion')}\n**suggestion: Rename**"),
         thread(f"{marker('important')}\n**important: Missing check**\n\nvalidate",
                path="src/b.py", line=2),
         app,
@@ -1162,6 +1160,7 @@ def test_eligibility_dispatch_retry_refuses_changed_head(monkeypatch):
     (("api", "graphql", "-f", "query=query { viewer { login } }"), 2, "gh: Something went wrong while executing your query"),
     (("api", "repos/acme/widgets/issues/1/comments", "-f", "body=x"), 1, "HTTP 503"),
     (("api", "graphql", "-f", "query=mutation { resolve }"), 1, "HTTP 503"),
+    *((github._pull_query(repo, 7, github._THREADS_QUERY), 2, "HTTP 503") for repo in ("permutation/app", "acme/mutation-testing")),
 ])
 def test_gh_retries_only_transient_reads(monkeypatch, args, attempts, error):
     seen, sleeps = [], []
@@ -1235,10 +1234,13 @@ def test_published_findings_redact_secret_classes(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "gw_FAKE_reviewer_key\n")
     secret = ("eyJheader.eyJzdWIi.signature rt_FAKE0123456789abcdefghijkl AKIAFAKE0123456789AB "
               "-----BEGIN RSA PRIVATE KEY-----\nMIIEFAKEKEYBODY\n-----END RSA PRIVATE KEY----- "
-              "postgresql://app:hunter2-FAKE@db/app gw_FAKE_reviewer_key")
+              "postgresql://app:hunter2-FAKE@db/app gw_FAKE_reviewer_key "
+              "https://opaque-user@example.invalid/ Authorization: Bearer opaque-header")
     finding = Finding("important", None, None, secret, secret)
-    assert github._comment_body(finding, HEAD, prefix=secret + "\n").count("[REDACTED]") == 18
-    assert github._review_body(review(findings=(finding,)), [finding]).count("[REDACTED]") >= 6
+    inline = github._comment_body(finding, HEAD, prefix=secret + "\n")
+    assert inline.count("[REDACTED]") == 24 and "opaque-" not in inline and "[REDACTED]**\n\n" in inline
+    body = github._review_body(review(findings=(finding,)), [finding])
+    assert body.count("[REDACTED]") >= 16 and "opaque-" not in body
 
 
 @pytest.mark.parametrize("diagnostic", [

@@ -78,10 +78,11 @@ def _retrying(window: float, call):
     while True:  # A short GitHub or Mergify blip must not leave the candidate pending for good.
         try:
             return call()
-        except (github.GhUnavailable, github.ProcTimeout, mergify.MergifyUnavailable):
-            if candidate_mod._retry_clock() + 5 >= window:
+        except (github.GhUnavailable, github.ProcTimeout, mergify.MergifyUnavailable) as exc:
+            delay = max(5, exc.retry_after or 0) if isinstance(exc, mergify.MergifyUnavailable) else 5
+            if getattr(exc, "confirmed_rate_limit", False) or candidate_mod._retry_clock() + delay >= window:
                 raise
-            candidate_mod._retry_sleep(5)
+            candidate_mod._retry_sleep(delay)
 
 
 def _attest(cfg: Config, event: dict) -> None:

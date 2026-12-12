@@ -209,6 +209,7 @@ def _api_method(args: tuple[str, ...]) -> str:
 
 
 def redact_credentials(value: str) -> str:
+    value = runners._redact_keys(None, value)
     value = re.sub(r"""(?i)(https?://)[^\s/?#'"<>`]+@""", r"\1[REDACTED]@", value)
     value = re.sub(r"""(?i)(\bauthorization(?:\\?['"])?[ \t]*:[ \t]*)(\\?['"])(?:(?!\2)(?:\\.|[^\\\r\n]))+\2""",
                    r"\1\2[REDACTED]\2", value)
@@ -257,7 +258,7 @@ def _api_error_detail(args: tuple[str, ...], response: tuple[str | None, dict[st
 def _read_only(args: tuple[str, ...]) -> bool:
     """Only reads are retried: a repeated write could post or change state twice."""
     if args[:2] == ("api", "graphql"):
-        return not any("mutation" in arg for arg in args)
+        return any(re.match(r"query=\s*(?:query\b|\{)", arg) for arg in args)
     if args[:1] != ("api",):
         return False
     methods = _api_methods(args)
@@ -809,7 +810,8 @@ def finding_marker(severity: str, head_sha: str, finding: Finding) -> str:
 
 
 def _comment_body(f: Finding, head_sha: str, prefix: str = "") -> str:
-    text = runners._redact_keys(None, f"{prefix}**{f.severity}: {f.title}**\n\n{f.body}").rstrip()
+    title = redact_credentials(f.title)
+    text = f"{redact_credentials(prefix)}**{f.severity}: {title}**\n\n{redact_credentials(f.body)}".rstrip()
     return f"{finding_marker(f.severity, head_sha, f)}\n{text}" if f.severity in BLOCKING else text
 
 
@@ -848,7 +850,7 @@ def _review_body(result: ReviewResult, unplaced: list[Finding], prefix: str = ""
     for finding in unplaced:
         where = f" ({finding.path}:{finding.line})" if finding.path else ""
         line = f"- **{finding.severity}**: {finding.title}{where} — {finding.body}".rstrip(" —")
-        lines.append(runners._redact_keys(None, line))
+        lines.append(redact_credentials(line))
     blocker_prefix = BODY_BLOCKERS if any(f.severity in BLOCKING for f in unplaced) else ""
     return blocker_prefix + "\n".join(lines) + _review_transcript(result, legacy_display)
 

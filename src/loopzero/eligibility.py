@@ -275,9 +275,11 @@ def publish_verdict(repo: str, head: str, state: str, description: str) -> None:
     except github.StatusLimitReached:
         raise
     except (github.GhError, github.ProcTimeout, OSError) as exc:
-        with suppress(github.GhError, github.ProcTimeout, OSError):
-            if ((r := next(github.context_statuses(repo, head, CONTEXT), {})).get("state"), r.get("description")) == (state, description):
-                return
+        if not getattr(exc, "confirmed_rate_limit", False):
+            with suppress(github.GhError, github.ProcTimeout, OSError):
+                r = next(github.context_statuses(repo, head, CONTEXT), {})
+                if (r.get("state"), r.get("description")) == (state, description):
+                    return
         raise LoopZeroError(f"Could not confirm eligibility status publication: {exc}") from exc
 
 
@@ -295,10 +297,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.pr <= 0 or not is_sha(args.head):
             raise LoopZeroError("specify the PR number and the full 40-character source SHA")
         current = github.pr_view(cfg.repo, args.pr) if args.publish else None
-        if current and current.state == "MERGED" and current.head_sha == args.head:
+        if current and current.head_sha != args.head:
+            raise LoopZeroError("source head changed; refresh eligibility")
+        if current and current.state == "MERGED":
             return restore_landed(cfg.repo, args.head)
         pending = (github.commit_status(cfg.repo, args.head, CONTEXT, "pending", "Refreshing source review evidence")
-                   if current and current.state != "MERGED" else None)
+                   if current else None)
         snapshot = source_snapshot(cfg.repo, args.pr, args.head) if pending is not None else None
         result = evaluate(cfg.repo, args.pr, args.head, cfg.base_branch, cfg.review_publishers, snapshot=snapshot)
         if snapshot is not None and pending is not None:
