@@ -93,9 +93,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 checkout, source = map(Path, sys.argv[1:])
+checkout = checkout.resolve(strict=True)
+if not any(skill.is_file() for skill in checkout.glob("core/skills/[!.]*/SKILL.md")):
+    sys.exit(f"No skills found in {checkout}/core/skills")
 with TemporaryDirectory(dir=source.parent) as staging:
     link = Path(staging) / source.name
-    link.symlink_to(checkout.resolve(strict=True), target_is_directory=True)
+    link.symlink_to(checkout, target_is_directory=True)
     os.replace(link, source)
 PYTHON
 (
@@ -161,8 +164,8 @@ first task. To try task-side changes, run `loopzero --config workflow.toml check
   are no required checks) and nonempty
   [review publishers](#hosted-review-eligibility). See the contract's
   [sandbox rules](core/CONTRACT.md#sandbox-rules-for-checks) for mounts and environment.
-- Host paths in the trusted workflow must work on every delivery machine. Use a
-  machine-specific workflow with `--config` on check, ready and merge when paths differ.
+- If host paths differ, change only those paths in a trusted copy of the base
+  workflow. Pass that copy via `--config` to `check`, `review`, `ready` and `merge`.
 - `[delivery] reviewer_ro_paths` — optional absolute reviewer CLI/runtime paths;
   the [example](workflow.example.toml) states the default and protected-state limits.
 - Check, pr, review, ready, merge, resolve, and status load the workflow from the
@@ -299,7 +302,7 @@ access to the configured GitHub repository even before a PR exists. See the
 ### Check receipts with remote execution
 
 Use one pinned CLI revision and the same effective settings for `check`,
-`ready`, and `merge`. If a shared install can change mid-task, use the
+`review`, `ready` and `merge`. If a shared install can change mid-task, use the
 [isolated install](#install). The coordinator runs in the task worktree and
 writes the receipt.
 
@@ -488,7 +491,8 @@ uv run --no-project --with "git+https://github.com/feder-positronics/loop-zero@<
   python -m loopzero.eligibility --config workflow.toml --pr 123 --head "<full-source-sha>" --publish
 ```
 
-Give that process pull-request read and commit-status write access.
+Give that process pull-request read and commit-status write access. For private
+repositories, grant contents read access to fetch history for ancestor reviews.
 It posts `Loop-zero Eligibility` as pending before reading live reviews/threads,
 then success or failure on the specified source SHA. An API failure leaves pending.
 GitHub keeps at most 1,000 statuses per SHA and context; past that limit a newer
