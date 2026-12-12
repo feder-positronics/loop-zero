@@ -62,8 +62,8 @@ permission. Wait, REST/GraphQL and quota rules live in the contract's
 1. Set `sha` to the pinned commit SHA and run
    `uv tool install "git+https://github.com/feder-positronics/loop-zero@$sha"`.
 2. Copy [workflow.example.toml](workflow.example.toml) to `workflow.toml` at
-   your repo root and set `repo.name`, `checks.commands`, `checks.required_ci`,
-   and `delivery.review_publishers`.
+   your repo root. Follow [Configure](SETUP.md#configure) to set the required
+   fields and replace or remove the sample host paths.
    Commit and push `workflow.toml` to the configured remote base
    (`origin/main` by default) before starting your first task.
 3. Verify `git`, `gh auth status`, and your `claude` or `codex` CLI. Run

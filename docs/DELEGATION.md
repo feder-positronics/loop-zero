@@ -557,7 +557,9 @@ producer as the base through primary review and any delta covering a merge
 of the producer. Retarget to main before the producer's `loopzero merge`
 deletes its branch. Take later producer updates by merging main. Once the
 producer lands, confirm the consumer is open against main, restore the canonical
-configuration, fire the supported CI trigger, then [resume at `loopzero ready --wait`](../core/CONTRACT.md#the-six-steps).
+configuration and fire the supported CI trigger. If retargeting invalidates the
+receipt (for example, a check uses keyed inputs), rerun `loopzero check` under
+the canonical configuration before [`loopzero ready --wait`](../core/CONTRACT.md#the-six-steps).
 Follow the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority)
 and [review budget](../core/CONTRACT.md#review-budget).
 
