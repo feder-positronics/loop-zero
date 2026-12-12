@@ -1,9 +1,9 @@
-# Owner-selected task routes (2026-09-19; Sonnet 5.5 routes 2026-09-30; Sol and Astra 6.2 2026-11-18);
+# Owner-selected task routes (2026-09-19; Sonnet 5.5 routes 2026-09-30; Sol and Astra routes on gpt-6.3-astra 2026-12-12);
 # provider preferences below are owner rules (2026-09-30). Profile names do not rank cost or speed.
 # Read before delegation; check runtime support and pass model/effort explicitly.
 # Effort: avoid max/ultra; xhigh only where it measurably helps.
 # OpenAI remains the default for builders and the only provider for finishers,
-# CI fixes and audits. Keep gpt-6.2-sol off documentation and prompt writing.
+# CI fixes and audits.
 # Anthropic is reserved for UI design, delegated human documentation (`docs`),
 # and cross-family review or consultation.
 # Gemini 4 Neon is an explicit option for substantial coding, human docs/prompts
@@ -20,17 +20,12 @@ effort = "xhigh"
 
 [[profiles.fast.alternatives]]
 provider = "openai"
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 effort = "medium"
 
 [profiles.standard]
 provider = "openai"
-model = "gpt-6.2-sol"
-effort = "medium"
-
-[[profiles.standard.alternatives]]
-provider = "openai"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 effort = "medium"
 
 [[profiles.standard.alternatives]]
@@ -40,7 +35,7 @@ effort = "high"
 
 [profiles.deep]
 provider = "openai"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 effort = "medium"
 
 # Anthropic here only for a cross-family review or consult, never a builder.
@@ -57,7 +52,7 @@ effort = "high"
 # Astra is the diagnosis default; Neon is the alternative.
 [profiles.diagnosis]
 provider = "openai"
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 effort = "medium"
 
 [[profiles.diagnosis.alternatives]]
@@ -69,13 +64,8 @@ effort = "high"
 # choose another provider. If no OpenAI route is available, ask the owner.
 [profiles.audit]
 provider = "openai"
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 effort = "high"
-
-[[profiles.audit.alternatives]]
-provider = "openai"
-model = "gpt-6.2-astra"
-effort = "medium"
 
 # UI/UX design and frontend layout/interaction decisions: Anthropic only.
 [profiles.design]
