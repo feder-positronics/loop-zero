@@ -95,7 +95,7 @@ def builtin_signals(root, config, files, sizes, now):
     hits = defaultdict(dict)
     for path, lines in sizes.items():
         estimate = max(1, lines // 10)
-        if lines * churn[path] >= config.get("churn_min_product", 1000):
+        if not shallow and lines * churn[path] >= config.get("churn_min_product", 1000):
             hits[path]["size_churn"] = estimate
         if path not in added or not matches(path, config.get("module_paths", MODULE_PATHS)):
             continue

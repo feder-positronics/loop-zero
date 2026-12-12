@@ -83,13 +83,12 @@ def find_open(github, by_marker):
         for issue in batch:
             if not eligible_issue(issue):
                 continue
-            markers = set((issue.get("body") or "").splitlines()) & by_marker.keys()
-            if len(markers) > 1:
-                raise GitHubError("An open issue contains multiple workflow health markers")
-            for identity in markers:
-                if identity in existing:
-                    raise GitHubError(f"Multiple open issues match {by_marker[identity]['workflow']}")
-                existing[identity] = issue
+            identity = (issue.get("body") or "").partition("\n")[0].removesuffix("\r")
+            if identity not in by_marker:
+                continue
+            if identity in existing:
+                raise GitHubError(f"Multiple open issues match {by_marker[identity]['workflow']}")
+            existing[identity] = issue
     return existing
 
 

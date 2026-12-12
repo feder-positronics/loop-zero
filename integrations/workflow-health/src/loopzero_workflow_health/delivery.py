@@ -4,7 +4,7 @@ import json
 import math
 import re
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from operator import gt, lt
 from threading import Lock
@@ -120,8 +120,6 @@ def merged_latencies(request, merged):
 
 
 def percentile(values, fraction):
-    if not values:
-        return None
     position = (len(values) - 1) * fraction
     lower = int(position)
     upper = min(lower + 1, len(values) - 1)
@@ -152,16 +150,19 @@ def settled_runs(request, repo, runs, end, config, candidate, reasons):
     open_heads = {}
     obsolete = 0
     for run in runs:
-        if not run.get("conclusion"):
-            run = request(f"actions/runs/{int(run['id'])}")
-        if stale_pr_run(request, repo, run, end, open_heads):
-            obsolete += 1
-        elif run.get("conclusion"):
-            retained.append(run)
-        elif instant(run["created_at"]) < end - timedelta(hours=config.settlement_hours):
-            reasons["cost_per_merge_usd"].add("unfinished_runs")
-            if candidate and run["head_branch"].startswith(config.candidate_branch_prefix):
-                reasons["candidate_first_pass_rate"].add("unfinished_runs")
+        branch = run.get("head_branch")
+        outside = candidate and branch and not branch.startswith(config.candidate_branch_prefix)
+        with evidence(reasons, "cost_per_merge_usd") if outside else nullcontext():
+            if not run.get("conclusion"):
+                run = request(f"actions/runs/{int(run['id'])}")
+            if stale_pr_run(request, repo, run, end, open_heads):
+                obsolete += 1
+            elif run.get("conclusion"):
+                retained.append(run)
+            elif instant(run["created_at"]) < end - timedelta(hours=config.settlement_hours):
+                reasons["cost_per_merge_usd"].add("unfinished_runs")
+                if candidate and run["head_branch"].startswith(config.candidate_branch_prefix):
+                    reasons["candidate_first_pass_rate"].add("unfinished_runs")
     return retained, obsolete
 
 
