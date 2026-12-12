@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from contextlib import suppress
@@ -28,9 +29,10 @@ def event_number(event: dict) -> int:
             raise LoopZeroError("refresh event needs exactly one associated PR; use workflow_dispatch")
         event = {"pull_request": prs[0]}
     value = event["pull_request"].get("number") if "pull_request" in event else event.get("inputs", {}).get("pr", "")
-    if not isinstance(value, bool) and str(value).isdigit() and (number := int(value)) > 0:
-        return number
-    raise LoopZeroError("refresh requires a positive PR number")
+    # The source concurrency group uses the literal dispatch input.
+    if re.fullmatch(r"[1-9][0-9]*", str(value)):
+        return int(value)
+    raise LoopZeroError("refresh requires a positive PR number without leading zeros")
 
 
 def main() -> int:

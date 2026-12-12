@@ -85,6 +85,13 @@ def outside_code_blocks(text):
         yield "" if indented_code else line
 
 
+def mask_inline_code(source):
+    # Mask comments and inline code while keeping offsets into the source.
+    return re.sub(rf"({HTML_COMMENT})|\\[\\`]|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\2(?!`)",
+                  lambda span: re.sub(r"[^\n]", "x", span[0]) if span.lastindex else span[0],
+                  source, flags=re.DOTALL)
+
+
 def anchors(text):
     text = "\n".join(outside_code_blocks(text))
     text = re.sub(HTML_COMMENT, lambda span: "\n" * span[0].count("\n"), text, flags=re.DOTALL)
@@ -105,7 +112,7 @@ def anchors(text):
         seen[slug] = count
         result.add(anchor)
     result.update(value for _, value in re.findall(
-        r'''<a\b[^>]*?\s(?:id|name)\s*=\s*(["'])([^"'<>]+)\1''', text, re.IGNORECASE))
+        r'''<a\b[^>]*?\s(?:id|name)\s*=\s*(["'])([^"'<>]+)\1''', mask_inline_code(text), re.IGNORECASE))
     return result
 
 
@@ -114,24 +121,17 @@ def link_errors(root):
     for name in DOCS:
         path = root / name
         source = "\n".join(outside_code_blocks(path.read_text()))
-        # Mask comments and inline code while keeping offsets into the source.
-        text = re.sub(rf"({HTML_COMMENT})|\\[\\`]|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)\2(?!`)",
-                      lambda span: re.sub(r"[^\n]", "x", span[0]) if span.lastindex else span[0],
-                      source, flags=re.DOTALL)
-        inline_target = r'''\(\s*(?:<([^<>\n]+)>(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*|([^)]+))\)'''
-        links = list(re.finditer(r"!?\[[^\]]*\]" + inline_target, text))
+        text = mask_inline_code(source)
+        title = r"""(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*"""
+        inline_target = r"\(\s*(?:<([^<>\n]+)>|((?:[^\s()]|\([^()\n]*\))+))" + title + r"\)"
+        # Look ahead so a linked image also gets its own destination checked.
+        links = list(re.finditer(r"(?=\[(?:[^\[\]]|\[[^\[\]]*\])*\]" + inline_target + ")", text))
         links.extend(re.finditer(
-            r"\[!\[[^\]\n]*\]\((?:<[^<>\n]+>|[^<()\n]|\([^()\n]*\))*\)\]" + inline_target,
-            text))
-        links.extend(re.finditer(
-            r'''^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:\n[ \t]*)?(?:<([^<>\n]+)>|([^\s<>]+))'''
-            r'''(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$''',
+            r"^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:\n[ \t]*)?(?:<([^<>\n]+)>|([^\s<>]+))" + title + "$",
             text, re.MULTILINE))
         for link in links:
             group = 1 if link[1] else 2
             target = source[link.start(group):link.end(group)]
-            if group == 2:
-                target = re.split(r"""[ \t]+(?=["'])""", target.strip(), maxsplit=1)[0]
             parsed = urlsplit(target)
             if parsed.scheme or parsed.netloc:
                 continue

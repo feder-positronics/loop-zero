@@ -70,6 +70,7 @@ def test_architecture_change_requires_update_or_reasoned_review(git_repo, base, 
 @pytest.mark.parametrize("markdown", ["[ref](absent.md)", "[ref](../README.md#absent)", "[ref](/docs/#absent)",
                                      "[ref](<Design (legacy).md>) [ref](#explicit)", "[ref](../README.md 'title')", "[ref](#absent-heading)",
                                      "~~~md\n[ref](missing.md)\n~~~", "<!-- TODO\n[hidden](missing.md)\n-->",
+                                     '[ref](#absent) `<a id="absent"></a>`',
                                      "`[ref](missing.md)`", "`` `[ref](missing.md)` ``", "[`ref`](code`name`.md)",
                                      "API\n===\n\n[ref](#api)\n\nCLI\n---\n\n[ref](#cli)",
                                      "[guide](/docs/ARCHITECTURE.md) [ref](/docs/#current) [ref](/core/#unknown)",
@@ -96,6 +97,12 @@ def test_local_links_even_with_guide_update(git_repo, base, markdown, args):
     (git_repo / "docs/ARCHITECTURE.md").write_text(f'{markdown}\n\n<a id="explicit"></a>\n```md\n# Absent heading\n```\n')
     done = run(git_repo, base, *args)
     assert (done.returncode, "invalid local" in done.stderr) == (int("absent" in markdown), "absent" in markdown)
+
+
+def test_nested_link_label_after_titled_link(git_repo, base):
+    (git_repo / "docs/ARCHITECTURE.md").write_text("[ref](README.md (title))[see [notes]](missing(1).md)")
+    done = run(git_repo, base, "--links-only")
+    assert done.stderr.strip() == "docs/ARCHITECTURE.md: invalid local link missing(1).md"
 
 
 def test_interface_comparison_requires_valid_base_and_only_watches_public_changes(git_repo, base):
