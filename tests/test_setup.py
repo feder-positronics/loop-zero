@@ -22,6 +22,7 @@ def test_agent_skill_links_install_and_upgrade_without_gnu_mv(tmp_path, fake_too
     for checkout in (first_checkout, tmp_path / "new checkout"):
         skill = checkout / "core/skills/example"
         skill.mkdir(parents=True)
+        (skill / "SKILL.md").touch()
         subprocess.run(["sh", "-ec", commands], env=dict(env, CHECKOUT=str(checkout)), check=True)
         assert source.readlink() == checkout
         for agent in (".agents", ".claude"):
