@@ -8,7 +8,6 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 from unittest.mock import Mock
 from urllib.parse import quote
 
@@ -28,15 +27,14 @@ def branch_head_key(branch: str = "lz/t1") -> str:
     return f"api repos/{REPO}/branches/{quote(branch, safe='')}"
 
 
-def pr_list_key(branch: str = "lz/t1", state: str = "open") -> str:
+def pr_list_key(branch: str = "lz/t1", state: str = "open", *, per_page: int = 1) -> str:
     head = quote(f"{REPO.split('/')[0]}:{branch}", safe="")
     return (f"api repos/{REPO}/pulls?state={state}&head={head}"
-            "&sort=created&direction=desc&per_page=1")
+            f"&sort=created&direction=desc&per_page={per_page}")
+
 
 def branch_history_key(page: int = 1, *, branch: str = "lz/t1") -> str:
-    head = quote(f"{REPO.split('/')[0]}:{branch}", safe="")
-    return (f"api repos/{REPO}/pulls?state=closed&head={head}"
-            f"&sort=created&direction=desc&per_page=100&page={page}")
+    return f"{pr_list_key(branch, 'closed', per_page=100)}&page={page}"
 
 
 def closed_history_row(data: dict) -> dict:
@@ -76,16 +74,23 @@ sys.exit(code)
 
         monkeypatch.setattr(github, "run", run)
 
-    def respond(self, key: str, *responses: object, exit: int = 0, stderr: str = "") -> None:
-        self._set_responses(key, [self._response(r, exit=exit, stderr=stderr) for r in responses])
+    def respond(self, key: str, *responses: object, exit: int = 0, stderr: str = "", append=False) -> None:
+        plan = json.loads(self.scenario_file.read_text())
+        rows = plan.get(key, []) if append else []
+        for response in responses:
+            if isinstance(response, dict) and "stdout" in response:
+                rows.append(response)
+            else:
+                stdout = response if isinstance(response, str) else json.dumps(response)
+                rows.append(dict(stdout=stdout, stderr=stderr, exit_code=exit))
+        plan[key] = rows
+        self.scenario_file.write_text(json.dumps(plan))
 
     def append(self, key: str, *responses: object) -> None:
-        self._set_responses(key, [self._response(r) for r in responses], append=True)
+        self.respond(key, *responses, append=True)
 
-    def _set_responses(self, key, responses, *, append=False):
-        plan = json.loads(self.scenario_file.read_text())
-        plan[key] = [*plan.get(key, ()), *responses] if append else responses
-        self.scenario_file.write_text(json.dumps(plan))
+    def viewer(self, *logins):
+        self.respond("api graphql viewer", *({"data": {"viewer": {"login": login}}} for login in logins))
 
     def respond_pr_list(self, *snapshots: list[dict], branch: str = "lz/t1") -> None:
         """Arm explicit REST list and selected detail responses for successive lookups."""
@@ -111,13 +116,6 @@ sys.exit(code)
 
     def respond_pr_create(self, response: dict, branch: str = "lz/t1") -> None:
         self.respond(f"api repos/{REPO}/pulls", rest_pr_json(response, branch=branch))
-
-    @staticmethod
-    def _response(response: object, *, exit: int = 0, stderr: str = "") -> dict[str, Any]:
-        if isinstance(response, dict) and "stdout" in response:
-            return dict(response)
-        stdout = response if isinstance(response, str) else json.dumps(response)
-        return dict(stdout=stdout, stderr=stderr, exit_code=exit)
 
     def fail(self, key: str, stderr: str, exit: int = 1) -> None:
         self.respond(key, {"stdout": "", "stderr": stderr, "exit": exit})
@@ -204,7 +202,7 @@ PR_FILES = [
 
 def arm_review(gh: FakeGh, files: list | None = None, author: str = "someone-else", *, branch="lz/t1") -> None:
     gh.respond_pr_view(pr_json(author={"login": author}), branch=branch)
-    gh.respond("api graphql viewer", {"data": {"viewer": {"login": "bot-user"}}})
+    gh.viewer("bot-user")
     gh.respond(REVIEWS_KEY, {"id": 1})
     gh.respond(FILES_KEY, PR_FILES if files is None else files)
 
@@ -822,9 +820,9 @@ def check_run(conclusion, *, name="checks", status="completed", **fields):
     return {"name": name, "status": status, "conclusion": conclusion, **fields}
 
 
-def arm_check_pages(gh, *pages, statuses=()):
-    gh.respond(f"api repos/{REPO}/commits/{HEAD}/check-runs", *pages)
-    gh.respond(f"api repos/{REPO}/commits/{HEAD}/statuses", *(statuses or ([],)))
+def arm_check_pages(gh, *pages, statuses=(), head=HEAD):
+    gh.respond(f"api repos/{REPO}/commits/{head}/check-runs", *pages)
+    gh.respond(f"api repos/{REPO}/commits/{head}/statuses", *(statuses or ([],)))
 
 
 def test_check_runs_merges_paginated_runs_and_statuses(gh: FakeGh) -> None:
@@ -896,15 +894,9 @@ def test_malformed_review_login_is_untrusted(user) -> None:
 # --- readiness ----------------------------------------------------------------------------
 
 
-def arm_readiness(gh: FakeGh, *, threads=(), runs=None) -> None:
-    runs = {"checks": "success"} if runs is None else runs
-    checks = (check_run(conclusion, name=name) for name, conclusion in runs.items())
-    arm_workflow_check(gh, *checks, threads=threads)
-
-
-def arm_workflow_check(gh: FakeGh, *checks: dict, statuses=(), threads=()) -> None:
+def arm_workflow_check(gh: FakeGh, *checks: dict, statuses=(), threads=(), head=HEAD) -> None:
     gh.respond("api graphql", threads_json(*threads))
-    arm_check_pages(gh, {"check_runs": list(checks)}, statuses=(list(statuses),))
+    arm_check_pages(gh, {"check_runs": list(checks)}, statuses=(list(statuses),), head=head)
 
 
 def readiness(*, reviewed=HEAD, workflow_wait=False, required_ci=("checks",), review_grace=False, **metadata):
@@ -927,9 +919,9 @@ def replacement_run():
                 created_at="2026-09-23T21:54:21Z")
 
 
-def arm_workflow_runs(gh, *runs):
+def arm_workflow_runs(gh, head, *runs):
     pages = [{"workflow_runs": list(runs[i:i + 100])} for i in range(0, len(runs) + 1, 100)]
-    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={HEAD}", *pages)
+    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", *pages)
 
 
 NONBLOCKING_THREADS = (
@@ -955,7 +947,7 @@ NONBLOCKING_THREADS = (
         "open critical finding at src/a.py:3: Current. Run `loopzero resolve` to list finding IDs and address the review."), id="outdated"),
 ])
 def test_readiness_requires_current_review_and_resolved_findings(gh, reviewed, threads, reasons):
-    arm_readiness(gh, threads=(*threads, *NONBLOCKING_THREADS))
+    arm_workflow_check(gh, check_run("success"), threads=(*threads, *NONBLOCKING_THREADS))
     assert readiness(reviewed=reviewed) == github.Readiness(not reasons, reasons)
     assert not calls_for(gh, f"api repos/{REPO}/actions/runs?head_sha={HEAD}")
 
@@ -963,7 +955,7 @@ def test_readiness_requires_current_review_and_resolved_findings(gh, reviewed, t
 @pytest.mark.parametrize("failure", ["failure", "error", "cancelled", "timed_out"])
 @pytest.mark.parametrize("wait,grace", [(False, True), (True, False), (True, True)])
 def test_readiness_missing_and_failed_checks(gh: FakeGh, failure, wait, grace) -> None:
-    arm_readiness(gh, runs={"checks": failure})
+    arm_workflow_check(gh, check_run(failure))
     r = readiness(required_ci=("checks", "e2e"), workflow_wait=wait, review_grace=grace)
     assert not r.ready and r.reasons == (f"required check 'checks' is {failure}", f"required check 'e2e' missing on {HEAD[:12]}")
     assert r.waitable_failures == ((f"required check 'checks' is {failure}",) if wait and grace else ())
@@ -1013,7 +1005,7 @@ def test_readiness_defers_only_replaceable_failure(gh, check, runs, statuses, wa
         else:
             runs = (*runs, *filler)
             gh.respond(suite, {"workflow_runs": [producing_run()]})
-    arm_workflow_runs(gh, *runs)
+    arm_workflow_runs(gh, HEAD, *runs)
     result = readiness(workflow_wait=True)
     assert not result.ready and result.reasons == (f"required check 'checks' is {check['conclusion']}",)
     assert result.waitable_failures == (result.reasons if waitable else ())
@@ -1046,7 +1038,7 @@ def test_readiness_reads_actions_only_for_failed_required_check(gh, conclusion, 
     ({"state": "MERGED"}, "PR #7 is MERGED, not open"),
 ], ids=["behind-base", "merge-conflict", "merged-pr"])
 def test_readiness_metadata_blocker(gh: FakeGh, metadata: dict, reason: str) -> None:
-    arm_readiness(gh)
+    arm_workflow_check(gh, check_run("success"))
     assert readiness(**metadata).reasons == (reason,)
 
 
@@ -1079,14 +1071,8 @@ def test_delete_remote_branch_scopes_operator_tokens(gh: FakeGh, fake_tool, monk
     assert github.delete_remote_branch(REPO, "probe", HEAD)
 
 
-def _queue_json(queued: bool) -> dict:
-    return {"data": {"repository": {"pullRequest": {"isInMergeQueue": queued, "headRefOid": HEAD}}}}
-
-
-def arm_merge(gh: FakeGh, queue: dict, *details: dict) -> None:
-    gh.respond("pr merge", "")
-    gh.respond(PR_DETAIL, merge_json(), *details)
-    gh.respond("api graphql", queue)
+def native_queue(queued: bool, head: str = HEAD) -> dict:
+    return {"data": {"repository": {"pullRequest": {"isInMergeQueue": queued, "headRefOid": head}}}}
 
 
 @pytest.mark.parametrize("case,strategy,diagnostic", [
@@ -1099,7 +1085,7 @@ def arm_merge(gh: FakeGh, queue: dict, *details: dict) -> None:
     ("landed", "squash", None), ("landed-during-outage", "squash", None),
 ])
 def test_merge_requires_proof_of_admission_or_landing(gh, monkeypatch, case, strategy, diagnostic):
-    queue = _queue_json(case in {"queued", "other head"})
+    queue = native_queue(case in {"queued", "other head"})
     pr = queue["data"]["repository"]["pullRequest"]
     if case == "missing":
         queue["data"]["repository"]["pullRequest"] = None
@@ -1113,7 +1099,9 @@ def test_merge_requires_proof_of_admission_or_landing(gh, monkeypatch, case, str
             gh.respond(PR_DETAIL, merge_json() | {"labels": [{"name": "hold"}]})
         gh.respond("api graphql", queue)
     elif case != "invalid strategy":
-        arm_merge(gh, queue, merge_json(), landed)
+        gh.respond("pr merge", "")
+        gh.respond(PR_DETAIL, merge_json(), merge_json(), landed)
+        gh.respond("api graphql", queue)
     if case == "command error":
         gh.fail("pr merge", "head commit mismatch")
     if case == "landed-during-outage":
@@ -1130,7 +1118,7 @@ def test_merge_requires_proof_of_admission_or_landing(gh, monkeypatch, case, str
         return
 
     if strategy == "queue":
-        gh.respond("api graphql", _queue_json(False), queue)
+        gh.respond("api graphql", native_queue(False), queue)
     assert github.merge(REPO, 7, strategy, HEAD, "main") == landed["merge_commit_sha"]
     assert strategy != "queue" or github.merge(REPO, 7, strategy, HEAD, "main") is None
     (write,) = [c["argv"] for c in gh.calls if c["argv"][:2] == ["pr", "merge"]]
@@ -1433,7 +1421,7 @@ def test_repeated_rest_reads_revalidate_by_etag_and_login_is_read_once(gh, app_t
         "exit_code": 1, "stdout": f"HTTP/2.0 304 Not Modified\r\nDate: {date}\r\n\r\n",
         "stderr": "gh: HTTP 304",
     })
-    gh.respond("api graphql viewer", {"data": {"viewer": {"login": "bot"}}})
+    gh.viewer("bot")
     comments = f"repos/{REPO}/issues/1/comments"
     gh.respond(f"api {comments}", {})
     dates = []
@@ -1459,7 +1447,7 @@ def test_oversized_response_does_not_evict_other_reads(gh, monkeypatch, app_toke
 
 @pytest.mark.parametrize("token", ["app-a", None, "env-a"], ids=["app", "stored-account", "environment-token"])
 def test_login_and_etag_cache_depend_on_token(gh, monkeypatch, app_token_helper, token):
-    gh.respond("api graphql viewer", {"data": {"viewer": {"login": "a"}}})
+    gh.viewer("a")
     endpoint = "repos/a/b/pulls/1"
     gh.respond(f"api {endpoint}", etag_response("{}"))
     if token == "app-a":

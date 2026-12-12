@@ -10,7 +10,6 @@ import stat
 import signal
 import subprocess
 import sys
-import textwrap
 import tomllib
 from contextlib import ExitStack, suppress
 from dataclasses import replace
@@ -21,7 +20,7 @@ from unittest.mock import Mock
 import pytest
 
 from loopzero import runners, sandbox, worktree
-from tests.conftest import bwrap_argv, write_fake_tool
+from tests.conftest import bwrap_argv, git, write_fake_tool
 from loopzero.runners import (
     REVIEW_SCHEMA,
     RunnerAuthFailed,
@@ -38,7 +37,6 @@ from loopzero.runners import (
 )
 from loopzero.sandbox import SANDBOX_HOME, SandboxUnavailable
 
-from .conftest import git
 from .test_sandbox import FAKE_BWRAP, _pairs, _real_bwrap_works, make_config, requires_resolver, resolver_bind
 
 APPROVE = {"verdict": "approve", "findings": []}
@@ -116,10 +114,7 @@ def _fake_claude(bin_dir: Path, stdout: object, *, exit_code: int = 0, capture_e
     """Fake ``claude`` that checks argv shape, dumps argv and prints ``stdout``."""
     text = stdout if isinstance(stdout, str) else json.dumps(stdout)
     capture = f'env > "{bin_dir}/claude.env"' if capture_env else ":"
-    return write_fake_tool(
-        bin_dir,
-        "claude",
-        f"""
+    return write_fake_tool(bin_dir, "claude", f"""
         printf '%s\\0' "$@" > "{bin_dir}/claude.argv"
         cat > "{bin_dir}/claude.stdin"
         {capture}
@@ -130,8 +125,7 @@ def _fake_claude(bin_dir: Path, stdout: object, *, exit_code: int = 0, capture_e
         done
         printf '%s\\n' {shlex.quote(text)}
         exit {exit_code}
-        """,
-    )
+    """)
 
 
 def _real_claude(path, guard):
@@ -140,14 +134,14 @@ def _real_claude(path, guard):
 
 
 def _real_codex(path, guard):
-    write_fake_tool(path.parent, path.name, textwrap.dedent(f"""
+    write_fake_tool(path.parent, path.name, f"""
         set -eu
         cat >/dev/null
         {guard}
         while [ "$1" != --output-last-message ]; do shift; done
         printf '%s' {shlex.quote(json.dumps(APPROVE))} > "$2"
         echo '{{"thread_id":"synthetic-r2","usage":{{"total_tokens":1}}}}'
-    """))
+    """)
 
 
 def _fake_codex(bin_dir, last_message, *, exit_code=0, stderr="",
@@ -205,7 +199,7 @@ def _claude_envelope(payload: object, **extra: object) -> dict[str, object]:
 
 @pytest.mark.parametrize("override", [False, True])
 def test_fake_codex_does_not_read_or_overwrite_auth(fake_bin, tmp_path, override):
-    script = _fake_codex(fake_bin, json.dumps(APPROVE))
+    script = _fake_review(fake_bin, "codex")
     home = tmp_path / "outer-home"
     codex_home = tmp_path / "outer-codex" if override else home / ".codex"
     codex_home.mkdir(parents=True)
@@ -430,8 +424,6 @@ def test_real_claude_environment_auth_hides_host_state(repo,
     monkeypatch.setenv("HOME", str(host))
     if custom:
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
-    else:
-        monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", oauth)
     monkeypatch.setenv("ANTHROPIC_API_KEY", api)
     state_names = ("history.jsonl", ".config.json", ".credentials.json")
@@ -508,9 +500,7 @@ def test_reviewer_does_not_bind_missing_auth_paths(repo, fake_bin, tmp_path, fak
 
 
 @pytest.mark.parametrize("repo_name", ["repo", "repo\ncommon", "repo\rcommon"], ids=["ordinary", "newline", "carriage-return"])
-def test_linked_worktree_and_git_directory_are_read_only(
-    git_repo: Path, tmp_path: Path, fake_bin: Path, fake_bwrap, monkeypatch, repo_name: str,
-) -> None:
+def test_linked_worktree_and_git_directory_are_read_only(git_repo, tmp_path, fake_bin, monkeypatch, repo_name):
     if git_repo.name != repo_name:
         git_repo = git_repo.rename(tmp_path / repo_name)
     linked = tmp_path / "linked"
@@ -686,6 +676,7 @@ def test_codex_classifies_errors_without_reading_command_output(monkeypatch, tmp
 @pytest.mark.parametrize("family", ["claude", "codex"])
 @pytest.mark.parametrize("mode", ["missing", "nonexecutable", "shim-only", "shim-first", "ordinary"])
 def test_reviewer_binary_selection(fake_bin: Path, git_repo: Path, monkeypatch, family, mode) -> None:
+    available = mode in {"shim-first", "ordinary"}
     if mode.startswith("shim"):
         (fake_bin / family).symlink_to(write_fake_tool(fake_bin, "ai-accounts", "exit 99"))
     elif mode == "nonexecutable":
@@ -693,18 +684,18 @@ def test_reviewer_binary_selection(fake_bin: Path, git_repo: Path, monkeypatch, 
     real_dir = fake_bin / "versions"
     real_dir.mkdir()
     (fake_bin / "git").symlink_to("/usr/bin/git")
-    if mode in {"shim-first", "ordinary"}:
+    if available:
         real = _fake_review(fake_bin if mode == "ordinary" else real_dir, family)
         version = real.rename(real_dir / "2.1.286")
         real.symlink_to(version)
         if mode == "ordinary":
             write_fake_tool(real_dir, family, "exit 99")
-    monkeypatch.setenv("PATH", f"{fake_bin}:{real_dir}:/usr/bin:/bin" if mode in {"shim-first", "ordinary"} else str(fake_bin))
+    monkeypatch.setenv("PATH", f"{fake_bin}:{real_dir}:/usr/bin:/bin" if available else str(fake_bin))
     def guard(config, *args):  # Reject shim selection before any executable can run.
-        assert mode in {"shim-first", "ordinary"}
+        assert available
         assert config.sandbox_ro == (str(real_dir),)
     monkeypatch.setattr("loopzero.runners.sandbox.probe", guard)
-    if mode in {"shim-first", "ordinary"}:
+    if available:
         assert _review(family, git_repo).verdict == "approve"
     else:
         with pytest.raises(RunnerMissing):
@@ -712,7 +703,7 @@ def test_reviewer_binary_selection(fake_bin: Path, git_repo: Path, monkeypatch, 
 
 
 @pytest.mark.parametrize("family,override", [("codex", "CODEX_HOME"), ("claude", "CLAUDE_CONFIG_DIR")])
-def test_blank_reviewer_home_matches_unset(repo, family, override, tmp_path, fake_bwrap, monkeypatch):
+def test_blank_reviewer_home_matches_unset(repo, family, override, tmp_path, monkeypatch):
     git(repo, "init", "-q")
     host = tmp_path / "host"
     state = host / f".{family}"
@@ -865,7 +856,7 @@ def test_codex_preserves_unicode_line_separators_in_tool_output():
     ("\x1b[32mmodel: observed\x1b[0m\nreasoning effort: high", {"model": "observed", "effort": "high"}),
 ])
 def test_codex_retains_only_recognized_bounded_cli_claims(fake_bin, tmp_path, stderr, expected):
-    _fake_codex(fake_bin, json.dumps(APPROVE), stderr=stderr)
+    _fake_review(fake_bin, "codex", diagnostic=stderr)
     result = _review("codex", tmp_path)
     assert result.provenance["requested_settings"] == [{"model": None, "effort": None}]
     assert json.loads(result.raw)["reported_settings"] == expected
@@ -889,15 +880,19 @@ def test_bwrap_unavailable_fails_closed(fake_bin, tmp_path, monkeypatch, fake_to
     assert not (fake_bin / "claude.stdin").exists()
 
 
+def plant_skill(path, name):
+    path.mkdir(parents=True)
+    (path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {name}\n---\n")
+
+
 def _plant_skills(repo: Path) -> None:
     for skill in (repo / ".agents/skills/a/b", repo / ".agents/skills/e\x7f", repo / ".codex/skills/c", repo / "docs/d"):
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: planted\ndescription: planted\n---\n")
+        plant_skill(skill, "planted")
     (repo / ".agents/skills/linked").symlink_to(repo / "docs/d")
     (repo / ".agents/skills/loop").symlink_to(repo / ".agents/skills")
 
 
-def test_codex_ignores_repository_instructions_and_skills(repo, fake_bin: Path, fake_bwrap: Path) -> None:
+def test_codex_ignores_repository_instructions_and_skills(repo, fake_bin: Path) -> None:
     _plant_skills(repo)
     (repo / "AGENTS.md").write_text("planted")
     _fake_review(fake_bin, "codex")
@@ -926,15 +921,13 @@ def test_codex_unsafe_skill_lists_fail_before_launch(repo, fake_bin, fake_tool, 
         monkeypatch.setattr(runners, "CODEX_SKILL_OVERRIDE_LIMIT", 100)
     elif kind == "undecodable":
         skill = repo / ".codex/skills" / os.fsdecode(b"\xff")
-        skill.mkdir(parents=True)
-        (skill / "SKILL.md").write_text("---\nname: x\ndescription: x\n---\n")
+        plant_skill(skill, "x")
     else:
         link = repo / (name or ".agents/skills/x")
         link.parent.mkdir(parents=True, exist_ok=True)
         if kind == "outside":
             outside = tmp_path / "outside"
-            (outside / "skill").mkdir(parents=True)
-            (outside / "skill/SKILL.md").write_text("---\nname: host\ndescription: host\n---\n")
+            plant_skill(outside / "skill", "host")
             link.symlink_to(outside)
             diagnostic = "links outside the checkout"
             scanned, real_scandir = [], os.scandir
@@ -1012,7 +1005,7 @@ def test_review_schema_is_strict(fake_bin: Path, tmp_path: Path, finding: dict |
 
 
 @pytest.mark.parametrize(("has_stderr", "size"), [(True, 0), (True, 3000), (False, 3000)])
-def test_timeout_becomes_bad_output(tmp_path, monkeypatch, fake_bin, fake_bwrap, has_stderr, size):
+def test_timeout_becomes_bad_output(tmp_path, monkeypatch, fake_bin, has_stderr, size):
     from loopzero.cli import _review_failure
 
     diagnostic = "connecting\r" + "界" * size + "waiting for proxy"
