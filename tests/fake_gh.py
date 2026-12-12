@@ -10,12 +10,9 @@ def replay(
 ) -> tuple[int, str, str]:
     record = dict(argv=argv, token=env.get("GH_TOKEN"),
                   config=[env.get(k) for k in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME")])
-    inputs = {}
-    for flag in ("--input", "--body-file"):
-        if flag in argv:
-            with open(os.path.join(cwd, argv[argv.index(flag) + 1])) as payload:
-                inputs[flag] = payload.read()
-    record.update(inputs, input_files=inputs)
+    if "--input" in argv:
+        with open(os.path.join(cwd, argv[argv.index("--input") + 1])) as payload:
+            record["--input"] = payload.read()
     with open(calls, "r+") as call_log:
         log = json.load(call_log)
         call_log.seek(0)

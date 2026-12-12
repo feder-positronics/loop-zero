@@ -87,11 +87,10 @@ def offline_run(argv: list[str], tmp_path: Path, call: dict) -> str:
         pytest.skip("GitHub CLI (gh) is not installed")
     actual = list(argv)
     tmp_path.mkdir()
-    for flag, content in call.get("input_files", {}).items():
-        index = actual.index(flag) + 1
-        path = tmp_path / f"input-{index}"
-        path.write_text(content)
-        actual[index] = str(path)
+    if "--input" in call:
+        path = tmp_path / "input"
+        path.write_text(call["--input"])
+        actual[actual.index("--input") + 1] = str(path)
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": str(tmp_path),
