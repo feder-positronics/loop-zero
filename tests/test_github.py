@@ -192,8 +192,9 @@ def marker(sev: str, head: str = HEAD) -> str:
 PUBLISHERS = ("bot-user",)
 
 
-FILES_KEY = f"api repos/{REPO}/pulls/7/files"
-REVIEWS_KEY = f"api repos/{REPO}/pulls/7/reviews"
+PR_DETAIL = f"api repos/{REPO}/pulls/7"
+FILES_KEY = f"{PR_DETAIL}/files"
+REVIEWS_KEY = f"{PR_DETAIL}/reviews"
 # src/a.py: right lines 10..12 ; src/b.py: right lines 1..3 ; src/c.py: right lines 5..6
 PR_FILES = [
     {"filename": "src/a.py", "patch": "@@ -10,2 +10,3 @@\n ctx\n+new\n ctx2"},
@@ -311,7 +312,7 @@ def test_pr_for_branch_rejects_changed_or_malformed_detail(gh: FakeGh, head_chan
     detail = rest_pr_json(pr_json())
     detail["head"].update(head_change or {})
     gh.respond(pr_list_key(), [{"number": 7}])
-    gh.respond(f"api repos/{REPO}/pulls/7", detail if head_change is not None else {"number": 7, "url": "u"})
+    gh.respond(PR_DETAIL, detail if head_change is not None else {"number": 7, "url": "u"})
     diagnostic = "malformed PR detail for #7" if head_change is None else "PR changed during branch lookup"
     with pytest.raises(github.GhError, match=diagnostic):
         github.pr_for_branch(REPO, "lz/t1")
@@ -329,7 +330,7 @@ def test_pr_for_branch_rejects_changed_or_malformed_detail(gh: FakeGh, head_chan
 ])
 def test_pr_view_validates_rest_merge_evidence(gh: FakeGh, fields, expected) -> None:
     detail = rest_pr_json(pr_json(labels=[{"name": "hold"}])) | fields
-    gh.respond(f"api repos/{REPO}/pulls/7", detail)
+    gh.respond(PR_DETAIL, detail)
     if expected is None:
         with pytest.raises(github.GhError):
             github.pr_view(REPO, 7)
@@ -367,7 +368,7 @@ def test_create_draft_pr_verifies_response(gh: FakeGh, change: dict) -> None:
     ("gh: HTTP 502 proxy", "<html>Bad gateway</html>", "502"),
 ])
 def test_update_body(gh: FakeGh, error: str, stdout: str, status: str) -> None:
-    gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {"stdout": stdout, "stderr": error, "exit": bool(error)})
+    gh.respond(f"{PR_DETAIL} --method PATCH", {"stdout": stdout, "stderr": error, "exit": bool(error)})
     if error:
         with pytest.raises(github.GhError, match=rf"method=PATCH endpoint=/repos/acme/widgets/pulls/7 status={status} request_id=unavailable") as caught:
             github.update_body(REPO, 7, "new body")
@@ -406,34 +407,31 @@ def test_post_review_payload(gh: FakeGh, raw: str, prefix: str, family: str) -> 
     assert calls_for(gh, FILES_KEY)[0]["argv"] == [
         "api", FILES_KEY.split(" ", 1)[1], "--method", "GET", "-F", "per_page=100", "-F", "page=1", "--include"]
     (call,) = calls_for(gh, REVIEWS_KEY)
-    assert call["argv"][:5] == ["api", f"repos/{REPO}/pulls/7/reviews", "--method", "POST",
-                                "--input"]
+    assert call["argv"][:5] == ["api", f"repos/{REPO}/pulls/7/reviews", "--method", "POST", "--input"]
     payload = json.loads(call["--input"])
     assert payload["commit_id"] == HEAD and payload["event"] == "REQUEST_CHANGES"
     comments = payload["comments"]
     assert [(c["path"], c["line"], c["side"]) for c in comments] == [
-        ("src/a.py", 10, "RIGHT"), ("src/b.py", 2, "RIGHT"), ("src/c.py", 5, "RIGHT"),
-        ("src/a.py", 11, "RIGHT")]
+        ("src/a.py", 10, "RIGHT"), ("src/b.py", 2, "RIGHT"), ("src/c.py", 5, "RIGHT"), ("src/a.py", 11, "RIGHT")]
     for comment, finding in zip(comments, FINDINGS, strict=True):
         if finding.severity == "suggestion":
             assert "loopzero:finding" not in comment["body"]
         else:
             assert comment["body"].splitlines()[0] == github.finding_marker(finding.severity, HEAD, finding)
-    assert "No file location given by the reviewer; anchored here." in comments[3]["body"]
-    assert UNLOCATED_FINDING.title in comments[3]["body"] and UNLOCATED_FINDING.body in comments[3]["body"]
+    assert all(text in comments[3]["body"] for text in (
+        "No file location given by the reviewer; anchored here.", UNLOCATED_FINDING.title, UNLOCATED_FINDING.body))
     assert "Null deref" in comments[0]["body"] and "x may be None" in comments[0]["body"]
     body = payload["body"]
-    assert "12.3s: **request_changes** (1 critical, 2 important, 2 suggestion)" in body
-    assert "requested model unknown (effort unknown); CLI-reported model unknown (effort unknown)" in body
     assert body.startswith(prefix + "\n" if prefix else "loopzero primary review")
-    assert loose.title in body and loose.body in body
-    assert len(body.encode("utf-8")) < 65_536 and result.raw == raw
-    assert "Transcript truncated" not in body and "restricted local review receipt" in body
-    assert not raw or raw not in body
-    assert "Raw reviewer output" not in body
+    assert all(text in body for text in (
+        "12.3s: **request_changes** (1 critical, 2 important, 2 suggestion)",
+        "requested model unknown (effort unknown); CLI-reported model unknown (effort unknown)",
+        loose.title, loose.body, "restricted local review receipt",
+    ))
+    assert len(body.encode("utf-8")) < 65_536 and result.raw == raw and (not raw or raw not in body)
+    assert all(text not in body for text in ("Transcript truncated", "Raw reviewer output", UNLOCATED_FINDING.title))
     if family == "codex":
         assert hashlib.sha256(raw.encode()).hexdigest() in body and "<summary>Review evidence notice<" in body
-    assert UNLOCATED_FINDING.title not in body, "blocking finding was anchored, not listed"
     assert all("subject_type" not in c for c in comments)
 
 
@@ -461,12 +459,12 @@ def test_publication_qualifies_each_call_from_native_evidence(gh, metadata):
     payload = review_payloads(gh)[0]
     assert payload["event"] == "APPROVE" and payload["comments"] == [] and not calls_for(gh, FILES_KEY)
     body = payload["body"]
-    assert "0.2s: **approve**" in body
-    requested = "requested-one" if metadata == "new" else "unknown"
-    assert f"Call 1: requested model {requested} (effort {'medium' if metadata == 'new' else 'unknown'})" in body
-    assert "CLI-reported model reported-one (effort unknown)" in body
-    assert "Call 2: requested model unknown (effort unknown); CLI-reported model unknown (effort unknown)" in body
-    assert "unqualified-" not in body and "forged-" not in body
+    requested = ("requested-one", "medium") if metadata == "new" else ("unknown", "unknown")
+    assert all(text in body for text in (
+        "0.2s: **approve**", f"Call 1: requested model {requested[0]} (effort {requested[1]})",
+        "CLI-reported model reported-one (effort unknown)",
+        "Call 2: requested model unknown (effort unknown); CLI-reported model unknown (effort unknown)",
+    )) and "unqualified-" not in body and "forged-" not in body
 
 
 def test_open_findings_lists_reviewer_locations_from_lf_patch(gh: FakeGh) -> None:
@@ -499,24 +497,20 @@ def test_post_review_preserves_blocking_findings_without_an_anchor(gh: FakeGh, m
     github.post_review(REPO, 7, HEAD, result, marker)
     if anchor is None:
         payload, = review_payloads(gh)
-        assert payload["comments"] == [] and payload["body"].startswith(github.BODY_BLOCKERS)
-        assert "**critical**: G" in payload["body"]
+        assert payload["comments"] == [] and payload["body"].startswith(github.BODY_BLOCKERS) and "**critical**: G" in payload["body"]
         published = dict(body=payload["body"], user={"login": "publisher"}, state="COMMENTED", commit_id=HEAD)
         monkeypatch.setattr(github, "open_blocking_findings", lambda *_: [])
         clean_merge, changed = "b" * 40, "c" * 40
         monkeypatch.setattr(eligibility, "base_merge_material", lambda *a, **k: b"" if a[3] == clean_merge else None)
-        assert eligibility.readiness_review([published], changed, ("publisher",), repo=REPO, number=7,
-                                            base_branch="main") is None
+        assert eligibility.readiness_review([published], changed, ("publisher",), repo=REPO, number=7, base_branch="main") is None
         for head in (HEAD, clean_merge):
             evidence = eligibility.readiness_review([published], head, ("publisher",), repo=REPO, number=7, base_branch="main")
             pr = github.PR(7, f"https://github.com/{REPO}/pull/7", head, "main", False, "OPEN", "MERGEABLE")
             blocker = eligibility.body_blocker(evidence)
-            assert blocker and github.readiness(REPO, pr, "main", (), head, publishers=("publisher",),
-                                                review_blocker=blocker).reasons == (blocker,)
+            assert blocker and github.readiness(REPO, pr, "main", (), head, publishers=("publisher",), review_blocker=blocker).reasons == (blocker,)
     else:
         (comment,) = comments_posted(gh)
-        assert (comment["path"], comment["line"]) == anchor
-        assert "subject_type" not in comment
+        assert (comment["path"], comment["line"]) == anchor and "subject_type" not in comment
 
 
 @pytest.mark.parametrize("location", ["first-page", "second-page", "missing", "fallback-page"])
@@ -580,19 +574,15 @@ def test_invalid_gh_json_reports_location_without_response_content(gh: FakeGh) -
     with pytest.raises(github.GhError, match="invalid JSON from gh at line 1, column") as info:
         github._gh_json("api", "user")
 
-    assert "opaque-synthetic-value" not in str(info.value)
-    assert "opaque-synthetic-value" not in info.value.tail
+    assert "opaque-synthetic-value" not in str(info.value) and "opaque-synthetic-value" not in info.value.tail
 
 
 def test_gh_timeout_redacts_diagnostics(monkeypatch) -> None:
     token = "ghs_FAKE000"
-    timeout = github.ProcTimeout(f"gh timed out: {token}", token, stderr=token)
-    monkeypatch.setattr(github, "run", Mock(side_effect=timeout))
+    monkeypatch.setattr(github, "run", Mock(side_effect=github.ProcTimeout(f"gh timed out: {token}", token, stderr=token)))
     with pytest.raises(github.ProcTimeout, match="gh timed out: \\[REDACTED\\]") as info:
         github._gh("api", "user", "--method", "POST", token=token)
-
-    assert info.value.stdout == info.value.stderr == "[REDACTED]"
-    assert info.value.__suppress_context__
+    assert info.value.stdout == info.value.stderr == "[REDACTED]" and info.value.__suppress_context__
 
 
 def arm_own_review_rejection(gh, action, *responses):
@@ -624,9 +614,8 @@ def test_post_review_submits_comment(gh: FakeGh, app_token_helper, verdict: str,
         assert first["comments"] == second["comments"] and first["body"] == second["body"]
     else:
         assert len(payloads) == 1
-        details = f"api repos/{REPO}/pulls/7"
         looked_up = scenario == "lookup"
-        assert [c["argv"] for c in calls_for(gh, details)] == ([[*details.split(), "--include"]] if looked_up else [])
+        assert [c["argv"] for c in calls_for(gh, PR_DETAIL)] == ([[*PR_DETAIL.split(), "--include"]] if looked_up else [])
         if scenario == "app":
             assert calls_for(gh, REVIEWS_KEY)[0]["token"] == "synthetic-app-token" and payloads[0]["comments"]
         else:
@@ -643,7 +632,7 @@ def test_post_review_submits_comment(gh: FakeGh, app_token_helper, verdict: str,
 def test_post_review_fails_closed(gh, live, rejection, attempts, diagnostic):
     arm_review(gh)
     respond = gh.append if rejection == "own PR" else gh.respond
-    respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(**live)))
+    respond(PR_DETAIL, rest_pr_json(pr_json(**live)))
     if rejection == "own PR":
         arm_own_review_rejection(gh, "approve")
     elif rejection:
@@ -738,25 +727,21 @@ def test_api_get_and_login_helpers(gh: FakeGh, monkeypatch) -> None:
 
 def test_app_identity_selection_and_cache(gh: FakeGh, tmp_path: Path, monkeypatch, app_token_helper) -> None:
     counter = tmp_path / "helper-calls"
-    app_token_helper(
-        'test -z "${GH_TOKEN+x}${GITHUB_TOKEN+x}" || exit 1\n'
-        f"echo called >> {counter}\necho synthetic-app-token\n"
-    )
-    monkeypatch.setenv("GITHUB_TOKEN", "secondary-operator-token")
+    app_token_helper(f'test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}" || exit 1\necho called >> {counter}\necho synthetic-app-token\n')
     wall_time = boot_time = 10_000.0
     monkeypatch.setattr(github.time, "time", lambda: wall_time)
     monkeypatch.setattr(github.time, "CLOCK_BOOTTIME", 7, raising=False)
     monkeypatch.setattr(github.time, "clock_gettime", lambda _: boot_time)
     monkeypatch.setattr(github.time, "monotonic", lambda: 100.0)  # stopped during host suspend
-    monkeypatch.setenv("GH_CONFIG_DIR", "/fixture/gh")
-    monkeypatch.setenv("XDG_CONFIG_HOME", "/fixture/xdg")
-    monkeypatch.setenv("GH_TOKEN", "operator-token")
-    gh.respond("api repos/acme/widgets", {})
-    gh.respond("api graphql viewer", {"data": {"viewer": {"login": "app[bot]"}}})
-    gh.respond("api graphql", {})
-    gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {})
-    gh.respond("api repos/acme/widgets/issues/7/comments", {})
-    gh.respond("auth token", "operator-token")
+    for key, value in {"GITHUB_TOKEN": "secondary-operator-token", "GH_CONFIG_DIR": "/fixture/gh",
+                       "XDG_CONFIG_HOME": "/fixture/xdg", "GH_TOKEN": "operator-token"}.items():
+        monkeypatch.setenv(key, value)
+    for key, value in (
+        ("api repos/acme/widgets", {}), ("api graphql viewer", {"data": {"viewer": {"login": "app[bot]"}}}),
+        ("api graphql", {}), (f"{PR_DETAIL} --method PATCH", {}),
+        ("api repos/acme/widgets/issues/7/comments", {}), ("auth token", "operator-token"),
+    ):
+        gh.respond(key, value)
     github.api_get("repos/acme/widgets")
     assert github.login() == "app[bot]"
     github.update_body(REPO, 7, "body")
@@ -982,11 +967,7 @@ def test_readiness_requires_current_review_and_resolved_findings(gh, reviewed, t
 def test_readiness_missing_and_failed_checks(gh: FakeGh, failure, wait, grace) -> None:
     arm_readiness(gh, runs={"checks": failure})
     r = readiness(required_ci=("checks", "e2e"), workflow_wait=wait, review_grace=grace)
-    assert r.reasons == (
-        f"required check 'checks' is {failure}",
-        f"required check 'e2e' missing on {HEAD[:12]}",
-    )
-    assert not r.ready
+    assert not r.ready and r.reasons == (f"required check 'checks' is {failure}", f"required check 'e2e' missing on {HEAD[:12]}")
     assert r.waitable_failures == ((f"required check 'checks' is {failure}",) if wait and grace else ())
 
 
@@ -1056,11 +1037,8 @@ def test_readiness_reads_actions_only_for_failed_required_check(gh, conclusion, 
             readiness(workflow_wait=True)
         return
     result = readiness(workflow_wait=True)
-    if conclusion is None:
-        assert result.ready
-    else:
-        assert result.reasons == (f"required check 'checks' is {status or conclusion}",)
-        assert result.waitable_failures == ()
+    assert (result.ready, result.waitable_failures) == (conclusion is None, ())
+    assert conclusion is None or result.reasons == (f"required check 'checks' is {status or conclusion}",)
     assert not any("actions/runs" in " ".join(c["argv"]) for c in gh.calls)
 
 
@@ -1109,7 +1087,7 @@ def _queue_json(queued: bool) -> dict:
 
 def arm_merge(gh: FakeGh, queue: dict, *details: dict) -> None:
     gh.respond("pr merge", "")
-    gh.respond(f"api repos/{REPO}/pulls/7", merge_json(), *details)
+    gh.respond(PR_DETAIL, merge_json(), *details)
     gh.respond("api graphql", queue)
 
 
@@ -1117,8 +1095,7 @@ def arm_merge(gh: FakeGh, queue: dict, *details: dict) -> None:
     ("command error", "rebase", "mismatch"),
     ("hold", "squash", "merge-authority hold"), ("hold", "queue", "merge-authority hold"),
     ("missing", "merge", "GitHub queue lookup for PR #7: queue status could not be verified"),
-    ("not queued", "merge", "neither merged nor queued"),
-    ("other head", "queue", "head changed or unavailable"),
+    ("not queued", "merge", "neither merged nor queued"), ("other head", "queue", "head changed or unavailable"),
     ("invalid strategy", "fast-forward", "unknown merge strategy"),
     ("queued", "squash", None), ("queued", "queue", None), ("auto", "queue", None),
     ("landed", "squash", None), ("landed-during-outage", "squash", None),
@@ -1128,15 +1105,14 @@ def test_merge_requires_proof_of_admission_or_landing(gh, monkeypatch, case, str
     pr = queue["data"]["repository"]["pullRequest"]
     if case == "missing":
         queue["data"]["repository"]["pullRequest"] = None
-    if case == "other head":
+    elif case == "other head":
         pr["headRefOid"] = "b" * 40
-    if case == "auto":
+    elif case == "auto":
         pr["autoMergeRequest"] = {"enabledAt": "t"}
     landed = merge_json(state="MERGED", sha="d" * 40) if case.startswith("landed") else merge_json()
-    if case == "hold":
-        gh.respond(f"api repos/{REPO}/pulls/7", merge_json() | {"labels": [{"name": "hold"}]})
-        gh.respond("api graphql", queue)
-    elif case == "other head":
+    if case in {"hold", "other head"}:
+        if case == "hold":
+            gh.respond(PR_DETAIL, merge_json() | {"labels": [{"name": "hold"}]})
         gh.respond("api graphql", queue)
     elif case != "invalid strategy":
         arm_merge(gh, queue, merge_json(), landed)
@@ -1150,26 +1126,20 @@ def test_merge_requires_proof_of_admission_or_landing(gh, monkeypatch, case, str
         with pytest.raises(github.GhError, match=diagnostic) as info:
             github.merge(REPO, 7, strategy, HEAD, "main")
         calls = [c["argv"][:2] for c in gh.calls]
-        assert ["api", "-X"] not in calls
-        if case == "hold":
-            assert ["pr", "merge"] not in calls
-        if case == "command error":
-            assert "--rebase" in info.value.command and "mismatch" in info.value.tail
-        if case in {"invalid strategy", "other head"}:
-            assert calls == ([] if case == "invalid strategy" else [["api", "graphql"]])
+        assert ["api", "-X"] not in calls and (case != "hold" or ["pr", "merge"] not in calls)
+        assert case != "command error" or ("--rebase" in info.value.command and "mismatch" in info.value.tail)
+        assert case not in {"invalid strategy", "other head"} or calls == ([] if case == "invalid strategy" else [["api", "graphql"]])
         return
 
     if strategy == "queue":
         gh.respond("api graphql", _queue_json(False), queue)
     assert github.merge(REPO, 7, strategy, HEAD, "main") == landed["merge_commit_sha"]
-    if strategy == "queue":
-        assert github.merge(REPO, 7, strategy, HEAD, "main") is None
+    assert strategy != "queue" or github.merge(REPO, 7, strategy, HEAD, "main") is None
     (write,) = [c["argv"] for c in gh.calls if c["argv"][:2] == ["pr", "merge"]]
-    if strategy == "squash":
-        assert write == ["pr", "merge", "7", "--repo", REPO, "--squash", "--match-head-commit", HEAD]
-    else:
-        assert "--squash" not in write
-    assert "--queue" not in write
+    assert "--queue" not in write and (
+        write == ["pr", "merge", "7", "--repo", REPO, "--squash", "--match-head-commit", HEAD]
+        if strategy == "squash" else "--squash" not in write
+    )
 
 
 def test_eligibility_dispatch_retry_refuses_changed_head(monkeypatch):
@@ -1239,27 +1209,23 @@ def test_rest_rate_limit_uses_failed_response_headers(gh, monkeypatch, remaining
     sleeps = []
     monkeypatch.setattr(github, "_retry_sleep", sleeps.append)
     monkeypatch.setattr(github.time, "time", lambda: 1795640554)
-    headers = "HTTP/2.0 403 Forbidden\r\nX-Unrelated: never print this\r\n"
+    lines = ["HTTP/2.0 403 Forbidden", "X-Unrelated: never print this"]
     if remaining:
-        headers += f"X-RateLimit-Resource: core\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: 1795640594\r\n"
+        lines += ["X-RateLimit-Resource: core", f"X-RateLimit-Remaining: {remaining}", "X-RateLimit-Reset: 1795640594"]
     if retry_after:
-        headers += f"Retry-After: {retry_after}\r\n"
-    gh.respond(pr_list_key("lz/x"), headers + '\r\n{"message":"API rate limit exceeded"}',
+        lines.append(f"Retry-After: {retry_after}")
+    gh.respond(pr_list_key("lz/x"), "\r\n".join(lines) + '\r\n\r\n{"message":"API rate limit exceeded"}',
                exit=1, stderr="gh: API rate limit exceeded for installation ID 123 (HTTP 403)")
 
     budget = 50 if remaining == "4676" else 100
     with github.bounded_reads(github.time.monotonic() + budget, retry=True), pytest.raises(github.GhError) as info:
         github.pr_for_branch(REPO, "lz/x")
     error = str(info.value)
-    assert hint in error
+    assert hint in error and "never print this" not in error
     assert info.value.rate_reset == (1795640594 if remaining == "0" else None)
-    if remaining:
-        assert "X-RateLimit-Resource: core" in error
-        assert f"X-RateLimit-Remaining: {remaining}" in error
-        assert "X-RateLimit-Reset: 2026-11-25T21:03:14+00:00" in error
-    if retry_after:
-        assert f"Retry-After: {retry_after}" in error
-    assert "never print this" not in error
+    assert not remaining or all(text in error for text in (
+        "X-RateLimit-Resource: core", f"X-RateLimit-Remaining: {remaining}", "X-RateLimit-Reset: 2026-11-25T21:03:14+00:00"))
+    assert not retry_after or f"Retry-After: {retry_after}" in error
     assert sleeps == ([90 if retry_after.isdigit() else 40] if retry_after and not remaining else [])
     assert [call["argv"] for call in gh.calls] == (
         [[*branch_head_key("lz/x").split(), "--include"]] + [[*pr_list_key("lz/x").split(), "--include"]] * (1 + len(sleeps)))
@@ -1318,7 +1284,7 @@ def test_graphql_limit_reports_only_verified_reset(gh, diagnostic):
     )),
 ])
 def test_merged_sha_requires_verified_merge_evidence(gh, views, expected):
-    gh.respond(f"api repos/{REPO}/pulls/7", *views)
+    gh.respond(PR_DETAIL, *views)
     if expected == "reject":
         with pytest.raises(github.GhError, match=r"merge evidence|without a verified merge|head changed"):
             github.merged_sha(REPO, 7, expected_head=HEAD)
@@ -1359,7 +1325,7 @@ def test_merged_branch_history_requires_consistent_evidence(gh: FakeGh, change: 
     gh.respond(branch_history_key(), [row | change])
     reason = "invalid or repeated closed PR history"
     if detail is not None:
-        gh.respond(f"api repos/{REPO}/pulls/7", detail)
+        gh.respond(PR_DETAIL, detail)
         reason = "PR changed during completion lookup"
     with pytest.raises(github.GhError, match=reason):
         github.merged_pr_for_branch(REPO, "lz/t1")
@@ -1388,11 +1354,11 @@ def test_branch_pr_lookup_uses_commit_and_ignores_foreign_heads(gh: FakeGh, stat
     if state == "CLOSED":
         gh.respond_pr_list([pr_json()])
     else:
-        gh.respond(f"api repos/{REPO}/pulls/7", row)
+        gh.respond(PR_DETAIL, row)
     lookup = github.merged_pr_for_branch if state == "MERGED" else github.pr_for_branch
     pr = lookup(REPO, "lz/t1")
     assert pr is not None and pr.number == 7 and pr.state == ("OPEN" if state == "CLOSED" else state)
-    endpoint = pr_list_key() if state == "CLOSED" else f"api repos/{REPO}/pulls/7"
+    endpoint = pr_list_key() if state == "CLOSED" else PR_DETAIL
     assert gh.argv(2) == [*endpoint.split(), "--include"]
 
 
@@ -1431,25 +1397,22 @@ def test_review_file_limit(gh: FakeGh, changed_files: int, path: str, severity: 
     files = [{"filename": f"file-{i:04d}", "patch": "@@ -1 +1 @@\n-before\n+after"}
              for i in range(1, changed_files + 1)][:3000]
     gh.respond(FILES_KEY, *(files[i:i + 100] for i in range(0, 3001, 100)))
-    detail_key = f"api repos/{REPO}/pulls/7"
-    gh.respond(detail_key, rest_pr_json(pr_json(headRefOid=live_head)) | {"changed_files": changed_files})
+    gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=live_head)) | {"changed_files": changed_files})
     line = 42 if changed_files == 1 else 1
     result = review("approve" if severity == "suggestion" else "request_changes",
                     (Finding(severity, path, line, "Incorrect", "Fix this"),))
 
     if severity == "suggestion":
         payload = github.review_payload(REPO, 7, HEAD, result, "")
-        assert payload["comments"] == []
-        assert f"Incorrect ({path}:{line})" in payload["body"]
+        assert payload["comments"] == [] and f"Incorrect ({path}:{line})" in payload["body"]
     elif anchor is None:
         message = rf"PR #7.*{path}.*3,000" if live_head == HEAD else "PR #7 head moved"
         with pytest.raises(github.GhError, match=message):
             github.review_payload(REPO, 7, HEAD, result, "")
     else:
-        payload = github.review_payload(REPO, 7, HEAD, result, "")
-        (comment,) = payload["comments"]
+        (comment,) = github.review_payload(REPO, 7, HEAD, result, "")["comments"]
         assert (comment["path"], comment["line"]) == (anchor, 1)
-    assert len(calls_for(gh, detail_key)) == int(severity == "important" and path != "file-3000")
+    assert len(calls_for(gh, PR_DETAIL)) == int(severity == "important" and path != "file-3000")
 
 
 def etag_response(body, tag="v1"):

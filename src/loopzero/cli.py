@@ -21,7 +21,7 @@ import sys
 import time
 import traceback
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, nullcontext, suppress
+from contextlib import ExitStack, suppress
 from functools import partial
 from pathlib import Path
 from urllib.parse import quote
@@ -119,11 +119,9 @@ def _repo_root(wt: Path, *, linked_only: bool = True) -> Path:
     common = Path(_git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", paths=True)).resolve()
     if root == common and not fields.startswith("bare\0"):
         candidates = (wt, wt.parent.parent) if wt.parent.name == ".worktrees" else (wt,)
-        for candidate in candidates:
-            if (candidate / ".git").is_file() and Path(_git(candidate, "rev-parse", "--absolute-git-dir", paths=True)).resolve() == common:
-                root = candidate
-                break
-        else:
+        root = next((c for c in candidates if (c / ".git").is_file()
+                     and Path(_git(c, "rev-parse", "--absolute-git-dir", paths=True)).resolve() == common), None)
+        if root is None:
             raise CliError("Git reports only the primary metadata directory. Rerun from the primary checkout.")
     elif common not in (root, (root / ".git").resolve()):
         raise CliError("primary repository does not own this linked worktree; refusing cleanup")
@@ -155,7 +153,7 @@ def _load_config(
 
 
 def _context(args: argparse.Namespace, deadline: float | None = None) -> tuple[Path, Config]:
-    with github.bounded_reads(deadline, token=None) if deadline is not None else nullcontext():
+    with github.bounded_reads(deadline, token=None):
         try:
             wt = _toplevel()
             if args.config and args.command != "check":
@@ -446,9 +444,8 @@ def _save_report(
          if k not in {"input_key", "reused_from"} or v is not None}
         for result in report.results
     ]
-    payload = {"head": report.head, "dirty": report.dirty, "results": results, "base": report.base}
-    if report.settings_sha256 is not None:
-        payload["settings_sha256"] = report.settings_sha256
+    payload = {"head": report.head, "dirty": report.dirty, "results": results, "base": report.base,
+               **({"settings_sha256": report.settings_sha256} if report.settings_sha256 is not None else {})}
     def preserve_checkpoint() -> bool:
         if report.results[-1] is not sandbox.INCOMPLETE_CHECK:
             return not worktree.local_state_files(wt, CHECKS_FILE.name)[0]
@@ -920,9 +917,7 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
         raise CliError(f"PR targets {pr.base_ref}, configured base is {config.base_branch}. Retarget the PR on GitHub and retry.")
     token = github.app_token()  # one identity for the publisher check and the post
     publisher = github.login(token=token)
-    if config.review_publishers and publisher.casefold() not in {
-        login.casefold() for login in config.review_publishers
-    }:
+    if config.review_publishers and publisher.casefold() not in {login.casefold() for login in config.review_publishers}:
         helper = (
             f" Restore the App token helper {github.APP_TOKEN_HELPER} as an executable that supplies "
             "a fresh installation token, then rerun `loopzero review`."
@@ -940,10 +935,9 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
         result, publication = _load_review(wt, head, kind)
         candidates, excluded = _repost_reviewer_families(wt, config, head, result)
         if publication is not None:
-            if (not isinstance(publication, dict) or publication.get("repo") != config.repo
-                    or publication.get("number") != pr.number
-                    or not isinstance(publication.get("publisher"), str)
-                    or not publication["publisher"]):
+            if (not isinstance(publication, dict)
+                    or (publication.get("repo"), publication.get("number")) != (config.repo, pr.number)
+                    or not isinstance(publication.get("publisher"), str) or not publication["publisher"]):
                 raise CliError("saved publication identity differs from this repository/PR. Switch to the original PR worktree or run `loopzero review` without `--repost`.")
             confirmed, reviews = _recover_review(wt, config, pr, result,
                                                        publication["publisher"], token)
@@ -958,8 +952,7 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
             raise CliError("saved review round or base changed. Run `loopzero review` without `--repost`.")
         _delta_patch(wt, config, result.base, head, pr.number)
     else:
-        default_reviewer = args.model is None and args.effort is None
-        if default_reviewer and _has_recoverable_review(wt, config, head, kind, reviewed, publication_context):
+        if args.model is None and args.effort is None and _has_recoverable_review(wt, config, head, kind, reviewed, publication_context):
             raise CliError(f"saved {kind} review for {head[:12]}; run `loopzero review --repost`")
         if problem := _check_report_problem(wt, report := _load_report(wt), config, head, require_pass=False):
             raise CliError(problem)
@@ -1325,18 +1318,12 @@ _REPOST_ESCALATION = (
 )
 
 
-def _independence_message(
-    authors: set[str], excluded: list[str], failures: list[str]
-) -> str:
-    identity = ", ".join(sorted(authors)) or "unknown"
-    excluded_text = ", ".join(excluded) if excluded else "none"
+def _independence_message(authors: set[str], excluded: list[str], failures: list[str]) -> str:
     detail = ("\n\nFailures:\n" + "\n\n".join(failures)) if failures else ""
-    return (
-        f"no configured reviewer can run (author family: {identity}; excluded families: "
-        f"{excluded_text}). Fix the reviewer failures below and rerun. If you cannot, "
-        f"report the blocker to whoever commissioned this PR. "
-        f"Do not remove truthful Co-authored-by attribution.{detail}"
-    )
+    return (f"no configured reviewer can run (author family: {', '.join(sorted(authors)) or 'unknown'}; "
+            f"excluded families: {', '.join(excluded) or 'none'}). Fix the reviewer failures below and rerun. "
+            "If you cannot, report the blocker to whoever commissioned this PR. "
+            f"Do not remove truthful Co-authored-by attribution.{detail}")
 
 
 def _review_file(wt: Path, head: str, kind: str) -> Path:
@@ -1384,7 +1371,7 @@ def _pr_readiness(
     wt: Path, config: Config, branch: str | None = None, *, allow_merged: bool = False,
     workflow_wait: bool = False, mergify_deadline: float | None = None, allow_skipped: bool = False,
 ) -> tuple[github.PR, github.Readiness | None]:
-    with github.bounded_reads(mergify_deadline, token=None, retry=True) if mergify_deadline is not None else nullcontext():
+    with github.bounded_reads(mergify_deadline, token=None, retry=True):
         branch = worktree.branch(wt) if branch is None else branch
         head = worktree.head(wt)
         _require_task_branch(config, branch)
@@ -1440,7 +1427,7 @@ def _recheck_activation(wt: Path, config: Config, live: github.PR, args: argpars
 def _mark_ready(
     wt: Path, config: Config, number: int, head: str, args: argparse.Namespace, deadline: float | None,
 ) -> None:
-    with (github.bounded_reads(deadline, token=None, retry=True) if deadline is not None else nullcontext()), github.pr_lock(config.repo, number):
+    with github.bounded_reads(deadline, token=None, retry=True), github.pr_lock(config.repo, number):
         observe_only = None
         for retry in (False, True):
             live = github.pr_view(config.repo, number)
@@ -1546,9 +1533,7 @@ def _readiness_messages(pr: github.PR, readiness: github.Readiness) -> Iterator[
 
 
 def _merge_check_hint(readiness: github.Readiness) -> str:
-    if _pending_checks(readiness):
-        return "; next: loopzero merge --wait"
-    return ""
+    return "; next: loopzero merge --wait" if _pending_checks(readiness) else ""
 
 
 def _poll_until(
@@ -1589,7 +1574,7 @@ def _wait_with_deadline(
     timeout = args.wait
     deadline = started + timeout
     try:
-        with github.bounded_reads(deadline, token=None, retry=True, check_on_exit=False) if timeout else nullcontext():
+        with github.bounded_reads(deadline if timeout else None, token=None, retry=True, check_on_exit=False):
             waited = _wait_for_checks(
                 wt, config, pr, timeout, kicked=kicked, started=started, args=args,
                 initial=initial, shown=shown, bounded=bool(timeout), initial_read_time=initial_read_time if timeout else 0,
@@ -1936,11 +1921,9 @@ def _merge_with_mergify(
             if sha := _mergify_departure(config, pr, queue, closed := [], attempt.confirmed, attempt.departure):
                 return sha
             raise closed[0]
-        recorded = attempt.confirmed if confirmed else attempt.requested
-        if not recorded:
+        if not (attempt.confirmed if confirmed else attempt.requested):
             _require_receipt(wt, config, pr.head_sha)
-            record = mergify.mark_confirmed if confirmed else mergify.request
-            record(config.repo, pr.number, pr.head_sha, queue)
+            (mergify.mark_confirmed if confirmed else mergify.request)(config.repo, pr.number, pr.head_sha, queue)
     if deadline is not None:
         return _queue_wait(deadline, lambda remaining: _wait_for_mergify(config, pr, remaining, confirmed),
                            bounded=admit_by is not None)
@@ -1993,7 +1976,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         print(f"PR #{pr.number} was already merged as {sha[:12]}; cleaning up")
     elif config.merge_strategy == "mergify":
         try:
-            with github.bounded_reads(admit_by, token=None, retry=True, check_on_exit=False) if admit_by else nullcontext():
+            with github.bounded_reads(admit_by, token=None, retry=True, check_on_exit=False):
                 sha = _merge_with_mergify(wt, config, pr, readiness, deadline, admit_by)
         except github.ReadDeadline:
             print(f"timed out waiting for Mergify to land PR #{pr.number}")
@@ -2090,13 +2073,9 @@ def _show_mergify_status(config: Config, pr: github.PR, ready: bool) -> None:
     queue = config.mergify_queue or ""
     attempt = mergify.queue_attempt(config.repo, pr.number, pr.head_sha, queue)
     state = mergify.membership(config.repo, pr.number, queue)
-    label = "not admitted"
-    if state:
-        label = "confirmed"
-    elif attempt.was_admitted:
-        label = "ejected"
-    elif attempt.requested or (ready and attempt.admission):
-        label = "waiting for admission"
+    label = ("confirmed" if state else "ejected" if attempt.was_admitted
+             else "waiting for admission" if attempt.requested or (ready and attempt.admission)
+             else "not admitted")
     _print_display(f"mergify:  {label} ({queue})")
     if label == "ejected" and attempt.departure:
         if attempt.departure.reason:
@@ -2109,8 +2088,8 @@ def _show_mergify_status(config: Config, pr: github.PR, ready: bool) -> None:
 def cmd_status(args: argparse.Namespace) -> int:
     wt, config = _context(args)
     branch, head = worktree.branch(wt), worktree.head(wt)
-    _print_display(f"worktree: {wt}\nbranch:   {branch}\nhead:     {head}\nbase:     {config.base_branch}")
-    _print_display(f"dirty:    {'yes' if worktree.is_dirty(wt) else 'no'}")
+    _print_display(f"worktree: {wt}\nbranch:   {branch}\nhead:     {head}\nbase:     {config.base_branch}\n"
+                   f"dirty:    {'yes' if worktree.is_dirty(wt) else 'no'}")
     if problem := _publisher_problem(args, config):
         _print_display(f"config:   {problem}")
     pr = github.pr_for_branch(config.repo, branch)
