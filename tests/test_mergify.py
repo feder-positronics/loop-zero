@@ -187,7 +187,7 @@ def test_comment_writes_use_github_rest_api(gh, writer, body):
     call, = gh.calls
     assert call["argv"][:5] == ["api", endpoint, "--method", "POST", "--input"]
     assert call["argv"][6:] == ["--include"]
-    assert json.loads(call["input_files"]["--input"]) == {"body": body}
+    assert json.loads(call["--input"]) == {"body": body}
 
 
 @pytest.mark.parametrize("unsafe,diagnostic", [

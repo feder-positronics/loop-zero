@@ -216,9 +216,7 @@ raise SystemExit(hosted.main())
 
 @pytest.mark.parametrize("candidate", [False, True])
 @pytest.mark.parametrize("change", ["exact", "ordinary", "clean merge"])
-def test_hosted_review_coverage_after_source_head_changes(
-    publisher, git_repo, monkeypatch, candidate, change,
-):
+def test_hosted_review_coverage_after_source_head_changes(publisher, git_repo, monkeypatch, candidate, change):
     git(git_repo, "commit", "-qm", "base advance", "--allow-empty")
     base = git(git_repo, "rev-parse", "HEAD").strip()
     git(git_repo, "switch", "-qc", "source", "HEAD^")
@@ -232,15 +230,12 @@ def test_hosted_review_coverage_after_source_head_changes(
     source = fixtures.rest_pr_json(pr_json(headRefOid=head))
     source["base"]["sha"] = base
     publisher.respond(f"api repos/{REPO}/pulls/7", source)
-    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET",
-                      [approval(reviewed, state="COMMENTED")])
-    publisher.respond(f"api repos/{REPO}/compare/{reviewed}...{head}", {"status": "ahead"})
+    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", [approval(reviewed, state="COMMENTED")])
     monkeypatch.setattr(hosted.candidate_mod, "fetched_git",
                         lambda *_: nullcontext(partial(git, git_repo)))
 
-    target = head
+    target = HEAD if candidate else head
     if candidate:
-        target = HEAD
         Path("event.json").write_text(json.dumps({
             "action": "opened", "pull_request": {"number": 9, "head": {"sha": target}},
         }))
@@ -283,7 +278,7 @@ def test_final_status_lost_reply(publisher, monkeypatch, state, readback):
             "publisher": [accepted | {"creator": {"login": "other"}}, accepted],
             "description": [accepted | {"description": "other"}, accepted],
             "state": [accepted | {"state": "pending"}, accepted],
-            "unreadable": {"exit": 1, "stderr": "unavailable"},
+            "unreadable": {"stdout": "", "exit": 1, "stderr": "unavailable"},
         }.get(readback, [accepted])
         publisher.respond(endpoint, observed)
         raise github.ProcTimeout("lost status reply", "")
@@ -299,12 +294,17 @@ def test_final_status_lost_reply(publisher, monkeypatch, state, readback):
     ("metadata", ["pending", "failure"]), ("merged", ["pending"]),
     ("api", ["pending"]), ("recover", ["pending", "success"]),
     ("publication", ["pending", "pending"]), ("pages", ["pending", "failure"]),
+    ("stale-manual", []), ("quota", ["pending", "pending"]),
 ])
 def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, capsys, error, states):
     sleeps = []
     monkeypatch.setattr(github, "_retry_sleep", sleeps.append)
     pr = f"api repos/{REPO}/pulls/7"
     reviews = f"{pr}/reviews"
+    if error == "stale-manual":
+        publisher.respond(pr, fixtures.rest_pr_json(pr_json(headRefOid="b" * 40)))
+        check_source(publisher, states, exit_code=1, manual=True)
+        return
     if error in {"api", "recover", "before"}:
         fault = {"stdout": "HTTP/2.0 503 Service Unavailable\r\nX-GitHub-Request-Id: GHREQ-8774\r\n\r\n"
                            '{"message":"Service unavailable github_pat_1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ"}', "exit": 1}
@@ -321,6 +321,8 @@ def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, ca
                    "merged": {"state": "MERGED"}}
         publisher.respond_pr_view(pr_json(**changes[error]))
         publisher.respond(f"{reviews} --method GET", [approval()])
+    elif error == "quota":
+        publisher.respond(f"api repos/{REPO}/statuses/{HEAD}", {}, {"stdout": "HTTP/2.0 429 Too Many Requests\r\n\r\n{}", "exit": 1})
     elif error == "publication":
         message = "invalid description"
         publisher.respond(f"api repos/{REPO}/statuses/{HEAD}", {}, {"stdout": "", "exit": 1, "stderr": f"{message} (HTTP 422)"})
@@ -335,6 +337,8 @@ def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, ca
     else:
         monkeypatch.setenv("GITHUB_REPOSITORY", "other/repo")
     check_source(publisher, states, error=None if error == "merged" else exception, match=message)
+    if error == "quota":
+        assert not any("/commits/" in call["argv"][1] for call in publisher.calls)
     if error == "merged":
         assert not sleeps and "status=503" not in capsys.readouterr().err
 
@@ -347,7 +351,7 @@ def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, ca
     ("race", CandidateRaceError, "metadata changed"),
     ("malformed", CandidateError, "invalid payload"), ("head", hosted.LoopZeroError, "head changed"),
     ("publisher", CandidateError, "not open"), ("interrupt", KeyboardInterrupt, ""),
-    ("api", None, ""), ("mergify", None, ""), ("mergify_auth", hosted.mergify.MergifyError, "HTTP 401"),
+    ("quota", None, ""), ("throttle", None, ""), ("api", None, ""), ("mergify", None, ""), ("mergify_auth", hosted.mergify.MergifyError, "HTTP 401"),
     ("manual", hosted.LoopZeroError, "pull_request_target creation"), ("metadata", None, ""),
     *((case, hosted.LoopZeroError, "head is no longer current") for case in ("stale", "head-shape")),
     ("untrusted", CandidateError, "head event was not sent")])
@@ -406,6 +410,8 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
         evaluated.append((repo, number, head, base, publishers))
         if polling or case in {"valid", "trunk", "hold"}:
             return real_evaluate(repo, number, head, base, publishers, snapshot=snapshot)
+        if case == "quota":
+            raise github.GhUnavailable(("gh",), "quota exhausted", confirmed_rate_limit=True)
         if fault := {"interrupt": KeyboardInterrupt(), "api": github.GhUnavailable(("gh",), "HTTP 503")}.get(case):
             raise fault
         reasons = (github.MISSING_REVIEW_REASON,) if case == "policy" else ()
@@ -427,10 +433,11 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
     elif case not in {"valid", "trunk", "hold"}:
         monkeypatch.setattr(github, "pr_view", lambda *_: SimpleNamespace(head_sha=("d" if case == "head" else "c") * 40))
     monkeypatch.setattr(hosted.eligibility, "evaluate", evaluate)
-    http_codes = {"mergify": 503, "mergify_auth": 401}
+    http_codes = {"throttle": 429, "mergify": 503, "mergify_auth": 401}
     if case in http_codes:
         def fail_request(request):
-            raise urllib.error.HTTPError(request.full_url, http_codes[case], "", {}, None)
+            headers = {"Retry-After": "40"} if case == "throttle" else {}
+            raise urllib.error.HTTPError(request.full_url, http_codes[case], "", headers, None)
 
         monkeypatch.setenv("MERGIFY_API_KEY", "synthetic-key")
         monkeypatch.setattr(hosted.mergify, "_open", fail_request)
@@ -438,10 +445,13 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
     else:
         monkeypatch.setattr(hosted.mergify, "api_get", lambda repo, suffix: candidate_status()
                             if (repo, suffix) == ("owner/repo", f"/merge-queue/status?branch={branch}") else None)
+    unavailable = {"api", "mergify", "pending_mergeability", "quota", "throttle"}
     with pytest.raises(error, match=message or None) if error else nullcontext():
-        assert hosted.main() == int(case in {"api", "mergify", "pending_mergeability"})
+        assert hosted.main() == int(case in unavailable)
+    if case in {"quota", "throttle"}:
+        assert sleeps == ([] if case == "quota" else [40, 40])
     states = {case: ["pending", "success"] for case in ("valid", "trunk", "settled_mergeability")}
-    states.update({case: ["pending"] for case in ("interrupt", "api", "mergify", "pending_mergeability")})
+    states.update({case: ["pending"] for case in unavailable | {"interrupt"}})
     states.update({case: [] for case in ("manual", "metadata", "stale", "head-shape")})
     assert [call[3] for call in published] == states.get(case, ["pending", "failure"])
     if case in {"settled_mergeability", "pending_mergeability"}:

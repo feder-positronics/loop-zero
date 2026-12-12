@@ -494,12 +494,12 @@ uv run --no-project --with "git+https://github.com/feder-positronics/loop-zero@<
 Give that process pull-request read and commit-status write access. For private
 repositories, grant contents read access to fetch history for ancestor reviews.
 It posts `Loop-zero Eligibility` as pending before reading live reviews/threads,
-then success or failure on the specified source SHA. An API failure leaves pending.
+then publishes the verdict on the specified source SHA. An API failure leaves pending.
 GitHub keeps at most 1,000 statuses per SHA and context; past that limit a newer
 verdict cannot be written and an older success can outlive it, so push a fresh head.
-The hosted Actions entry point succeeds with a pending status when its sole blocker
-is missing trusted current-head review. The manual command above retains a failure
-status and nonzero exit for that blocker; both paths keep merging blocked.
+When the only blocker is a missing trusted review of the current head, both
+publishers leave the status pending and merging blocked. The hosted Actions
+entry point succeeds and the manual command above exits nonzero.
 Do not check out or execute candidate code with this credential. Serialize all
 refreshes for a PR, including manual refreshes; use trusted configuration, never
 PR configuration. Hosted refreshes read the default branch's `workflow.toml`, so keep

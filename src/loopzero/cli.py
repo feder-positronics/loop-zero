@@ -464,6 +464,8 @@ def _load_report(wt: Path) -> CheckReport | None:
     try:
         data = json.loads(worktree.read_local_state(wt, CHECKS_FILE.name))
         results = tuple(CheckResult(**item) for item in data["results"])
+        if any(not isinstance(result.command, str) for result in results):
+            raise TypeError("command must be a string")
         if any(not is_check_exit_code(result.exit_code) for result in results):
             raise TypeError("exit_code must be an integer")
         if not isinstance(dirty := data["dirty"], bool):
@@ -498,6 +500,7 @@ def _validation_section(wt: Path, head: str, config: Config) -> str:
 
 _CHECKS_START = "<!-- loopzero:checks:start -->"
 _CHECKS_END = "<!-- loopzero:checks:end -->"
+_CHECKS_MARKER = re.compile(rf"^({_CHECKS_START}|{_CHECKS_END})[ \t]*$", re.MULTILINE)
 _EVIDENCE_NAMES = {"Validation", "Review"}
 _RECONCILE_TASK = "reconcile .loopzero/task.md with the GitHub PR body and rerun loopzero pr"
 _UNDERLINE = r" {0,3}(?:=+|-+)[ \t]*(?:\n|\Z)"
@@ -542,7 +545,7 @@ def _pr_sections(prose: str, *, evidence: str | None = None) -> Iterator[tuple[s
 
 
 def _pr_evidence(prose: str, name: str) -> tuple[int, int] | None:
-    candidates = ((name == "Validation" and _CHECKS_START not in prose[start:end], level not in (0, 2), (start, end))
+    candidates = ((name == "Validation" and not _CHECKS_MARKER.search(prose, start, end), level not in (0, 2), (start, end))
                   for title, level, _, start, end in _pr_sections(prose, evidence=name) if title == name)
     return min(candidates, default=(False, False, None))[2]
 
@@ -561,8 +564,8 @@ def _pr_body(wt: Path, head: str, config: Config, existing: str, *, task: str = 
         return _validate_pr_body_size(f"{body.rstrip()}\n\n## Validation\n{block}\n")
     start, end = section
     content, visible = body[start:end], prose[start:end]
-    if markers := list(re.finditer(f"{_CHECKS_START}|{_CHECKS_END}", visible)):
-        if [marker[0] for marker in markers] != [_CHECKS_START, _CHECKS_END]:
+    if markers := list(_CHECKS_MARKER.finditer(visible)):
+        if [marker[1] for marker in markers] != [_CHECKS_START, _CHECKS_END]:
             raise CliError("malformed loopzero checks block: fix the marker pair in Validation in the PR description on GitHub")
         content = content[:markers[0].start()] + block + content[markers[1].end():]
     else:
@@ -1485,8 +1488,12 @@ def cmd_ready(args: argparse.Namespace) -> int:  # noqa: C901 - wait and draft a
                 return 3
             pr, readiness, _ = waited
     if readiness is None:
+        if pr.base_ref != config.base_branch:
+            raise CliError(f"PR #{pr.number} merged into {pr.base_ref}, expected {config.base_branch}")
         print(f"merged: {pr.url}")
         return 0
+    if args.wait is not None and readiness.ready and pr.is_draft:
+        raise CliError(f"PR #{pr.number} is back in draft; verify its state on GitHub")
     for reason in _readiness_messages(pr, readiness):
         print(f"not ready: {reason}")
     if not readiness.ready:
