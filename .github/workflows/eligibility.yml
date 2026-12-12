@@ -21,8 +21,7 @@ jobs:
   # Only candidate attestation reads the Mergify queue, so only that job carries the
   # Mergify credential and its main-only environment. Source PRs never wait on that
   # environment, whose deployment gate intermittently hangs on GitHub's side.
-  # loopzero.hosted classifies the PR itself; a candidate event that reached the keyless
-  # job would fail closed (no MERGIFY_API_KEY) and publish a failure, never a pass.
+  # Manual and workflow_run refreshes cannot attest candidates or replace their status.
   source-eligibility:
     # Skip title/body edits before a runner is allocated. Draft churn
     # waits for readiness except when conversion or a hold change needs a refresh.
