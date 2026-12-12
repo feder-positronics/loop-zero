@@ -822,6 +822,18 @@ def test_reuse_skipped_before_unkeyed_stage(git_repo, bwrap_log, fetched_base, c
     assert (report.head == passing.head) is (target == "settings.local")
 
 
+def test_tracked_script_losing_execute_permission_invalidates_cache(git_repo, bwrap_log, fetched_base, cache_check):
+    script = git_repo / "check.sh"
+    script.touch(mode=0o755)
+    commit_file(git_repo, script.name, "#!/bin/sh\n", "Add executable input")
+    git(git_repo, "config", "core.fileMode", "false")
+    config = make_config(checks=("./check.sh",), inputs={"./check.sh": (script.name,)})
+    passing = cache_check(config, verify_reuse=True)
+    script.chmod(0o644)
+    assert not sandbox.check_inputs_match(config, git_repo, passing, bytes_only=True)
+    assert sandbox.run_checks(config, git_repo).results[0].exit_code == 126
+
+
 def test_earlier_stage_failure_precedes_later_input_error(
     git_repo, bwrap_log, fetched_base, cache_check, monkeypatch,
 ):

@@ -29,13 +29,17 @@ class WorktreeError(LoopZeroError):
     """Raised for refused operations or failing git commands."""
 
 
+def redact_git_url(text: str) -> str:
+    return re.sub(r"""(?i)(https?://)[^\s/?#'"<>`]+@""", r"\1[REDACTED]@", text)
+
+
 class GitError(WorktreeError):
     def __init__(self, command: tuple[str, ...], tail: str, *, exit_code: int | None = None, stderr: str = "") -> None:
         self.command = command
-        self.tail = tail
+        self.tail = redact_git_url(tail)
         self.exit_code = exit_code
-        self.stderr = stderr
-        super().__init__(f"{' '.join(command)} failed: {tail.strip()[-400:]}")
+        self.stderr = redact_git_url(stderr)
+        super().__init__(f"{' '.join(command)} failed: {self.tail.strip()[-400:]}")
 
 
 def git(cwd: Path, *args: str, env_allowlist: tuple[str, ...] = GIT_ENV, timeout: float = 120,
@@ -219,7 +223,7 @@ def _fetch_base(repo_root: Path, base_branch: str) -> str:
                     raise GitError(fetch, result.stderr or result.stdout or f"origin did not report {remote_ref}")
                 return row[1]
         lookup = ("ls-remote", "--refs", "origin", remote_ref)
-        base, _, ref = git(repo_root, *lookup).partition("\t")
+        base, _, ref = git(repo_root, *lookup, paths=True).partition("\t")
         if ref != remote_ref:
             raise GitError(("git", *lookup), f"origin did not report a unique {remote_ref}")
         git(repo_root, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", base)
@@ -398,7 +402,7 @@ def _require_no_nested_worktree(wt: Path, git_dir: Path) -> bool:
             if path / ".git" not in gitfiles or not Path(git(
                 path, "rev-parse", "--absolute-git-dir", paths=True)).resolve().is_relative_to(modules):
                 raise WorktreeError(f"nested Git worktree at {path}, refusing to remove: {wt}")
-            if ignored := git(path, "ls-files", "--others", "--ignored", "--exclude-standard"):
+            if ignored := git(path, "ls-files", "--others", "--ignored", "--exclude-standard", paths=True):
                 raise WorktreeError(f"submodule {path} contains ignored paths, refusing to remove: {ignored}")
             if git(path, "rev-list", "--max-count=1", "--all", "--reflog", "--not", "--remotes"):
                 raise WorktreeError(f"submodule {path} contains local history, refusing to remove: {wt}")
@@ -429,7 +433,7 @@ def cleanup(wt: Path, expected_head: str, *, keep_branch: bool = False, repo: st
         paths = (*(f"**/{name}/**" for name in caches), *generated)
         excludes = () if keep_branch else (f":(exclude,glob,top){path}" for path in paths)
         if ignored := git(wt, "ls-files", "--others", "--ignored", "--exclude-standard",
-                          "--", ".", ":(exclude,top).loopzero/", *excludes):
+                          "--", ".", ":(exclude,top).loopzero/", *excludes, paths=True):
             raise WorktreeError(f"worktree contains ignored paths, refusing to remove: {ignored}")
         git(gd, f"--git-dir={gd}", "worktree", "remove", *force, str(wt))  # never the primary checkout
     if keep_branch:

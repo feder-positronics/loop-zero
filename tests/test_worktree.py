@@ -15,7 +15,7 @@ from shutil import copytree
 
 import pytest
 
-from loopzero import github, sandbox, worktree
+from loopzero import _proc, github, sandbox, worktree
 from loopzero.runners import render_patch, split_diff
 from tests.conftest import commit_file, git, git_environment, init_git_repo
 from tests.test_sandbox import bwrap_log, make_config  # noqa: F401 - pytest fixture
@@ -96,6 +96,7 @@ def test_start_fetches_the_configured_base_and_records_it(repo, case, monkeypatc
         return result
 
     monkeypatch.setattr(worktree, "run", interleave)
+    monkeypatch.setattr(_proc, "run", interleave)
     if case in {"missing-branch", "wrong-ref", "legacy-wrong-ref"}:
         base = "does-not-exist" if case == "missing-branch" else "main"
         diagnostic = "failed:" if base != "main" else r"origin did not report|refs/remotes/origin/unrelated"
@@ -121,6 +122,33 @@ def test_start_fetches_the_configured_base_and_records_it(repo, case, monkeypatc
         "- **Goal", "- **Problem", "- **Context",
     ]
     assert text.split("## Base\n", 1)[1].split("\n## ", 1)[0].strip() == f"main @ {upstream}"
+
+
+def test_start_legacy_fetch_preserves_exact_ref(repo):
+    branch = "main\u00a0"
+    commit_file(repo, "feature.txt", "feature", "Distinct base")
+    git(repo, "push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+    (repo / ".git/modules").mkdir()
+    assert worktree.head(worktree.start(repo, "spaces", branch)) == worktree.head(repo)
+
+
+@pytest.mark.parametrize("command", ["fetch", "ls-remote"])
+def test_start_redacts_remote_userinfo_before_truncation(repo, monkeypatch, command):
+    invoke = worktree.run
+    if command == "ls-remote":
+        (repo / ".git/modules").mkdir()
+
+    def fail_remote(argv, **kwargs):
+        if argv[1] == command:
+            error = f"fatal: Authentication failed for 'https://{'example-token' * 40}@example.com/repo'"
+            return _proc.Completed(128, "", error, 0)
+        return invoke(argv, **kwargs)
+
+    monkeypatch.setattr(worktree, "run", fail_remote)
+    monkeypatch.setattr(_proc, "run", fail_remote)
+    with pytest.raises(worktree.GitError, match=r"https://\[REDACTED\]@example.com/repo") as error:
+        worktree.start(repo, "failure", "main")
+    assert "example-token" not in error.value.tail + error.value.stderr
 
 
 @pytest.mark.parametrize("state", [
@@ -351,6 +379,16 @@ def test_ref_lock_stall_fails_closed_or_reaps_child(tmp_path, monkeypatch, parti
     with outcome, worktree._lock_verified_ref(tmp_path, "refs/heads/lz/done", "a" * 40):
         assert not partial, "cleanup proceeded without a complete acknowledgement"
     assert child.returncode == -signal.SIGKILL
+
+
+def test_cleanup_preserves_ignored_spaces(repo):
+    (repo / ".git/info/exclude").write_text("???\n")
+    wt = worktree.start(repo, "spaces", "main")
+    path = wt / "   "
+    path.write_text("local configuration")
+    with pytest.raises(worktree.WorktreeError, match="ignored paths"):
+        worktree.cleanup(wt, worktree.head(wt))
+    assert path.exists()
 
 
 @pytest.mark.parametrize("kind", ["registered only", "other repo", "clone", "env"])

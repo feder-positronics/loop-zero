@@ -47,6 +47,15 @@ def test_load_full_config(tmp_path, strategy, queue):
     assert config.load(write(tmp_path, padded)).checks[0] == " uv run pytest -q "
 
 
+def test_trusted_origin_head_preserves_trailing_nonbreaking_space(git_repo):
+    branch = "release\u00a0"
+    for name in ("release", branch):
+        commit_file(git_repo, "workflow.toml", MINIMAL + f'base = "{name}"\n', "base workflow")
+        git(git_repo, "update-ref", f"refs/remotes/origin/{name}", "HEAD")
+    git(git_repo, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{branch}")
+    assert config.load_trusted(git_repo).base_branch == branch
+
+
 def test_trusted_load_applies_defaults_with_object_replacement_disabled(git_repo, monkeypatch):
     commit_file(git_repo, "workflow.toml", MINIMAL, "base workflow")
     git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")

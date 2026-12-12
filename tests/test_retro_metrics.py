@@ -104,6 +104,24 @@ def sources(tmp_path, monkeypatch, request, capsys):
     return rows, calls, args, record
 
 
+def test_single_close_without_reason_is_uncertain(sources):
+    rows, _, _, record = sources
+    rows["orders"] = rows["outcomes"] = [issue(11, "2026-05-20T00:00:00Z", SINCE)]
+    rows["issues/11/timeline"] = lifecycle(SINCE)
+    report, _ = record()
+    assert report["custom_window"]["outcomes_closed"] == retro_metrics.UNKNOWN
+    assert report["custom_window"]["orders_accepted"] == retro_metrics.UNKNOWN
+
+
+def test_old_pulls_need_no_timeline(sources):
+    rows, calls, _, record = sources
+    old = "2025-01-01T00:00:00Z"
+    rows["pulls"].append(dict(issue(11, old), merged_at=None, updated_at=old))
+    report, _ = record()
+    assert report["custom_window"]["prs_closed_unmerged"] == 0
+    assert not any("issues/11/timeline" in call[4] for call in calls)
+
+
 def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
     rows, _, _, record = sources
     undecidable = issue(11, "2026-05-20T00:00:00Z")
