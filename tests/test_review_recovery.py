@@ -103,7 +103,7 @@ def write_count(gh):
 def assert_single_publication(gh, fake_bin, *, allow_body_update=False):
     assert (fake_bin / "claude.runs").read_text().splitlines() == ["run"]
     writes = [c["argv"][1] for c in gh.calls if "--input" in c]
-    assert (writes.count(support.post_key().split()[1]) if allow_body_update else len(writes)) == 1
+    assert (writes.count(support.REVIEWS_KEY.split()[1]) if allow_body_update else len(writes)) == 1
 
 
 @pytest.mark.parametrize("override", [None, "pr", "head", "raw", "bytes", "effort"])
@@ -173,7 +173,7 @@ def test_accepted_publication_recovers_saved_verdict(wt, gh, fake_bin, monkeypat
 def test_changed_delta_base_blocks_publication(wt, gh, fake_bin, monkeypatch, capsys, family, timing):
     if family == "codex":
         git(wt, "commit", "--amend", "-qm", "feature\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
-        support._fake_codex(fake_bin, json.dumps(APPROVE))
+        support._fake_review(fake_bin, "codex")
     primary = rev(head_of(wt), "primary", state="CHANGES_REQUESTED")
     support.commit_file(wt, "feature.py", "print('fixed')\n", "first repair")
     delta = rev(head_of(wt), "delta")
@@ -336,7 +336,7 @@ def test_interrupted_explicit_repost_recovers_repost_body(wt, gh, fake_bin, monk
     assert out.startswith("primary review by claude")
     assert not (fake_bin / "claude.stdin").exists()
     assert write_count(gh) == 1
-    assert support.marker(head, "primary", "repost") in support.posted_review(gh)["body"]
+    assert cli.review_marker(head, "primary", "repost") in support.posted_review(gh)["body"]
 
 
 @pytest.mark.parametrize("failure,budget", [("timeout", 0.5), ("transient", 0.5), ("transient", 10), ("write", 0.5)])
@@ -403,7 +403,7 @@ def test_repost_confirms_historical_claude_publication(
 ):
     head, path, saved, _ = interrupted_receipt
     provenance = saved["provenance"]
-    prefix = support.marker(head, "primary", source)
+    prefix = cli.review_marker(head, "primary", source)
     qualified = publication != "legacy"
     identity = f"loopzero primary review by claude on `{head}`, "
     verdict = f"{saved['duration_s']:.1f}s: **approve** (0 critical, 0 important, 0 suggestion)"
@@ -450,7 +450,7 @@ def test_repost_confirms_pre_configured_codex_publication(wt, gh, capsys, monkey
     call = evidence["calls"][0]
     assert "configured" not in call
     body = (
-        f'{support.marker(head, "primary", "model")}\n'
+        f'{cli.review_marker(head, "primary", "model")}\n'
         f"{cli.runners.encode_codex_evidence(evidence)}\n"
         f"loopzero primary review by codex on `{head}`, unknown: "
         "**approve** (0 critical, 0 important, 0 suggestion)\n\n"

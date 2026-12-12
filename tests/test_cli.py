@@ -30,34 +30,14 @@ from loopzero._proc import Completed
 from loopzero.types import CheckReport, CheckResult, Finding, ReviewResult
 from tests.conftest import commit_file, git, init_git_repo, review_summary
 from tests.test_github import (
-    FakeGh,
-    branch_head_key,
-    branch_history_key,
-    check_run,
-    closed_history_row,
-    merge_json,
-    pr_json,
-    pr_list_key,
-    producing_run,
-    replacement_run,
-    rest_pr_json,
-    thread as review_thread,
-    threads_json,
+    FILES_KEY, PR_DETAIL, REPO, REVIEWS_KEY, FakeGh, arm_workflow_check, arm_workflow_runs,
+    branch_head_key, branch_history_key, check_run, closed_history_row, merge_json, native_queue,
+    pr_json, pr_list_key, producing_run, replacement_run, rest_pr_json, thread as review_thread, threads_json,
 )
-from tests.test_runners import (
-    _argv,
-    APPROVE,
-    CHANGES,
-    _claude_envelope,
-    _fake_claude,
-    _fake_codex,
-    _native_codex_result,
-)
+from tests.test_runners import APPROVE, CHANGES, _argv, _claude_envelope, _fake_claude, _fake_review, _native_codex_result
 from tests.test_sandbox import FAKE_BWRAP, inject_check_timeout
 
-REPO = "acme/widgets"
 URL = f"https://github.com/{REPO}/pull/7"
-PR_DETAIL = f"api repos/{REPO}/pulls/7"
 PR_COMMENTS = f"api repos/{REPO}/issues/7/comments"
 FAILED_CHECK_HINT = f". Inspect {URL}/checks. Fix reproducible failures before retrying. Rerun the failed job only for a transient failure. Once green, run `loopzero ready --wait`."
 MERGIFY_QUEUE_FIXTURE = json.loads((Path(__file__).with_name("fixtures") / "mergify-queue.json").read_text())
@@ -74,10 +54,6 @@ def make_pr(head: str = "a" * 40, **over) -> github.PR:
 
 def last_body(gh: FakeGh) -> str:
     return json.loads(gh.calls[-1]["--input"])["body"]
-
-
-def arm_workflow_runs(gh: FakeGh, head: str, *runs: dict) -> None:
-    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": list(runs)})
 
 
 BRANCH_READ = branch_head_key().split()
@@ -168,9 +144,8 @@ def gh(fake_bin: Path, tmp_path: Path, monkeypatch) -> FakeGh:
     fake = FakeGh(fake_bin, tmp_path)
     fake.replay_in_process(monkeypatch)
     fake.respond(branch_history_key(), [])
-    fake.respond("api graphql viewer", {"data": {"viewer": {"login": LOGIN}}})
-    fake.respond(f"api repos/{REPO}/pulls/7/files",
-                 [{"filename": "feature.py", "patch": "@@ -0,0 +1 @@\n+print('hi')"}])
+    fake.viewer(LOGIN)
+    fake.respond(FILES_KEY, [{"filename": "feature.py", "patch": "@@ -0,0 +1 @@\n+print('hi')"}])
     return fake
 
 
@@ -228,24 +203,20 @@ def head(wt: Path) -> str:
     return head_of(wt)
 
 
-def marker(head: str, kind: str, source: str = "model") -> str:
-    return cli.review_marker(head, kind, source)
-
-
 @pytest.mark.parametrize("source", ["model", "pair", "second-leading"])
 def test_review_marker_counts_only_in_the_leading_block(gh: FakeGh, source: str) -> None:
     head = "a" * 40
     if source == "second-leading":
         review = rev(head, "primary")
-        review["body"] = f"{marker(head, 'primary')}\n{marker('b' * 40, 'primary')}\nreview: **approve**"
+        review["body"] = f"{cli.review_marker(head, 'primary')}\n{cli.review_marker('b' * 40, 'primary')}\nreview: **approve**"
         eligible, markers = None, []
     else:
-        quote = marker("b" * 40, "primary", source)
+        quote = cli.review_marker("b" * 40, "primary", source)
         result = ReviewResult("claude", head, "primary", "approve",
                               (Finding("suggestion", None, None, "Fixture", f"The fixture quotes {quote}."),),
                               "raw", provenance={"session_ids": ["s"]})
-        gh.respond(f"api repos/{REPO}/pulls/7/files", [])
-        (payload,) = github.review_payloads(REPO, 7, head, result, [(marker(head, "primary"), "current", False)])
+        gh.respond(FILES_KEY, [])
+        (payload,) = github.review_payloads(REPO, 7, head, result, [(cli.review_marker(head, "primary"), "current", False)])
         review = rev(head, "primary", state="COMMENTED") | payload
         assert quote in review["body"]
         eligible, markers = review, [cli.Marker(head, "primary", "COMMENTED", True)]
@@ -270,7 +241,7 @@ def test_publication_recovery_rechecks_pr_and_publisher(wt, gh, head, changed, p
     gh.respond_pr_view(pr_json(**({"headRefOid": head} | changed)))
     if not changed and publisher == LOGIN:
         other = rev("f" * 40, "primary")
-        other["body"] += f"\nA finding quotes {marker(head, 'primary')}"
+        other["body"] += f"\nA finding quotes {cli.review_marker(head, 'primary')}"
         assert cli._confirm_review(wt, cfg, pr, result, publisher, [other]) is False
         return
     reviews = [] if changed else [rev(head, "primary")]
@@ -283,24 +254,16 @@ def test_publication_recovery_rechecks_pr_and_publisher(wt, gh, head, changed, p
 def rev(head: str, kind: str, *, state: str = "APPROVED", commit: str | None = None,
         login: str = LOGIN, verdict: str = "approve") -> dict:
     """A review object as `gh api .../reviews` returns it, carrying a loopzero marker."""
-    return {"body": f"{marker(head, kind)}\n{review_summary(head, kind, verdict=verdict)}", "state": state,
+    return {"body": f"{cli.review_marker(head, kind)}\n{review_summary(head, kind, verdict=verdict)}", "state": state,
             "commit_id": commit or head, "user": {"login": login}}
 
 
-def arm_viewer(gh, *logins):
-    gh.respond("api graphql viewer", *({"data": {"viewer": {"login": login}}} for login in logins))
-
-
 def reviews_key(page: int = 1) -> str:
-    return f"api repos/{REPO}/pulls/7/reviews " + ("--method GET" if page == 1 else f"page={page}")
-
-
-def post_key() -> str:
-    return f"api repos/{REPO}/pulls/7/reviews"
+    return REVIEWS_KEY + " " + ("--method GET" if page == 1 else f"page={page}")
 
 
 def posted(call: dict) -> bool:
-    return call["argv"][1] == post_key().split()[1] and "--input" in call
+    return call["argv"][1] == REVIEWS_KEY.split()[1] and "--input" in call
 
 
 def wrote(call: dict) -> bool:
@@ -317,20 +280,19 @@ def arm_named_check(gh, head, **fields):
     arm_check_runs(gh, head, [{"name": "checks", **fields}])
 
 
+def check_snapshot(value):
+    return [] if value is None else [check_run(value, status="in_progress" if value == "pending" else "completed")]
+
+
 def arm_check_progress(gh: FakeGh, head: str, *conclusions: str | None) -> None:
-    arm_check_runs(gh, head, *(
-        [check_run(value, status="in_progress" if value == "pending" else "completed")] if value is not None else []
-        for value in conclusions
-    ))
+    arm_check_runs(gh, head, *map(check_snapshot, conclusions))
 
 
 def arm_readiness(
     gh: FakeGh, head: str, wt: Path, *, threads=(), conclusion: str | None = "success",
     local_exit: int | None = 0, dirty: bool = False,
 ) -> None:
-    gh.respond("api graphql", threads_json(*threads))
-    arm_check_progress(gh, head, conclusion)
-    gh.respond(f"api repos/{REPO}/commits/{head}/statuses", [])
+    arm_workflow_check(gh, *check_snapshot(conclusion), threads=threads, head=head)
     if local_exit is not None:
         save_check_receipt(wt, head, local_exit, dirty)
 
@@ -1310,7 +1272,7 @@ def test_pr_requires_proven_branch_history(wt, gh, fake_tool, tmp_path, capsys, 
         if failure == "CLOSED":
             history.insert(0, closed_history_row(newer))
         gh.respond(branch_history_key(), history)
-        gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(merged))
+        gh.respond(PR_DETAIL, rest_pr_json(merged))
     else:
         gh.respond_pr_list([])
         arm_unproven_history(gh, failure)
@@ -1640,7 +1602,7 @@ def arm_review_pr(wt, gh, head, *, branch="lz/t1", history=(), post_id=None, rec
     arm_pr(gh, head, branch=branch, isDraft=draft)
     gh.respond(reviews_key(), list(history))
     if post_id is not None:
-        gh.respond(post_key(), {"id": post_id})
+        gh.respond(REVIEWS_KEY, {"id": post_id})
 
 
 def test_review_context_mismatch_names_the_recovery(wt, gh, capsys, head, monkeypatch):
@@ -1675,7 +1637,7 @@ def test_review_uses_hosted_checks_with_valid_failed_receipt(wt, gh, fake_bin, f
     elif failure == "check":
         (wt / "README.md").unlink()
         git(wt, "commit", "-qam", "remove check input")
-    head = prepare_review(wt, gh, fake_bin, post_id=1, receipt=False)
+    head = prepare_review(wt, gh, fake_bin, receipt=False)
     arm_readiness(gh, head, wt, local_exit=None)
     if failure == "check":
         arm_check_runs(gh, head, [check_run(conclusion, id=suite, check_suite={"id": suite})
@@ -1693,11 +1655,10 @@ def test_review_uses_hosted_checks_with_valid_failed_receipt(wt, gh, fake_bin, f
         assert posted_review(gh)["commit_id"] == head
 
 
-def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE,
-                   history=(), post_id: int = 1, branch="lz/t1", receipt=True, config_path=None, draft=True) -> str:
+def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE, post_id=1, **options) -> str:
     head = head_of(wt)
-    arm_review_pr(wt, gh, head, branch=branch, history=history, post_id=post_id, receipt=receipt, config_path=config_path, draft=draft)
-    _fake_claude(fake_bin, _claude_envelope(payload))
+    arm_review_pr(wt, gh, head, post_id=post_id, **options)
+    _fake_review(fake_bin, "claude", payload)
     return head
 
 
@@ -1780,7 +1741,7 @@ def test_review_posts_the_selected_scope(wt, gh, fake_bin, capsys, kind, branch,
     assert all("/branches/" not in call["argv"][1] for call in gh.calls)
     assert out.splitlines()[0].startswith("reviewer paths pinned to origin/main@")
     payload = posted_review(gh)
-    assert payload["commit_id"] == head and marker(head, kind) in payload["body"]
+    assert payload["commit_id"] == head and cli.review_marker(head, kind) in payload["body"]
     header, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
     assert json.loads(header) == dict(head=head, kind=kind, task_text=task, diff_utf8_bytes=len(expected_diff))
     assert diff == expected_diff
@@ -1945,7 +1906,7 @@ allowed_efforts = ["medium"]
         return
     model, effort = expected
     if family == "codex":
-        _fake_codex(fake_bin, json.dumps(APPROVE))
+        _fake_review(fake_bin, "codex")
     expect_cli(capsys, 0, "review", *options, stdout_contains=(f"review by {family}",), stderr="")
     if family == "claude":
         argv = _argv(fake_bin, "claude")
@@ -1969,13 +1930,13 @@ def test_review_refuses_when_reviewer_dirties_worktree(
 
 
 def reject_review_post(gh, capsys, saved):
-    gh.fail(post_key(), "HTTP 500 server error")
+    gh.fail(REVIEWS_KEY, "HTTP 500 server error")
     return expect_cli(capsys, 1, "review", stderr_contains=(f"review saved at {saved}",))
 
 
 def arm_saved_repost(gh, fake_bin):
     (fake_bin / "claude.stdin").unlink()
-    gh.respond(post_key(), {"id": 5})
+    gh.respond(REVIEWS_KEY, {"id": 5})
 
 
 def test_review_saves_result_and_repost_skips_model(wt: Path, gh: FakeGh, fake_bin: Path,
@@ -2001,7 +1962,7 @@ def test_review_saves_result_and_repost_skips_model(wt: Path, gh: FakeGh, fake_b
     out, _ = expect_cli(capsys, 5, "review", "--repost", stderr="")
     assert out.splitlines()[-1].startswith("primary review by claude") and not (fake_bin / "claude.stdin").exists()
     payload = posted_review(gh)
-    assert_contains(payload["body"], marker(head, "primary", "repost"), "Nit", "claude-session-123")
+    assert_contains(payload["body"], cli.review_marker(head, "primary", "repost"), "Nit", "claude-session-123")
     for body in (first_body, payload["body"]):
         assert "model claude-sonnet-4-6" in body and len(body.encode("utf-8")) < 65_536
         assert "private-runner-metadata" not in body and "Raw reviewer output" not in body
@@ -2057,7 +2018,7 @@ def test_repost_refuses_invalid_saved_review(wt, gh, fake_bin, capsys, saved_sta
         expect_cli(capsys, 0, "review", stderr="")
         saved.write_text(json.dumps(json.loads(saved.read_text()) | {"members": [{"family": "claude"}]}))
         (fake_bin / "claude.stdin").unlink()
-        _fake_codex(fake_bin, json.dumps(APPROVE))
+        _fake_review(fake_bin, "codex")
     else:
         arm_review_pr(wt, gh, head)
         if saved_state != "missing":
@@ -2088,7 +2049,7 @@ def test_review_chunks_oversized_diff_with_same_family(
     head = head_of(wt)
     arm_review_pr(wt, gh, head, post_id=8)
     envelope = json.dumps(_claude_envelope(APPROVE))
-    _fake_codex(fake_bin, json.dumps(APPROVE))
+    _fake_review(fake_bin, "codex")
     fake_tool("claude", f"""
         input=$(mktemp "{fake_bin}/claude.chunk.XXXXXX")
         first=0
@@ -2157,7 +2118,7 @@ def test_review_repost_requires_valid_fallback(wt, gh, fake_bin, capsys, family,
     git(wt, "commit", "-q", "--allow-empty", "-m", "by claude\n\nCo-Authored-By: Claude <n@a.c>")
     head = prepare_review(wt, gh, fake_bin)
     if family == "codex":
-        _fake_codex(fake_bin, json.dumps(APPROVE))
+        _fake_review(fake_bin, "codex")
     result = cli.runners.review_with(family, cwd=wt, head=head, kind="primary",
                                      task_text="task", diff="diff")
     cli._save_review(wt, replace(result, fallback=note))
@@ -2261,7 +2222,7 @@ def test_review_delta_after_conflict_merge(wt, repo, gh, fake_bin, capsys, isola
             assert "replay the fixes" not in err
         return
     posted = posted_review(gh)
-    assert marker(head, "delta") in posted["body"]
+    assert cli.review_marker(head, "delta") in posted["body"]
     if case == "empty commit":
         return
     _, diff = (fake_bin / "claude.stdin").read_bytes().split(b"\n", 1)
@@ -2307,7 +2268,7 @@ def test_review_extra_delta_after_base_conflict(wt, repo, gh, fake_bin, capsys, 
     previous = ReviewResult("claude", reviewed, "delta", verdict, (), "Quoted: **approve**")
     history = [rev(git(wt, "rev-parse", f"{primary}^").strip(), "primary"),
                rev(primary, "delta"), rev(reviewed, "delta", state="COMMENTED")]
-    history[-1]["body"] = github.review_payload(REPO, 7, reviewed, previous, marker(reviewed, "delta"))["body"]
+    history[-1]["body"] = github.review_payload(REPO, 7, reviewed, previous, cli.review_marker(reviewed, "delta"))["body"]
     head = prepare_review(wt, gh, fake_bin, history=history)
     finding = f"<!-- loopzero:finding v=1 severity=important head={reviewed} id=0b9b59e7 -->"
     readiness = {"threads": (review_thread(finding, author=LOGIN, outdated=True),)} if case == "blocking" else {}
@@ -2369,7 +2330,7 @@ def test_review_publisher_check_uses_app_identity(
     app_token_helper("exit 1" if publisher == "other[bot]" else "echo synthetic-app-token")
     configure_review_publisher(wt, publisher)
     prepare_review(wt, gh, fake_bin, post_id=3)
-    arm_viewer(gh, "app[bot]")
+    gh.viewer("app[bot]")
     _, err = expect_cli(capsys, 0 if allowed else 1, "review")
     if not allowed:
         assert_contains(err, "GitHub login 'app[bot]' is not a configured review publisher",
@@ -2389,7 +2350,7 @@ def test_review_reminted_app_token_keeps_publisher(
     monkeypatch.setattr(cli, "_run_review", lambda *a, **k: (run_review(*a, **k), boot.append(boot.pop() + 3601))[0])
     configure_review_publisher(wt, "app[bot]")
     head = prepare_review(wt, gh, fake_bin, post_id=3)
-    arm_viewer(gh, "app[bot]", after_review)
+    gh.viewer("app[bot]", after_review)
     refreshed = after_review == "app[bot]"
     expect_cli(capsys, int(not refreshed), "review",
                stderr_contains=() if refreshed else ("could not refresh the app token", "--repost"))
@@ -2405,7 +2366,7 @@ def test_review_posts_as_checked_identity(wt, gh, fake_bin, monkeypatch, capsys)
         f(token), len(tokens) > 1 and tokens.pop(0))[0])
     configure_review_publisher(wt, LOGIN)
     prepare_review(wt, gh, fake_bin, post_id=3)
-    arm_viewer(gh, LOGIN)
+    gh.viewer(LOGIN)
     assert run(capsys, "review")[0] == 0
     assert sum(c["argv"][:2] == ["api", "graphql"] for c in gh.calls) == 1
     assert not any("/files" in c["argv"][1] for c in gh.calls)
@@ -2463,7 +2424,7 @@ def test_review_fallback_after_independent_attempt(wt, gh, fake_bin, fake_tool, 
     git(wt, "commit", "-q", "--allow-empty", "-m", "by claude\n\nCo-Authored-By: Claude <n@a.c>")
     prepare_review(wt, gh, fake_bin, post_id=4)
     if codex_ok:
-        _fake_codex(fake_bin, json.dumps(APPROVE))
+        _fake_review(fake_bin, "codex")
     else:
         private_path = " /home/private/secret-path" if case == "redaction" else ""
         fake_tool("codex", "if [ \"$1\" = --version ]; then echo 'codex-cli 0.161.0'; exit 0; fi\n"
@@ -2620,7 +2581,7 @@ def test_ready_after_reviewed_head(
     review = rev(anchor, kind, state=state, verdict=verdict)
     result = ReviewResult("claude", anchor, kind, verdict, (), "Quoted verdict: **approve**",
                           provenance={"session_ids": ["test-session"]})
-    prefix = cli._repost_prefix(result) if reposted else marker(anchor, kind)
+    prefix = cli._repost_prefix(result) if reposted else cli.review_marker(anchor, kind)
     review["body"] = github.review_payload(REPO, 7, anchor, result, prefix)["body"]
     severity = "critical" if comparison == "exact" else "important"
     finding = f"<!-- loopzero:finding v=1 severity={severity} head={reviewed} id=0b9b59e7 -->"
@@ -3686,7 +3647,7 @@ def test_ready_respects_latest_review_state(wt, gh, capsys, state, head):
     if state == "forged":
         reviews = [rev(head, "primary", login="stranger"), rev(head, "primary", commit="1" * 40)]
     elif state == "quoted":
-        reviews[-1].update(state="COMMENTED", body=f"{marker(head, 'delta')}\n\nProse quoted **approve**.")
+        reviews[-1].update(state="COMMENTED", body=f"{cli.review_marker(head, 'delta')}\n\nProse quoted **approve**.")
     arm_approved_pr(gh, head, wt, reviews=reviews)
     ready = state == "COMMENTED"
     out, _ = expect_cli(capsys, 0 if ready else 1, "ready")
@@ -4260,10 +4221,6 @@ def test_merge_of_externally_merged_pr_verifies_sha_and_cleans_up(wt, repo, gh, 
         assert not err and f"PR #7 was already merged as {'e' * 12}" in out and out.endswith("e" * 40 + "\n")
 
 
-def native_queue(queued, head):
-    return {"data": {"repository": {"pullRequest": {"isInMergeQueue": queued, "headRefOid": head}}}}
-
-
 @pytest.mark.parametrize("lost_reply", [False, True])
 def test_merge_queued_prints_and_keeps_worktree(wt, gh, capsys, head, monkeypatch, lost_reply):
     arm_squash_merge(gh, head, wt, merge_json(head=head))
@@ -4649,7 +4606,7 @@ def test_manual_eligibility_refresh_uses_live_pr_and_publisher(
     cfg = wt / ".loopzero" / "hosted.toml"
     cfg.write_text(WORKFLOW_BASE + f'\nreview_publishers = ["{LOGIN}"]\n')
     gh.respond_pr_view(pr_json(headRefOid=head, **pr_update))
-    arm_viewer(gh, "ci-service")
+    gh.viewer("ci-service")
     gh.respond(reviews_key(), [rev(head, "primary"), rev(head, "delta", state=state, verdict=verdict)] if state else [])
     gh.respond("api graphql", threads_json())
     gh.respond(f"api repos/{REPO}/statuses/{head}", {})
@@ -4676,7 +4633,7 @@ def test_eligibility_main_reports_usage_and_github_errors(wt, gh, capsys, publis
     cfg = wt / ".loopzero" / "hosted.toml"
     cfg.write_text(WORKFLOW_BASE + f"\n{publishers}\n")
     if message == "HTTP 404":
-        gh.fail(f"api repos/{REPO}/pulls/7", 'HTTP 404: Not Found\n{"message": "Not Found"}')
+        gh.fail(PR_DETAIL, 'HTTP 404: Not Found\n{"message": "Not Found"}')
     assert cli.eligibility.main(["--config", str(cfg), "--pr", "7", "--head", pr_head]) == 1
     out, err = capsys.readouterr()
     assert out == "" and message in err and "Traceback" not in err
@@ -5034,7 +4991,7 @@ def test_review_selects_from_all_lineage_trailers(wt, gh, fake_bin, capsys, line
         git(wt, "commit", "--allow-empty", "-qm", f"repair\n\n{claude}")
     if lineage in {"claude-only", "unknown-author"}:
         git(wt, "commit", "--allow-empty", "-qm", "unattributed repair")
-    _fake_codex(fake_bin, json.dumps(APPROVE))
+    _fake_review(fake_bin, "codex")
     head = prepare_review(wt, gh, fake_bin, history=history)
     out, err = expect_cli(capsys, 0, "review")
     assert out.splitlines()[-1].startswith(f"{kind} review by {family}")
@@ -5325,7 +5282,7 @@ def test_final_review_round_rechecks_live_pr_and_review(wt, gh, head, live, revi
     pr = make_pr(head)
     gh.respond_pr_view(pr_json(**({"headRefOid": head} | live)))
     if reviewed:
-        arm_viewer(gh, LOGIN)
+        gh.viewer(LOGIN)
         gh.respond(reviews_key(), [rev(head if reviewed == "current" else reviewed, "primary")])
     with pytest.raises(cli.CliError, match=expected):
         cli._require_open_review_round(config.load(wt / "workflow.toml"), pr, head, "primary")
@@ -5333,7 +5290,7 @@ def test_final_review_round_rechecks_live_pr_and_review(wt, gh, head, live, revi
 
 def test_plain_readiness_measures_review_age_with_github_date(wt, gh, head, monkeypatch):
     review = rev(head, "primary") | {"submitted_at": "2026-09-23T12:00:00Z"}
-    arm_viewer(gh, LOGIN)
+    gh.viewer(LOGIN)
     gh.respond(reviews_key(), f"HTTP/2 200 OK\nDate: Wed, 23 Sep 2026 12:00:10 GMT\n\n{json.dumps([review])}")
     monkeypatch.setattr(cli.time, "time", lambda: 1790164800 + 1200)  # host clock 20 minutes ahead
     seen = {}
