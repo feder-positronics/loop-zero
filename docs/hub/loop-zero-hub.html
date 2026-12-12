@@ -733,7 +733,7 @@
 
     .lane-strip {
       display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
       margin-bottom: 10px;
     }
@@ -1080,6 +1080,7 @@
             <span class="src-tag" data-src="core/CONTRACT.md#review-budget">CONTRACT.md#review-budget</span>
           </div>
 
+          <p class="micro-note">In this example, Codex alone authored the branch. Claude reviews first.</p>
           <div class="budget-meter" id="budget-meter"></div>
           <div class="action-bar" id="budget-actions"></div>
           <div class="lane-strip" id="reviewer-lanes"></div>
@@ -1309,6 +1310,7 @@
         }
       ];
 
+      const NO_REVIEWER = 2;
       const state = {
         tab: 'pipeline',
         step: 1,
@@ -1322,7 +1324,7 @@
           ordinaryApprovedAt: null,
           conflictUsed: false,
           conflictOutcome: null, // null | 'approved' | 'changes'
-          lane: 0, // 0=independent #1, 1=next independent, 2=same-family fresh, 3=none (exit 4)
+          lane: 0,
           log: ['Ready for primary review on authored head.']
         }
       };
@@ -1689,8 +1691,8 @@
         const hasOpenRound = b.conflictUsed
           ? b.conflictOutcome === null
           : (b.ordinaryApprovedAt === null && b.round < 3);
-        const canReview = hasOpenRound && b.lane < 3;
-        const canConflict = delta2Approved && !b.conflictUsed && b.lane < 3;
+        const canReview = hasOpenRound && b.lane < NO_REVIEWER;
+        const canConflict = delta2Approved && !b.conflictUsed && b.lane < NO_REVIEWER;
 
         const actions = document.getElementById('budget-actions');
         actions.replaceChildren(
@@ -1702,17 +1704,12 @@
         );
 
         const lanes = document.getElementById('reviewer-lanes');
-        const laneDefs = [
-          { idx: 0, text: '1. Independent #1' },
-          { idx: 1, text: '2. Next independent' },
-          { idx: 2, text: '3. Same-family (disclosed)' },
-          { idx: 3, text: '4. None (exit 4)' }
-        ];
+        const laneDefs = ['1. Claude (independent)', '2. Codex (disclosed same-family fallback)', '3. None (exit 4)'];
         lanes.replaceChildren();
-        laneDefs.forEach(function (ld) {
+        laneDefs.forEach(function (label, index) {
           let cls = 'lane-pill';
-          if (b.lane === ld.idx) cls += (ld.idx === 3 ? ' lane-pill-err' : ' lane-pill-on');
-          lanes.appendChild(el('div', { className: cls, text: ld.text }));
+          if (b.lane === index) cls += (index === NO_REVIEWER ? ' lane-pill-err' : ' lane-pill-on');
+          lanes.appendChild(el('div', { className: cls, text: label }));
         });
 
         const logEl = document.getElementById('budget-log');
@@ -1722,11 +1719,12 @@
         });
 
         const out = document.getElementById('budget-outcome');
-        if (b.conflictOutcome === 'changes') {
-          out.textContent = 'Outcome: Conflict delta requested changes — review budget exhausted (no further review on this PR). If this head retains coverage and findings can be resolved/rejected with reasons, finish on this PR; if another reviewed change is needed, withdraw if requested or queued (Mergify: loopzero merge --cancel; GitHub merge queue: Remove from queue on the PR), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
-        } else if (b.round >= 3 && !b.conflictUsed && b.ordinaryApprovedAt === null) {
-          out.textContent = 'Outcome: Ordinary budget spent. If the current head still has coverage, resolve or reject threads with reasons; if another reviewed fix is needed, withdraw if requested or queued (Mergify: loopzero merge --cancel; GitHub merge queue: Remove from queue on the PR), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
-        } else if (b.lane >= 3) {
+        if (b.conflictOutcome === 'changes' || (b.round >= 3 && !b.conflictUsed && b.ordinaryApprovedAt === null)) {
+          const reason = b.conflictUsed ? 'Conflict delta requested changes. Review budget exhausted.' : 'Ordinary budget spent.';
+          out.textContent = 'Outcome: ' + reason + ' If this head still has coverage, resolve or reject findings with reasons and finish on this PR. ' +
+            'If another reviewed change is needed, withdraw the PR if requested or queued (Mergify: loopzero merge --cancel, GitHub merge queue: Remove from queue on the PR), ' +
+            'confirm removal, close the exhausted PR, then run loopzero pr on the same branch.';
+        } else if (b.lane === NO_REVIEWER) {
           out.textContent = 'Outcome: Exit 4 (no reviewer). Restore a configured reviewer and retry, or report the blocker.';
         } else if (b.conflictOutcome === 'approved' || (b.ordinaryApprovedAt !== null && !b.conflictUsed)) {
           out.textContent = delta2Approved && !b.conflictUsed
@@ -1826,7 +1824,7 @@
           const b = state.budget;
           if (b.conflictUsed && b.conflictOutcome === null) {
             b.conflictOutcome = 'changes';
-            b.log.push('Conflict delta requested changes (exit 5) → budget exhausted; resolve/reject on covered head, or withdraw if requested or queued (Mergify: loopzero merge --cancel; GitHub merge queue: Remove from queue on the PR), confirm removal, close the exhausted PR, then run loopzero pr on the same branch.');
+            b.log.push('Conflict delta requested changes (exit 5).');
           } else if (!b.conflictUsed && b.ordinaryApprovedAt === null && b.round < 3) {
             const label = ['Primary', 'Delta 1', 'Delta 2'][b.round];
             b.round += 1;
@@ -1838,19 +1836,15 @@
           const hasOpen = b.conflictUsed
             ? b.conflictOutcome === null
             : (b.ordinaryApprovedAt === null && b.round < 3);
-          if (hasOpen && b.lane < 3) {
+          if (hasOpen && b.lane < NO_REVIEWER) {
             b.lane += 1;
-            const msgs = [
-              '',
-              'No verdict (tool/login error) → 0 budget spent; trying next eligible independent family.',
-              'No verdict (all independent families unavailable) → 0 budget spent; trying fresh same-family fallback (disclosed).',
-              'No verdict on fallback → 0 budget spent; no reviewer available (exit 4).'
-            ];
-            b.log.push(msgs[b.lane]);
+            b.log.push(b.lane === NO_REVIEWER
+              ? 'No verdict on fallback → 0 budget spent. No reviewer available (exit 4).'
+              : 'No verdict from Claude → 0 budget spent. Trying a fresh Codex session with same-family disclosure.');
           }
         } else if (action === 'b-conflict') {
           const b = state.budget;
-          if (b.ordinaryApprovedAt === 2 && !b.conflictUsed && b.lane < 3) {
+          if (b.ordinaryApprovedAt === 2 && !b.conflictUsed && b.lane < NO_REVIEWER) {
             b.conflictUsed = true;
             b.conflictOutcome = null;
             b.lane = 0;
