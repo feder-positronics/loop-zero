@@ -92,6 +92,10 @@ def _argv(bin_dir: Path, name: str) -> list[str]:
     return (bin_dir / f"{name}.argv").read_text().split("\0")[:-1]
 
 
+def _flag(argv: list[str], name: str) -> str:
+    return argv[argv.index(name) + 1]
+
+
 @pytest.fixture(autouse=True)
 def fake_bwrap(fake_tool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
@@ -371,26 +375,17 @@ def test_claude_approve(
     assert result.model == "claude-sonnet-4-6" and result.effort == "medium" and result.duration_s is not None
     assert json.loads(result.raw)["structured_output"] == APPROVE
     argv = _argv(fake_bin, "claude")
-    assert argv[argv.index("--model") + 1] == "opus"
-    assert argv[argv.index("--effort") + 1] == "medium"
-    assert "--no-session-persistence" in argv
-    assert argv[argv.index("--setting-sources") + 1] == ""
-    assert "--strict-mcp-config" in argv and "--restricted" in argv
-    assert argv[argv.index("--settings") + 1] == '{"includeGitInstructions":false}'
-    assert argv[argv.index("--disallowedTools") + 1] == (
-        "Write,Edit,Bash,NotebookEdit,WebFetch,WebSearch"
-    )
+    assert (_flag(argv, "--model"), _flag(argv, "--effort"), _flag(argv, "--setting-sources"),
+            _flag(argv, "--settings"), _flag(argv, "--disallowedTools")) == (
+        "opus", "medium", "", '{"includeGitInstructions":false}', "Write,Edit,Bash,NotebookEdit,WebFetch,WebSearch")
+    assert all(flag in argv for flag in ("--no-session-persistence", "--strict-mcp-config", "--restricted"))
     assert "sk-secret" not in result.raw
     sandbox_argv = bwrap_argv(fake_bwrap)
     options = sandbox_argv[: sandbox_argv.index("--")]
-    assert "--share-net" in options
-    assert (str(tmp_path.resolve()), str(tmp_path.resolve())) in _pairs(options, "--ro-bind")
-    assert _pairs(options, "--ro-bind-try") == [(str(allowed.resolve()),) * 2]
-    assert _pairs(options, "--bind")[0][1] == SANDBOX_HOME
+    assert "--share-net" in options and "--clearenv" not in sandbox_argv
+    assert (str(tmp_path.resolve()),) * 2 in _pairs(options, "--ro-bind") and resolver_bind() in _pairs(sandbox_argv, "--ro-bind")
+    assert _pairs(options, "--ro-bind-try") == [(str(allowed.resolve()),) * 2] and _pairs(options, "--bind")[0][1] == SANDBOX_HOME
     assert "sk-secret" not in sandbox_argv and "ANTHROPIC_API_KEY" not in sandbox_argv
-    assert "--clearenv" not in sandbox_argv
-
-    assert resolver_bind() in _pairs(sandbox_argv, "--ro-bind")
 
 
 @pytest.mark.parametrize("credential", [None, ""])
@@ -597,6 +592,9 @@ def test_review_rejects_credentials_in_decoded_findings(monkeypatch, family, key
     with pytest.raises(RunnerBadOutput, match="contains a forwarded credential") as exc:
         runners.parse_review(json.loads(raw), family=family, head="a" * 40, kind="primary", raw=raw)
     assert credential not in str(exc.value) and "\\u0073" not in str(exc.value)
+    with pytest.raises(runners.RunnerMalformedOutput) as caught:
+        runners.parse_review({}, family=family, head="a" * 40, kind="primary", raw=credential)
+    assert caught.value.tail == "[REDACTED]"
 
 
 @pytest.mark.parametrize("exit_code", [0, 1])
@@ -968,26 +966,20 @@ def test_codex_approve(repo, fake_bin, tmp_path, fake_bwrap, monkeypatch):
     assert result.model == "gpt-5.6-luna" and result.effort == "high"
     assert result.duration_s is not None
     argv = _argv(fake_bin, "codex")
-    assert argv[argv.index("-m") + 1] == "gpt-5.6-luna"
-    assert "model_reasoning_effort=high" in argv
     # Codex's inner bwrap cannot nest inside loop-zero's; the outer sandbox bounds it.
-    assert argv[argv.index("--sandbox") + 1] == "danger-full-access"
-    assert "--ignore-user-config" not in argv
-    assert argv[argv.index("--cd") + 1] == str(repo.resolve()) and "--ephemeral" not in argv
-    assert "mcp_servers={}" in argv
-    assert "project_doc_max_bytes=0" in argv and not any(a.startswith("skills.") for a in argv)
-    assert argv[-1] == "-"
+    assert (_flag(argv, "-m"), _flag(argv, "--sandbox"), _flag(argv, "--cd"), argv[-1]) == (
+        "gpt-5.6-luna", "danger-full-access", str(repo.resolve()), "-")
+    assert all(flag in argv for flag in ("model_reasoning_effort=high", "mcp_servers={}", "project_doc_max_bytes=0"))
+    assert "--ignore-user-config" not in argv and "--ephemeral" not in argv and not any(a.startswith("skills.") for a in argv)
     isolated = (fake_bin / "codex.home").read_text()
-    assert isolated != str(configured) and "loopzero-review-home-" in isolated
-    assert not (fake_bin / "codex.config").exists()
+    assert isolated != str(configured) and "loopzero-review-home-" in isolated and not (fake_bin / "codex.config").exists()
     sandbox_argv = bwrap_argv(fake_bwrap)
     writable = _pairs(sandbox_argv, "--bind")
     auth_bind = (str((configured / "auth.json").resolve()), f"{SANDBOX_HOME}/.codex/auth.json")
-    assert auth_bind in writable
-    assert all(dst in (SANDBOX_HOME, auth_bind[1]) for _, dst in writable)
+    assert auth_bind in writable and all(dst in (SANDBOX_HOME, auth_bind[1]) for _, dst in writable)
     command = sandbox_argv[sandbox_argv.index("--") + 1 :]
-    assert command[command.index("--output-schema") + 1] == f"{SANDBOX_HOME}/schema.json"
-    assert command[command.index("--output-last-message") + 1] == f"{SANDBOX_HOME}/last.json"
+    assert (_flag(command, "--output-schema"), _flag(command, "--output-last-message")) == (
+        f"{SANDBOX_HOME}/schema.json", f"{SANDBOX_HOME}/last.json")
 
 
 def test_review_startup_errors(tmp_path: Path) -> None:
@@ -1253,17 +1245,5 @@ runners.review_with(family, cwd=Path.cwd(), head="a" * 40, kind="primary",
 
         concurrent, concurrent_home, concurrent_pid = start_review()
         terminate_review(*start_review())
-        assert concurrent.poll() is None
-        assert running(concurrent_pid)
-        assert concurrent_home.is_dir()
-        assert marker.read_text() == "keep"
+        assert concurrent.poll() is None and running(concurrent_pid) and concurrent_home.is_dir() and marker.read_text() == "keep"
         terminate_review(concurrent, concurrent_home, concurrent_pid)
-
-
-@pytest.mark.parametrize(("family", "env"), [("claude", "ANTHROPIC_API_KEY"), ("codex", "OPENAI_API_KEY")])
-def test_invalid_review_diagnostic_redacts_forwarded_key(monkeypatch, family, env):
-    key = "synthetic-forwarded-key"
-    monkeypatch.setenv(env, key)
-    with pytest.raises(runners.RunnerMalformedOutput) as caught:
-        runners.parse_review({}, family=family, head="a" * 40, kind="primary", raw=key)
-    assert caught.value.tail == "[REDACTED]"

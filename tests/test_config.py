@@ -113,7 +113,7 @@ def test_trusted_load_applies_defaults_with_object_replacement_disabled(git_repo
       for options, selected in [({}, "squash"), ({"merge": "squash"}, "squash"), ({"merge": "queue"}, "queue")]),
     *((MINIMAL + table("checks", ro_paths=[path]), "must not expose")
       for path in ("/", "/home", "/root", "/run", "/var/run", "/proc/1", "/dev", "/sys/fs", "/tmp/../run")),
-    *((MINIMAL + table("checks", scratch=[path]), "scratch entries must be relative") for path in ("../x", "/abs")),
+    *((MINIMAL + table("checks", scratch=[path]), "scratch entries must be relative") for path in ("../x", "/abs", "./")),
     *((MINIMAL + table("checks.env", **{key: "/x"}), f"must not override {key}") for key in ("PATH", "HOME")),
 ])
 def test_invalid_content(tmp_path, text, message):
@@ -125,7 +125,8 @@ def test_invalid_content(tmp_path, text, message):
 
 def test_ro_path_boundary(tmp_path):
     paths = ("/home/me/.local/bin", "/opt/tool", "/srv/cache<2026>/uv")
-    assert config.load(write(tmp_path, MINIMAL + table("checks", ro_paths=paths))).sandbox_ro == paths
+    loaded = config.load(write(tmp_path, MINIMAL + table("checks", ro_paths=paths, scratch=["./.venv"])))
+    assert loaded.sandbox_ro == paths and loaded.scratch == ("./.venv",)
 
 
 def test_base_fetch_failure_retains_redacted_git_diagnostic(tmp_path, monkeypatch):

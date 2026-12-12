@@ -147,11 +147,15 @@ _HTTP_STATUS_RE = re.compile(r"^HTTP/\S+\s+(\d{3})(?:\s+(.*))?$", re.IGNORECASE)
 _READINESS_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.([0-9]+))?"
                                   r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 _HTTP_DATE = re.compile(r"[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT")
+_INT_RE = re.compile(r"[0-9]{1,18}")
 
 
 @contextmanager
-def bounded_reads(deadline: float, token: str | None = "", *, retry: bool = False, check_on_exit: bool = True):
+def bounded_reads(deadline: float | None, token: str | None = "", *, retry: bool = False, check_on_exit: bool = True):
     """Share a monotonic budget across reads, including any retries."""
+    if deadline is None:
+        yield
+        return
     previous = _read_scope.get()
     deadline = min(previous[0], deadline) if previous else deadline
     with _read_scope.set((deadline, token, retry)):
@@ -333,7 +337,7 @@ def _retry_pause(delay: float | None, limit: float, *, scoped: bool = True) -> b
 
 def retry_after(value: str) -> float | None:
     with suppress(OverflowError, OSError, ValueError):
-        if re.fullmatch(r"[0-9]{1,18}", value):
+        if _INT_RE.fullmatch(value):
             return float(value)
         date = parsedate_to_datetime(value)
         return max(0.0, date.timestamp() - time.time()) if date.tzinfo is not None else None
@@ -437,7 +441,7 @@ def _gh(*args: str, timeout: float = 120,
     confirmed_limit = rate_limited and status in {"200", "403", "429"}
     reset = headers.get("x-ratelimit-reset", "")
     rate_reset = int(reset) if (confirmed_limit and headers.get("x-ratelimit-remaining") == "0"
-                                and re.fullmatch(r"[0-9]{1,18}", reset)) else None
+                                and _INT_RE.fullmatch(reset)) else None
     raise error(error_command, detail, token=selected, guidance=guidance,
                 confirmed_rate_limit=confirmed_limit, rate_reset=rate_reset)
 
@@ -445,9 +449,9 @@ def _gh(*args: str, timeout: float = 120,
 def _rest_rate_limit(headers: dict[str, str]) -> str:
     resource = headers.get("x-ratelimit-resource", "")
     remaining_value = headers.get("x-ratelimit-remaining", "")
-    remaining = int(remaining_value) if re.fullmatch(r"[0-9]{1,18}", remaining_value) else None
+    remaining = int(remaining_value) if _INT_RE.fullmatch(remaining_value) else None
     retry_after = headers.get("retry-after", "")
-    retry_seconds = re.fullmatch(r"[0-9]{1,18}", retry_after)
+    retry_seconds = _INT_RE.fullmatch(retry_after)
     retry_date = _HTTP_DATE.fullmatch(retry_after)
     reset = ""
     with suppress(OverflowError, OSError, ValueError):
@@ -598,12 +602,11 @@ def pr_from_rest(data: object) -> PR:
     try:
         if not isinstance(data, dict):
             raise TypeError("PR detail is not an object")
-        number = data["number"]
-        head, base = data["head"], data["base"]
+        number, head, base = data["number"], data["head"], data["base"]
         url, head_sha, base_ref = data["html_url"], head["sha"], base["ref"]
-        state, merged, draft = data["state"], data["merged"], data["draft"]
-        mergeable = data["mergeable"]
-        merge_state = data["mergeable_state"]
+        state, merged, draft, mergeable, merge_state = (
+            data["state"], data["merged"], data["draft"], data["mergeable"], data["mergeable_state"],
+        )
         if (type(number) is not int or number < 1 or state not in {"open", "closed"}
                 or type(merged) is not bool or type(draft) is not bool
                 or (mergeable is not None and type(mergeable) is not bool)
@@ -856,8 +859,7 @@ def _review_settings_lines(result: ReviewResult, *, include_configured: bool) ->
     for index, call in enumerate(review_settings(result), 1):
         request, reported = call["requested"], call["reported"]
         if result.family == "codex":
-            request, reported = ({key: value if runners._identifier(value, 128 if key == "model" else 32) else None
-                                  for key, value in settings.items()} for settings in (request, reported))
+            request, reported = runners._codex_settings(request), runners._codex_settings(reported)
         fields = [("requested", request), ("CLI-reported", reported)]
         if include_configured:
             fields.append(("configured", call["configured"]))
@@ -957,16 +959,8 @@ def review_payloads(repo: str, number: int, head_sha: str, result: ReviewResult,
 
 
 def post_review(
-    repo: str,
-    number: int,
-    head_sha: str,
-    result: ReviewResult,
-    body_prefix: str = "",
-    pr: PR | None = None,
-    token: str | None = None,
-    *,
-    publisher: str | None = None,
-    base: str | None = None,
+    repo: str, number: int, head_sha: str, result: ReviewResult, body_prefix: str = "",
+    pr: PR | None = None, token: str | None = None, *, publisher: str | None = None, base: str | None = None,
 ) -> None:
     """Post `result` as a PR review on `head_sha`, one inline comment per finding.
 
@@ -1220,13 +1214,8 @@ def readiness_timestamp(value: object) -> ReadinessTimestamp | None:
 
 
 def _check_signals(
-    repo: str,
-    head_sha: str,
-    review_at: ReadinessTimestamp | None = None,
-    review_grace: bool = False,
-    required_ci: tuple[str, ...] = (),
-    stale_verdict_grace: bool = False,
-    *, workflow_wait: bool = False,
+    repo: str, head_sha: str, review_at: ReadinessTimestamp | None = None, review_grace: bool = False,
+    required_ci: tuple[str, ...] = (), stale_verdict_grace: bool = False, *, workflow_wait: bool = False,
 ) -> tuple[dict[str, str], tuple[str, ...], tuple[str, ...], bool]:
     signals: dict[str, list[tuple[str, ReadinessTimestamp | None]]] = {}
     latest_runs: dict[tuple[str, int | None, tuple[str, int | None]], dict] = {}
@@ -1348,17 +1337,10 @@ def mergeability_blocker(pr: PR) -> str | None:
 
 
 def readiness(
-    repo: str,
-    pr: PR,
-    base_branch: str,
-    required_ci: tuple[str, ...],
-    reviewed_head: str | None,
-    *, allow_behind: bool = False, ancestor_review: bool = False,
-    review_at: ReadinessTimestamp | None = None,
-    review_grace: bool = False,
-    workflow_wait: bool = False,
-    stale_verdict_grace: bool = False, review_blocker: str | None = None,
-    publishers: tuple[str, ...],
+    repo: str, pr: PR, base_branch: str, required_ci: tuple[str, ...], reviewed_head: str | None,
+    *, allow_behind: bool = False, ancestor_review: bool = False, review_at: ReadinessTimestamp | None = None,
+    review_grace: bool = False, workflow_wait: bool = False, stale_verdict_grace: bool = False,
+    review_blocker: str | None = None, publishers: tuple[str, ...],
 ) -> Readiness:
     """Decide whether `pr` may be marked ready / merged. Never raises on policy failures."""
     reasons = list(filter(None, (

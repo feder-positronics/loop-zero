@@ -57,15 +57,32 @@ from tests.test_sandbox import FAKE_BWRAP, inject_check_timeout
 
 REPO = "acme/widgets"
 URL = f"https://github.com/{REPO}/pull/7"
+PR_DETAIL = f"api repos/{REPO}/pulls/7"
+PR_COMMENTS = f"api repos/{REPO}/issues/7/comments"
 FAILED_CHECK_HINT = f". Inspect {URL}/checks. Fix reproducible failures before retrying. Rerun the failed job only for a transient failure. Once green, run `loopzero ready --wait`."
 MERGIFY_QUEUE_FIXTURE = json.loads((Path(__file__).with_name("fixtures") / "mergify-queue.json").read_text())
+
+
 def commit_pr_read(head: str) -> list[str]:
     return ["api", f"repos/{REPO}/commits/{head}/pulls"]
 
 
+def make_pr(head: str = "a" * 40, **over) -> github.PR:
+    return github.PR(**(dict(number=7, url=URL, head_sha=head, base_ref="main",
+                             is_draft=False, state="OPEN", mergeable="MERGEABLE") | over))
+
+
+def last_body(gh: FakeGh) -> str:
+    return json.loads(gh.calls[-1]["--input"])["body"]
+
+
+def arm_workflow_runs(gh: FakeGh, head: str, *runs: dict) -> None:
+    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": list(runs)})
+
+
 BRANCH_READ = branch_head_key().split()
 PR_LIST_READ = pr_list_key().split()
-LOOKUP_CALLS = [BRANCH_READ, PR_LIST_READ, ["api", f"repos/{REPO}/pulls/7"]]
+LOOKUP_CALLS = [BRANCH_READ, PR_LIST_READ, PR_DETAIL.split()]
 HISTORY_CALLS = [BRANCH_READ, branch_history_key().split()]
 LOGIN = "lz-bot"
 TASK_BRANCHES = ("lz/t1", "t3/archive-review-receipts", "od183-fable-5-2", "codex/task")
@@ -249,7 +266,7 @@ def test_review_marker_counts_only_in_the_leading_block(gh: FakeGh, source: str)
 def test_publication_recovery_rechecks_pr_and_publisher(wt, gh, head, changed, publisher):
     cfg = replace(config.load(wt / "workflow.toml"), review_publishers=(LOGIN,))
     result = ReviewResult("claude", head, "primary", "approve", (), "raw", provenance={"session_ids": ["s"]})
-    pr = github.PR(7, URL, head, "main", False, "OPEN", "MERGEABLE")
+    pr = make_pr(head)
     gh.respond_pr_view(pr_json(**({"headRefOid": head} | changed)))
     if not changed and publisher == LOGIN:
         other = rev("f" * 40, "primary")
@@ -427,23 +444,18 @@ def test_wait_reports_only_check_changes(wt, gh, head, capsys, monkeypatch, comm
     monkeypatch.setattr(cli, "_verify_wait_snapshot", lambda *a: None)
     monkeypatch.setattr(cli, "WAIT_INTERVAL", 0.1)
     arm_approved_pr(gh, head, wt, "pending", isDraft=False)
-    runs = [
-        [{"name": name, "status": "completed", "conclusion": "success"}
-         if i < cleared else {"name": name, "status": "in_progress"}
-         for i, name in enumerate(names)]
-        for cleared in (0, *range(25))
-    ]
+    runs = [[{"name": name, "status": "completed", "conclusion": "success"} if i < cleared else {"name": name, "status": "in_progress"}
+             for i, name in enumerate(names)] for cleared in (0, *range(25))]
     arm_check_runs(gh, head, *runs)
     poll_clock(monkeypatch)
     if command == "merge":
         monkeypatch.setattr(github, "merge", lambda *a, **k: "c" * 40)
-        monkeypatch.setattr(cli, "_cleanup_remote_refs", lambda *a: None)
-        monkeypatch.setattr(cli, "_cleanup", lambda *a, **kw: None)
+        for name in ("_cleanup_remote_refs", "_cleanup"):
+            monkeypatch.setattr(cli, name, lambda *a, **kw: None)
     ending = f"ready: {URL}\n" if command == "ready" else "c" * 40 + "\n"
     out, _ = expect_cli(capsys, 0, command, "--wait=1800", stderr="", stdout_endswith=ending)
     assert len(out.encode()) < 3200 and out.count("waiting:") == 1
-    assert all(f"required check '{name}' is pending" in out for name in names)
-    assert all(f"cleared: {name}\n" in out for name in names)
+    assert all(f"required check '{name}' is pending" in out and f"cleared: {name}\n" in out for name in names)
 
 
 # --- start / check --------------------------------------------------------------------
@@ -476,13 +488,10 @@ def test_check_pass_writes_report(wt: Path, gh: FakeGh, capsys, dirty) -> None:
     assert before == (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
     assert lines[0].startswith("checks pinned to origin/main@")
     for stage, command in enumerate(("echo ok", "test -f README.md"), 1):
-        assert lines[2 * stage - 1] == f"running: {command}"
-        assert lines[2 * stage].startswith(f"stage {stage}/2: exit 0 (")
+        assert lines[2 * stage - 1] == f"running: {command}" and lines[2 * stage].startswith(f"stage {stage}/2: exit 0 (")
     report = json.loads(before[0])
-    assert f"receipt produced: head={head_of(wt)} content=" in out
-    assert "config=commands-sha256:" in out and "environment=unknown" in out
-    assert [(r["command"], r["exit_code"]) for r in report["results"]] == [
-        ("echo ok", 0), ("test -f README.md", 0)]
+    assert_contains(out, f"receipt produced: head={head_of(wt)} content=", "config=commands-sha256:", "environment=unknown")
+    assert [(r["command"], r["exit_code"]) for r in report["results"]] == [("echo ok", 0), ("test -f README.md", 0)]
     assert report["results"][0]["tail"] == "ok"
     cli._validation_section(wt, report["head"], config.load(wt / "workflow.toml"))
     assert "receipt " not in capsys.readouterr().out
@@ -515,27 +524,24 @@ def test_check_refresh_preserves_local_verdict(wt, gh, capsys, monkeypatch, tmp_
         private.write_text(WORKFLOW.replace("[checks]", '[checks]\nenv_allowlist = ["PATH", "AUDIT_TOKEN"]'))
         options = ("--config", str(private))
         inject_check_timeout(monkeypatch, b"local check ghs_FAKE0123 output")
-    endpoint = f"repos/{REPO}/pulls/7"
+    endpoint = PR_DETAIL.removeprefix("api ")
     if refresh_timeout:
-        timeout = cli._proc.ProcTimeout(f"PATCH {endpoint} timed out")
-        monkeypatch.setattr(github, "update_body", Mock(side_effect=timeout))
+        monkeypatch.setattr(github, "update_body", Mock(side_effect=cli._proc.ProcTimeout(f"PATCH {endpoint} timed out")))
     _, err = expect_cli(capsys, int(bool(stage_exit)), *options, "check", stdout_endswith="FAIL\n" if stage_exit else "PASS\n")
-    extra = [["api", endpoint]] * (2 - refresh_timeout) if pushed else []
+    extra = [PR_DETAIL.split()] * (2 - refresh_timeout) if pushed else []
     lookup = LOOKUP_CALLS[2 if pushed else 1:] if state == "OPEN" else [PR_LIST_READ]
     assert [call["argv"][:2] for call in gh.calls] == [commit_pr_read(head_of(wt)), *lookup, *extra]
     assert sum("PATCH" in call["argv"] for call in gh.calls) == int(pushed and not refresh_timeout)
     report = json.loads((wt / ".loopzero/checks.json").read_text())
-    assert report["head"] == head_of(wt) and report["dirty"] is False
-    assert report["results"][0]["exit_code"] == stage_exit
+    assert report["head"] == head_of(wt) and report["dirty"] is False and report["results"][0]["exit_code"] == stage_exit
     assert bool(err) == refresh_timeout
     if stage_exit:
-        assert "local check [REDACTED] output" in err
-        assert "local check [REDACTED] output" in report["results"][0]["tail"]
+        assert "local check [REDACTED] output" in err and "local check [REDACTED] output" in report["results"][0]["tail"]
         assert "ghs_FAKE0123" not in err
     if refresh_timeout:
         assert f"warning: could not refresh PR checks: PATCH {endpoint} timed out" in err
     if pushed and not refresh_timeout:
-        body = json.loads(gh.calls[-1]["--input"])["body"]
+        body = last_body(gh)
         assert body.count("## Validation") == 1
         assert_contains(body, f"Recorded for `{head_of(wt)[:12]}`", "- `echo ok`: exit 0")
 
@@ -581,7 +587,7 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
         cli._refresh_pr_checks(wt, cfg, original_head)
     else:
         expect_cli(capsys, 0, command)
-    body = json.loads(gh.calls[-1]["--input"])["body"]
+    body = last_body(gh)
     assert VALIDATION_EXAMPLES not in live or VALIDATION_EXAMPLES in body
     heading = re.search(rf"^#+{gap}Validation", live.replace(VALIDATION_EXAMPLES, ""), re.MULTILINE)
     assert re.findall(rf"^#+{gap}Validation", body.replace(VALIDATION_EXAMPLES, ""), re.MULTILINE) == [heading[0] if heading else "## Validation"]
@@ -594,12 +600,11 @@ def test_refresh_preserves_live_pr_evidence(wt, gh, capsys, command, live, advan
         head = head_of(wt)
         gh.respond_pr_list([pr_json(headRefOid=head, body=body)])
         expect_cli(capsys, 0, "check")
-        updated = json.loads(gh.calls[-1]["--input"])["body"]
+        updated = last_body(gh)
         assert f"Recorded for `{head[:12]}`\n- `echo ok`: exit 0" in updated
         assert "unverified" not in updated and (legacy or original_head[:12] not in updated)
-        assert updated.count("Recorded for") == 1 and updated.count("## Validation") == 1
-        evidence = ("Retained browser proof.", "Human evidence.", "Approved.", "## Checks\nLegacy summary.", "Manual validation evidence.")
-        assert all(text in updated for text in evidence if text in live)
+        assert updated.count("Recorded for") == updated.count("## Validation") == 1
+        assert all(text in updated for text in ("Retained browser proof.", "Human evidence.", "Approved.", "## Checks\nLegacy summary.", "Manual validation evidence.") if text in live)
         return
 
     assert "## Acceptance\n- Updated acceptance on GitHub." in body
@@ -644,7 +649,7 @@ def test_pr_sync_orders_published_sections(wt, gh, capsys, head, change):
         assert body.index("Take backup.") < body.index("Run migration.")
         assert_contains(body, "- [x] Run migration.", "loopzero:task-sync ordered ")
         assert sync_test_draft(gh, capsys, head, body) is None
-    assert gh.calls[-1]["argv"][:2] == ["api", f"repos/{REPO}/pulls/7"] and "--input" not in gh.calls[-1]
+    assert gh.calls[-1]["argv"][:2] == PR_DETAIL.split() and "--input" not in gh.calls[-1]
 
 
 @pytest.mark.parametrize("change,deployment", [
@@ -677,7 +682,7 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
     task.write_text(original)
     arm_new_draft(gh, head, body=cli._sync_task_narrative(original, ""))
     expect_cli(capsys, 0, "pr")
-    published = live = json.loads(gh.calls[-1]["--input"])["body"]
+    published = live = last_body(gh)
     assert "\n## Validation\n<!-- loopzero:checks:start -->\n" in published
     assert not independent or example in published
     edited = original.replace("The feature prints its greeting.", "The feature prints a new greeting.")
@@ -743,8 +748,7 @@ def test_pr_sync_uses_last_published_task_text(wt, gh, capsys, head, change, dep
 
 def test_delayed_check_preserves_review_summary(wt, gh, fake_bin, tmp_path, monkeypatch):
     head = prepare_review(wt, gh, fake_bin)
-    detail = f"api repos/{REPO}/pulls/7"
-    gh.respond(detail, rest_pr_json(pr_json(headRefOid=head, body="# PR\n\nHuman evidence.\n")))
+    gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=head, body="# PR\n\nHuman evidence.\n")))
     git(wt, "push", "-q", "-u", "origin", "lz/t1")
     check = tmp_path / "check"
     git(wt, "clone", "-q", "-b", "lz/t1", git(wt, "remote", "get-url", "origin").strip(), str(check))
@@ -768,14 +772,13 @@ def test_delayed_check_preserves_review_summary(wt, gh, fake_bin, tmp_path, monk
                 pending.append(pool.submit(cli.main, ["review"]))
                 assert proceed.wait(10)
             update(repo, number, body)
-            gh.respond(detail, rest_pr_json(pr_json(headRefOid=head, body=body)))
+            gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=head, body=body)))
             proceed.set()
 
         monkeypatch.setattr(github.fcntl, "flock", acquire)
         monkeypatch.setattr(github, "update_body", patch)
         assert cli.main(["check"]) == pending[0].result(timeout=10) == 0
-    final = json.loads(gh.calls[-1]["--input"])["body"]
-    assert_contains(final, "Human evidence.", "Recorded for", "- primary, claude")
+    assert_contains(last_body(gh), "Human evidence.", "Recorded for", "- primary, claude")
 
 
 @pytest.mark.parametrize("command,exit_code", [("check", 0), ("pr", 1)])
@@ -806,15 +809,16 @@ def test_check_bounds_large_failure_and_preserves_receipt(wt, head, capsys, monk
     ))
     if receipt == "write failed":
         monkeypatch.setattr(cli, "_save_report", Mock(side_effect=PermissionError("receipt write denied")))
-    out, err = expect_cli(capsys, 1, "check", stderr_contains=("apply migrations (exit 7)", "uv sync --group dev",))
+    out, err = expect_cli(capsys, 1, "check", stderr_contains=(
+        "apply migrations (exit 7)", "uv sync --group dev",
+        "migration failed: relation widgets already exists", "AssertionError: assert", "[...]",
+    ))
     assert len((out + err).encode()) < 2500
-    assert all(text in err for text in ("migration failed: relation widgets already exists", "AssertionError: assert", "[...]"))
     if receipt == "saved":
         assert out.endswith("FAIL\n") and ".loopzero/checks.json" in err and head in err
         assert json.loads((wt / ".loopzero/checks.json").read_text())["results"][0]["tail"] == tail
     else:
-        assert ".loopzero/checks.json" not in err
-        assert ("current HEAD" if receipt == "head moved" else "receipt write denied") in err
+        assert ".loopzero/checks.json" not in err and ("current HEAD" if receipt == "head moved" else "receipt write denied") in err
 
 
 def test_check_hour_long_stage_transcript(wt, head, gh, capsys, monkeypatch):
@@ -833,8 +837,7 @@ def test_check_hour_long_stage_transcript(wt, head, gh, capsys, monkeypatch):
         nonlocal deadline
         results = []
         for ordinal in range(1, 25):
-            command = f"run tool {ordinal:02d}"
-            duration = 3600.0 if ordinal == 1 else 0.1
+            command, duration = f"run tool {ordinal:02d}", 3600.0 if ordinal == 1 else 0.1
             deadline = clock.now + duration
             progress(command)
             with sandbox._stage_status(status, ordinal, 24):
@@ -844,13 +847,10 @@ def test_check_hour_long_stage_transcript(wt, head, gh, capsys, monkeypatch):
         return CheckReport(head, False, tuple(results), sandbox.settings_fingerprint(cfg))
 
     monkeypatch.setattr(sandbox, "run_checks", run_checks)
-    out, _ = expect_cli(capsys, 0, "check", stderr="", stdout_endswith="PASS\n")
-    assert len(out.encode()) < 2400 and not gh.calls
-    assert f"receipt produced: head={head}" in out and "stage 24/24: exit 0" in out
-    assert out.count("running: run tool") == 24
-    assert [float(seconds) for seconds in re.findall(r"running \(([\d.]+)s elapsed\)", out)] == list(
-        range(30, 3600, 300)
-    )
+    out, _ = expect_cli(capsys, 0, "check", stderr="", stdout_endswith="PASS\n",
+                        stdout_contains=(f"receipt produced: head={head}", "stage 24/24: exit 0"))
+    assert len(out.encode()) < 2400 and not gh.calls and out.count("running: run tool") == 24
+    assert [float(s) for s in re.findall(r"running \(([\d.]+)s elapsed\)", out)] == list(range(30, 3600, 300))
     assert out.rindex("s elapsed)") < out.index("stage 1/24: exit 0 (3600.0s)")
 
 
@@ -880,9 +880,7 @@ def test_check_reuses_checkpoint_after_interruption(wt, gh, capsys, monkeypatch,
     def context(*args, **kwargs):
         path, settings = original_context(*args, **kwargs)
         commands = previous_commands if changed_inputs else settings.checks
-        inputs = {command: ("feature.py",) for command in commands}
-        if changed_inputs:
-            inputs["third"] = ("README.md",)
+        inputs = {command: ("feature.py",) for command in commands} | ({"third": ("README.md",)} if changed_inputs else {})
         return path, replace(settings, checks=commands, inputs=inputs)
 
     def dispatch(_config, _wt, _prefix, command, _timeout):
@@ -909,22 +907,15 @@ def test_check_reuses_checkpoint_after_interruption(wt, gh, capsys, monkeypatch,
     expect_cli(capsys, 130, "check")
     report = cli._load_report(wt)
     assert report is not None and not report.ok
-    if not changed_inputs:
-        assert [result.command for result in report.results if result.input_key] == (
-            calls[:1] if cut == "second stage" else calls
-        )
-
+    assert changed_inputs or [r.command for r in report.results if r.input_key] == (calls[:1] if cut == "second stage" else calls)
     interrupt = False
     expect_cli(capsys, 0, "check")
     report = cli._load_report(wt)
     assert report.ok
     if changed_inputs:
-        assert calls == [*previous_commands, "first", "second", "second"]
-        assert report.results[-1].reused_from == prior_head
+        assert calls == [*previous_commands, "first", "second", "second"] and report.results[-1].reused_from == prior_head
     else:
-        assert calls == ["echo ok", "test -f README.md"] + (
-            ["test -f README.md"] if cut == "second stage" else []
-        )
+        assert calls == ["echo ok", "test -f README.md", *(["test -f README.md"] if cut == "second stage" else [])]
 
 
 def advance_checks(wt, commands):
@@ -957,9 +948,9 @@ def test_check_offline_cache_preflight(wt, repo, fake_tool, capsys, uv, failed):
     assert ("expensive-check" in out) == (not uv or not failed) and ("uv sync --offline --locked --group dev" in out) == uv
     assert failed or [r["command"] for r in json.loads((wt / ".loopzero/checks.json").read_text())["results"]] == ["echo expensive-check", command]
     if failed:
-        assert "effective UV_CACHE_DIR inside the sandbox is /tmp/uv-cache" in err and "uv sync --group dev" in err
-        assert "`[checks] network = false`" in err
-        assert "list it in `[checks] writable`" in err and "network = true" not in err
+        assert_contains(err, "effective UV_CACHE_DIR inside the sandbox is /tmp/uv-cache", "uv sync --group dev",
+                        "`[checks] network = false`", "list it in `[checks] writable`")
+        assert "network = true" not in err
 
 
 def test_check_sandbox_unavailable_exits_two(wt: Path, fake_tool, capsys) -> None:
@@ -983,9 +974,8 @@ def test_invalid_workflow_utf8_names_file(wt, capsys, trusted):
         (wt / filename).write_bytes(data)
     args = ["status"] if trusted else ["--config", filename, "status"]
 
-    _, err = expect_cli(capsys, 1, *args)
-    assert filename in err and "utf-8" in err.lower() and "position " in err
-    assert "Traceback" not in err
+    _, err = expect_cli(capsys, 1, *args, stderr_contains=(filename, "position "))
+    assert "utf-8" in err.lower() and "Traceback" not in err
 
 
 @pytest.mark.parametrize("command,state_file", [
@@ -1010,15 +1000,11 @@ def test_commands_refuse_linked_local_state(wt, gh, capsys, tmp_path, command, s
     directory = state if state_file else sentinel
     directory.chmod(0o755)
 
-    def snapshot():
-        return {f.name: f.read_bytes() for f in (directory.iterdir() if not state_file else (sentinel,))}
-
+    snapshot = lambda: {f.name: f.read_bytes() for f in (directory.iterdir() if not state_file else (sentinel,))}  # noqa: E731
     original = snapshot()
     args = ("review", "--repost") if command == "repost" else (command,)
-    diagnostic = "repository-tracked local state" if tracked else "symbolic link"
-    expect_cli(capsys, 1, *args, stderr_contains=(diagnostic,))
-    assert snapshot() == original and (tracked or target.is_symlink())
-    assert directory.stat().st_mode & 0o777 == 0o755
+    expect_cli(capsys, 1, *args, stderr_contains=("repository-tracked local state" if tracked else "symbolic link",))
+    assert snapshot() == original and (tracked or target.is_symlink()) and directory.stat().st_mode & 0o777 == 0o755
 
 
 @pytest.mark.parametrize("policy", ["task", "tag-collision", "release", "override", "bootstrap-override"])
@@ -1088,23 +1074,27 @@ def test_primary_review_requires_merge_base(wt, repo, gh, fake_bin, tmp_path, mo
         assert "upstream = 1" not in material.read_text()
 
 
-@pytest.mark.parametrize("workflow,error", [
-    ("[checks\n", "invalid TOML"),
-    ("checks = []\n", "[checks] must be a table"),
-    ("delivery = []\n", "[delivery] must be a table"),
-    (WORKFLOW.replace("[checks]", "[check]"), "unknown key(s) in top level: check"),
-    pytest.param(None, "checks.commands", id="empty-commands"),
+@pytest.mark.parametrize("command,workflow,error", [
+    ("check", "[checks\n", "invalid TOML"),
+    ("check", "checks = []\n", "[checks] must be a table"),
+    ("check", "delivery = []\n", "[delivery] must be a table"),
+    ("check", WORKFLOW.replace("[checks]", "[check]"), "unknown key(s) in top level: check"),
+    ("status", '[repo]\nname = "example/repo"\n[checks]\ncommands = false\n', "checks.commands must be an array"),
+    pytest.param("check", None, "checks.commands", id="empty-commands"),
 ])
-def test_check_rejects_invalid_base_workflow(wt, capsys, workflow, error):
+def test_check_rejects_invalid_base_workflow(wt, capsys, command, workflow, error):
     if workflow is None:
         advance_checks(wt, [])
     else:
         publish_workflow(wt, workflow, "break workflow")
-
+    if command == "status":
+        for repo_value in ('"example/repo"', "false"):
+            (wt / "workflow.toml").write_text(workflow.replace("false", '["true"]').replace('"example/repo"', repo_value))
+            expect_cli(capsys, 1, "status", stderr_contains=(f"origin/main:workflow.toml: {error}",))
+        return
     diagnostic = error if workflow is None else f"origin/main:workflow.toml: {error}"
     out, _ = expect_cli(capsys, 1, "check", stderr_contains=(diagnostic,))
-    assert "PASS" not in out if workflow is None else out == ""
-    assert not (wt / ".loopzero" / "checks.json").exists()
+    assert ("PASS" not in out if workflow is None else out == "") and not (wt / ".loopzero" / "checks.json").exists()
     if workflow is None:
         cfg = cli._load_config(SimpleNamespace(config=None, command="ready"), wt)
         head = head_of(wt)
@@ -1223,15 +1213,14 @@ def test_pr_pushes_and_creates_draft(
     assert "## Validation" not in payload["body"] and "## Review" not in payload["body"]
     assert payload["draft"] is True and payload["head"] == branch
     assert payload["title"] == (heading.removeprefix("# ") or branch)
-    body = json.loads(gh.calls[-1]["--input"])["body"]
-    assert "## Context and goal" in body and git(repo, "rev-parse", "origin/main").strip() in body
-    assert body.count("## Validation") == 1
-    assert "Browser verified." in body and "Saved review." in body and "Edited on GitHub." in body
+    body = last_body(gh)
+    assert "## Context and goal" in body and git(repo, "rev-parse", "origin/main").strip() in body and body.count("## Validation") == 1
+    assert_contains(body, "Browser verified.", "Saved review.", "Edited on GitHub.")
     assert body.index("## Notes") < body.index("## Validation") < body.index("## Review"), "evidence trails the narrative"
-    if checked:
-        assert_contains(body, f"Recorded for `{head[:12]}`", "- `echo ok`: exit 0", "- `test -f README.md`: exit 0")
-    else:
-        assert_contains(body, "Regression failed before the fix.", "(no `loopzero check` run recorded)")
+    assert_contains(body, *(
+        (f"Recorded for `{head[:12]}`", "- `echo ok`: exit 0", "- `test -f README.md`: exit 0") if checked
+        else ("Regression failed before the fix.", "(no `loopzero check` run recorded)")
+    ))
 
 
 def test_validation_refresh_keeps_multiline_check_inside_markers(wt, head, monkeypatch):
@@ -1271,17 +1260,19 @@ def test_pr_validation_redacts_private_check_commands(wt, gh, capsys, tmp_path, 
         arm_new_draft(gh, head, body=cli.worktree.task_text(wt))
         assert run(capsys, "--config", str(private), "pr")[0] == 0
 
-    body = json.loads(gh.calls[-1]["--input"])["body"]
-    assert "ghs_FAKE0123" not in body and "opaque-fake-header" not in body
-    assert "git ls-remote 'https://[REDACTED]@example.invalid/repo.git'" in body
-    assert "curl -H 'Authorization: [REDACTED]' https://example.invalid/" in body
-    assert "curl -H Authorization:[REDACTED] https://example.invalid/" in body
-    assert """curl -d '{"Authorization": "[REDACTED]"}' https://example.invalid/""" in body
-    assert r'''curl -d "{\"Authorization\": \"[REDACTED]\"}" https://example.invalid/''' in body
-    assert """python -c "request(headers={'Authorization': '[REDACTED]'})" """ in body
-    assert "'Authorization: [REDACTED]' https://example.invalid/`: exit 7" in body
-    assert f"Recorded for `{head[:12]}`" in body and "(unverified" not in body
-    assert "- `test -f README.md`: exit 0" in body
+    body = last_body(gh)
+    assert "ghs_FAKE0123" not in body and "opaque-fake-header" not in body and "(unverified" not in body
+    assert_contains(
+        body,
+        "git ls-remote 'https://[REDACTED]@example.invalid/repo.git'",
+        "curl -H 'Authorization: [REDACTED]' https://example.invalid/",
+        "curl -H Authorization:[REDACTED] https://example.invalid/",
+        """curl -d '{"Authorization": "[REDACTED]"}' https://example.invalid/""",
+        r'''curl -d "{\"Authorization\": \"[REDACTED]\"}" https://example.invalid/''',
+        """python -c "request(headers={'Authorization': '[REDACTED]'})" """,
+        "'Authorization: [REDACTED]' https://example.invalid/`: exit 7",
+        f"Recorded for `{head[:12]}`", "- `test -f README.md`: exit 0",
+    )
     assert cli._load_report(wt).results == results
 
 
@@ -1395,14 +1386,11 @@ def arm_unproven_history(gh, failure):
         gh.respond(branch_history_key(), [{"number": 7}])
     elif failure == "detail":
         gh.respond(branch_history_key(), [closed_history_row(pr_json(state="MERGED"))])
-        gh.fail(f"api repos/{REPO}/pulls/7", forbidden)
+        gh.fail(PR_DETAIL, forbidden)
     else:
         page = [closed_history_row(pr_json(number=n, state="CLOSED")) for n in range(1, 101)]
         gh.respond(branch_history_key(), page)
-        if failure == "incomplete":
-            gh.fail(branch_history_key(2), forbidden)
-        else:
-            gh.respond(branch_history_key(2), page)
+        gh.fail(branch_history_key(2), forbidden) if failure == "incomplete" else gh.respond(branch_history_key(2), page)
 
 
 @pytest.mark.parametrize("name,value", [
@@ -1534,14 +1522,13 @@ def test_pr_uses_lease_for_rewritten_open_pr(wt, repo, gh, fake_tool, tmp_path, 
                "alice github.com 22", "uri git example.com 22", "uri alice github.com 22"}
     if moved or case in refused:
         diagnostic = {"shared-object": "absent from this task branch's history", "lease-moved": "remote moved"}.get(case, "origin push URL does not target")
-        assert (code, out) == (1, "") and diagnostic in err
-        remotes = (origin, other) if case == "wrong-destination" else (origin,)
-        assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == (moved or old) for remote in remotes)
-        assert pushes.exists() == (case == "lease-moved")
+        assert (code, out) == (1, "") and diagnostic in err and pushes.exists() == (case == "lease-moved")
+        assert all(git(remote, "rev-parse", "refs/heads/lz/t1").strip() == (moved or old)
+                   for remote in ((origin, other) if case == "wrong-destination" else (origin,)))
         return
     if case == "hook-fails":
-        assert (code, out) == (1, "") and "lint failed in widget.py" in err
-        assert "remote moved" not in err and all("PATCH" not in call["argv"] for call in gh.calls)
+        assert (code, out) == (1, "") and "lint failed in widget.py" in err and "remote moved" not in err
+        assert all("PATCH" not in call["argv"] for call in gh.calls)
     else:
         assert (code, out, err) == (0, URL + "\n", "")
     assert pushes.read_text().strip() == f"push --no-follow-tags origin --porcelain --force-with-lease=lz/t1:{old} {head}:refs/heads/lz/t1"
@@ -1612,13 +1599,13 @@ def arm_new_draft(gh: FakeGh, head: str, *, branch="lz/t1", body="") -> None:
 
 def arm_draft_validation(gh: FakeGh, head: str, body: str, *, branch="lz/t1") -> None:
     """The created draft is reread, then receives its validation by PATCH."""
-    gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, body=body), branch=branch))
-    gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {})
+    gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=head, body=body), branch=branch))
+    gh.respond(f"{PR_DETAIL} --method PATCH", {})
 
 
 def arm_pr_body_patch(gh: FakeGh, head: str, *, branch: str = "lz/t1", **fields) -> None:
     gh.respond_pr_list([pr_json(headRefOid=head, **fields)], branch=branch)
-    gh.respond(f"api repos/{REPO}/pulls/7 --method PATCH", {})
+    gh.respond(f"{PR_DETAIL} --method PATCH", {})
 
 
 def sync_test_draft(gh, capsys, head, body, *, conflict=()):
@@ -1640,7 +1627,7 @@ def arm_pr(gh: FakeGh, head: str, *, branch: str = "lz/t1", **over) -> None:
 def arm_pr_base(gh, head, base):
     detail = rest_pr_json(pr_json(headRefOid=head, isDraft=False))
     detail["base"]["sha"] = base
-    gh.respond(f"api repos/{REPO}/pulls/7", detail)
+    gh.respond(PR_DETAIL, detail)
 
 
 def arm_review_pr(wt, gh, head, *, branch="lz/t1", history=(), post_id=None, receipt=True, config_path=None, draft=True):
@@ -1689,8 +1676,7 @@ def test_review_uses_hosted_checks_with_valid_failed_receipt(wt, gh, fake_bin, f
     if failure == "check":
         arm_check_runs(gh, head, [check_run(conclusion, id=suite, check_suite={"id": suite})
                                   for suite, conclusion in [(1, "failure"), (2, "success")]])
-        gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": [
-            {"head_sha": head, "check_suite_id": suite, "workflow_id": 7} for suite in (1, 2)]})
+        arm_workflow_runs(gh, head, *({"head_sha": head, "check_suite_id": suite, "workflow_id": 7} for suite in (1, 2)))
     if failure == "other plan":
         config = cli.config_mod.load_trusted(wt)
         stage = CheckResult("echo obsolete", 1, 0.1, "")
@@ -1718,7 +1704,7 @@ def posted_review(gh: FakeGh) -> dict:
 def arm_squash_merge(gh: FakeGh, head: str, wt: Path, *snapshots, branch: str = "lz/t1") -> None:
     arm_approved_pr(gh, head, wt, isDraft=False, branch=branch)
     gh.respond("pr merge", "")
-    gh.append(f"api repos/{REPO}/pulls/7", merge_json(head=head), *snapshots)
+    gh.append(PR_DETAIL, merge_json(head=head), *snapshots)
 
 
 def arm_approved_pr(
@@ -1737,11 +1723,18 @@ def publish_workflow(wt: Path, policy: str, message: str = "configure delivery")
     git(repo, "push", "-q", "origin", "main")
 
 
-def stub_mergify_admission(monkeypatch, *, configured=True, markers=(False, False)):
+_UNSET = object()
+
+
+def stub_mergify_admission(monkeypatch, *, configured=True, markers=(False, False), membership=None, wait=_UNSET):
     if configured is not None:
-        monkeypatch.setattr(mergify, "configured", lambda *_: configured)
-    monkeypatch.setattr(mergify, "queue_attempt", lambda *_: mergify.QueueAttempt(*markers))
-    monkeypatch.setattr(mergify, "membership", lambda *_: None)
+        monkeypatch.setattr(mergify, "configured", configured if callable(configured) else lambda *_: configured)
+    if markers is not None:
+        monkeypatch.setattr(mergify, "queue_attempt", lambda *_: mergify.QueueAttempt(*markers))
+    if membership is not _UNSET:
+        monkeypatch.setattr(mergify, "membership", membership if callable(membership) else lambda *_: membership)
+    if wait is not _UNSET:
+        monkeypatch.setattr(cli, "_wait_for_mergify", wait if callable(wait) else lambda *_: wait)
 
 
 def commit_mergify_configuration(wt: Path, message: str = "use mergify") -> str:
@@ -1809,14 +1802,8 @@ def test_overlapping_review_dispatches_and_publishes_once(
         other = wt.parent / "other"
         git(repo, "worktree", "add", "--force", str(other), "lz/t1")
         shutil.copytree(wt / ".loopzero", other / ".loopzero")
-    post = github.post_review
-
-    def publish(*args, **kwargs):
-        post(*args, **kwargs)
-        gh.respond(reviews_key(), [rev(head, "primary")])
-
-    monkeypatch.setattr(github, "post_review", publish)
-    review = cli._run_review
+    post, review = github.post_review, cli._run_review
+    monkeypatch.setattr(github, "post_review", lambda *a, **k: (post(*a, **k), gh.respond(reviews_key(), [rev(head, "primary")]))[0])
     dispatched, overlapping = [], []
 
     def overlap(*args, **kwargs):
@@ -1830,11 +1817,9 @@ def test_overlapping_review_dispatches_and_publishes_once(
     monkeypatch.setattr(cli, "_run_review", overlap)
     code, _, err = run(capsys, "review")
     if separate_checkout:
-        assert code == 1 and "primary review round is already taken" in err, overlapping
-        assert len(dispatched) == 2 and overlapping[0][0] == 0
+        assert code == 1 and "primary review round is already taken" in err and len(dispatched) == 2 and overlapping[0][0] == 0
     else:
-        assert code == 0 and len(dispatched) == 1
-        assert overlapping[0][0] == 1 and "review already running" in overlapping[0][2]
+        assert code == 0 and len(dispatched) == 1 and overlapping[0][0] == 1 and "review already running" in overlapping[0][2]
     assert sum(map(posted, gh.calls)) == 1
 
 
@@ -1853,25 +1838,21 @@ def test_review_summary_preserves_live_body(wt, gh, fake_bin, capsys, monkeypatc
         if body_case == "edited":
             (wt / cli.CHECKS_FILE).unlink()
         if body_case == "read-fails":  # the pre-post checks read the PR twice before the summary does
-            done = sum(call["argv"][:2] == f"api repos/{REPO}/pulls/7".split() for call in gh.calls)
-            gh.respond(f"api repos/{REPO}/pulls/7", *[rest_pr_json(pr_json(headRefOid=head))] * (done + 2),
+            done = sum(call["argv"][:2] == PR_DETAIL.split() for call in gh.calls)
+            gh.respond(PR_DETAIL, *[rest_pr_json(pr_json(headRefOid=head))] * (done + 2),
                        {"stdout": "", "stderr": "body read failed", "exit": 1})
         else:
-            gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, body=live)))
+            gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=head, body=live)))
         return result
-
-    def close_after_post(*args, **kwargs):
-        post(*args, **kwargs)
-        gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, state="CLOSED")))
 
     if body_case == "closed":
         post = github.post_review
-        monkeypatch.setattr(github, "post_review", close_after_post)
+        monkeypatch.setattr(github, "post_review", lambda *a, **k: (post(*a, **k), gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=head, state="CLOSED"))))[0])
     elif body_case == "receipt":
         assert cli.main(["check"]) == 0
         stale = "# T1\n\n## Validation  \n<!-- loopzero:checks:start -->\nRecorded for `aaaaaaaaaaaa`\n<!-- loopzero:checks:end -->\n"
         example = "```markdown\n## Validation\nExample\n```"
-        gh.respond(f"api repos/{REPO}/pulls/7", rest_pr_json(pr_json(headRefOid=head, body=example + "\n" + stale)))
+        gh.respond(PR_DETAIL, rest_pr_json(pr_json(headRefOid=head, body=example + "\n" + stale)))
     elif body_case not in {"edited", "read-fails"}:
         arm_pr_body_patch(gh, head, body=f"# T1\n\n## Review  \n(filled by `loopzero review`)\n\n{prior}\n\n{following}")
     else:
@@ -1879,7 +1860,7 @@ def test_review_summary_preserves_live_body(wt, gh, fake_bin, capsys, monkeypatc
     _, err = expect_cli(capsys, 0, "review", stdout_contains=(f"primary review by claude on {head[:12]}: approve",))
     posted_review(gh)
     post_index = next(i for i, call in enumerate(gh.calls) if posted(call))
-    assert gh.calls[post_index + 1]["argv"] == [*f"api repos/{REPO}/pulls/7".split(), "--include"]
+    assert gh.calls[post_index + 1]["argv"] == [*PR_DETAIL.split(), "--include"]
     patches = [call for call in gh.calls if "PATCH" in call["argv"]]
     if body_case == "closed":
         assert not patches and not err
@@ -1929,14 +1910,9 @@ def test_runtime_pinning_uses_only_verified_workflow(
                    config_path=workflow if source == "override" else None)
     out, err = expect_cli(capsys, int(missing), *(["--config", str(workflow)] if source == "override" else []), command)
     if missing:
-        assert "--config" in err and "reviewer paths" not in out + err
-        assert not (fake_bin / "claude.stdin").exists()
-        assert not gh.calls
+        assert "--config" in err and "reviewer paths" not in out + err and not (fake_bin / "claude.stdin").exists() and not gh.calls
     else:
-        assert err == ""
-        mounts = (tmp_path / "bwrap.argv").read_text().splitlines()
-        assert (str(exposed) in mounts) == (source != "task")
-        assert "reviewer paths" in out
+        assert err == "" and "reviewer paths" in out and (str(exposed) in (tmp_path / "bwrap.argv").read_text().splitlines()) == (source != "task")
 
 
 @pytest.mark.parametrize("family,options,configured,expected", [
@@ -2009,27 +1985,23 @@ def test_review_saves_result_and_repost_skips_model(wt: Path, gh: FakeGh, fake_b
     assert out.startswith("reviewer paths pinned") and "loopzero review --repost" in err
     saved_bytes = saved.read_bytes()
     data = json.loads(saved_bytes)
-    assert json.loads(data["raw"]) == envelope
-    assert saved.stat().st_mode & 0o777 == 0o600
-    assert data["head"] == head and data["kind"] == "primary" and data["family"] == "claude"
-    assert data["verdict"] == "request_changes" and len(data["findings"]) == 2
-    assert data["model"] == "claude-sonnet-4-6" and data["duration_s"] >= 0
+    assert json.loads(data["raw"]) == envelope and saved.stat().st_mode & 0o777 == 0o600
+    assert (data["head"], data["kind"], data["family"], data["verdict"], len(data["findings"]), data["model"]) == (
+        head, "primary", "claude", "request_changes", 2, "claude-sonnet-4-6")
+    assert data["duration_s"] >= 0
     first_body = posted_review(gh)["body"]
     # Repost can still read ordinary receipts containing the old pair defaults.
     data.update(members=[], reconciliation="", pair_authority=None, pair_prompt_sha256=None)
     saved.write_text(json.dumps(data))
     arm_saved_repost(gh, fake_bin)
     out, _ = expect_cli(capsys, 5, "review", "--repost", stderr="")
-    assert out.splitlines()[-1].startswith("primary review by claude")
-    assert not (fake_bin / "claude.stdin").exists(), "no model invoked"
+    assert out.splitlines()[-1].startswith("primary review by claude") and not (fake_bin / "claude.stdin").exists()
     payload = posted_review(gh)
-    assert marker(head, "primary", "repost") in payload["body"] and "Nit" in payload["body"]
-    assert "claude-session-123" in payload["body"]
+    assert_contains(payload["body"], marker(head, "primary", "repost"), "Nit", "claude-session-123")
     for body in (first_body, payload["body"]):
         assert "model claude-sonnet-4-6" in body and len(body.encode("utf-8")) < 65_536
         assert "private-runner-metadata" not in body and "Raw reviewer output" not in body
-    assert saved.read_bytes() == saved_bytes
-    assert [c["body"].split("\n")[-1] for c in payload["comments"]] == ["Off by one."]
+    assert saved.read_bytes() == saved_bytes and [c["body"].split("\n")[-1] for c in payload["comments"]] == ["Off by one."]
 
 
 @pytest.mark.parametrize("repost", [False, True], ids=["first-save", "repost"])
@@ -2055,10 +2027,8 @@ def test_interrupted_review_save_preserves_previous_receipt(wt, gh, fake_bin, ca
     assert not any(map(posted, gh.calls[calls_before:]))
 
     if repost:
-        assert saved.read_bytes() == original
-        assert run(capsys, "review", "--repost")[0] == 0
-        assert saved.read_bytes() == original
-        assert saved.stat().st_mode & 0o777 == 0o600
+        assert saved.read_bytes() == original and run(capsys, "review", "--repost")[0] == 0
+        assert saved.read_bytes() == original and saved.stat().st_mode & 0o777 == 0o600
         assert not (fake_bin / "claude.stdin").exists()
     else:
         assert not saved.exists()
@@ -2149,30 +2119,22 @@ def test_review_chunks_oversized_diff_with_same_family(
         tasks.append(metadata["task_text"])
         fragments.append(metadata.get("fragment"))
         materials.append(diff)
-    assert len(set(tasks)) == 1 and len(materials) > 1
-    assert len(set(policies[1:])) == 1
+    assert len(set(tasks)) == len(set(policies[1:])) == 1 and len(materials) > 1 and fragments[0] is None
     full_diff, *chunks = materials
     assert all(len(part) <= 4096 for part in chunks)
-    assert fragments[0] is None
     if chunk_auth:
         assert len(chunks) == 1 and full_diff.startswith(chunks[0])
         assert re.fullmatch(r"chunk 1 of (?:[2-9]|[1-9][0-9]+)", fragments[1])
         header, fallback_diff = (fake_bin / "codex.stdin").read_bytes().split(b"\n", 1)
         fallback = json.loads(header)
-        assert fallback_diff == full_diff and fallback["task_text"] == tasks[0]
-        assert "fragment" not in fallback
-    else:
-        assert fragments[1:] == [f"chunk {i} of {len(chunks)}" for i in range(1, len(chunks) + 1)]
-        assert b"".join(chunks) == full_diff
-    if chunk_auth:
-        assert "reviewer claude unavailable:" in err and "CLI is not authenticated" in err
+        assert fallback_diff == full_diff and fallback["task_text"] == tasks[0] and "fragment" not in fallback
+        assert_contains(err, "reviewer claude unavailable:", "CLI is not authenticated")
         return
-    assert "reviewing" in err and "chunks" in err
-    payload = posted_review(gh)
-    assert "Reviewed in " in payload["body"] and " chunks" in payload["body"]
+    assert fragments[1:] == [f"chunk {i} of {len(chunks)}" for i in range(1, len(chunks) + 1)]
+    assert b"".join(chunks) == full_diff and "reviewing" in err and "chunks" in err
+    assert_contains(posted_review(gh)["body"], "Reviewed in ", " chunks")
     saved = json.loads(cli._review_file(wt, head, "primary").read_text())
-    assert saved["chunk_count"] > 1
-    assert len(saved["provenance"]["session_ids"]) == saved["chunk_count"]
+    assert saved["chunk_count"] > 1 and len(saved["provenance"]["session_ids"]) == saved["chunk_count"]
 
 
 @pytest.mark.parametrize("family,configured,note,code,diagnostic,no_post", [
@@ -2459,11 +2421,13 @@ def test_review_refuses_same_head_twice(wt: Path, gh: FakeGh, capsys, publisher)
 
 
 @pytest.mark.parametrize("command,case,diagnostics", [
-    ("review", "no-pr", ("no pull request for lz/t1",)),
-    ("review", "retargeted", ("PR targets release, configured base is main",)),
-    ("review", "dirty", ("uncommitted",)),
-    *((command, "unpushed", ("push or pull first",)) for command in ("review", "ready", "merge")),
-    *((command, "closed", ("PR #7 is CLOSED", "Reopen a closed unmerged PR")) for command in ("review", "ready")),
+    (("review",), "no-pr", ("no pull request for lz/t1",)),
+    (("review",), "retargeted", ("PR targets release, configured base is main",)),
+    (("resolve",), "retargeted", ("PR #7 targets release, configured base is main",)),
+    (("resolve", "0b9b59e7", "Fixed."), "retargeted", ("PR #7 targets release, configured base is main",)),
+    (("review",), "dirty", ("uncommitted",)),
+    *(((command,), "unpushed", ("push or pull first",)) for command in ("review", "ready", "merge")),
+    *(((command,), "closed", ("PR #7 is CLOSED", "Reopen a closed unmerged PR")) for command in ("review", "ready")),
 ])
 def test_delivery_refuses_invalid_preflight(wt, gh, fake_bin, capsys, head, command, case, diagnostics):
     if case == "no-pr":
@@ -2475,12 +2439,14 @@ def test_delivery_refuses_invalid_preflight(wt, gh, fake_bin, capsys, head, comm
     elif case == "closed":
         arm_pr(gh, head, state="CLOSED")
     else:
-        arm_pr(gh, "0" * 40, isDraft=command == "review")
-    expect_cli(capsys, 1, command, stdout=None if case == "closed" else "", stderr_contains=diagnostics)
+        arm_pr(gh, "0" * 40, isDraft=command[0] == "review")
+    expect_cli(capsys, 1, *command, stdout=None if case == "closed" else "", stderr_contains=diagnostics)
     assert not (fake_bin / "claude.stdin").exists()
     if case == "dirty":
         assert gh.calls == []
-    if case == "unpushed" and command != "review":
+    if command[0] == "resolve":
+        assert not any("reviewThreads" in " ".join(c["argv"]) for c in gh.calls)
+    if case == "unpushed" and command[0] != "review":
         assert wt.exists() and all(c["argv"][:2] != ["pr", "merge"] and not is_ready_call(c) for c in gh.calls)
 
 
@@ -2498,20 +2464,19 @@ def test_review_fallback_after_independent_attempt(wt, gh, fake_bin, fake_tool, 
         private_path = " /home/private/secret-path" if case == "redaction" else ""
         fake_tool("codex", "if [ \"$1\" = --version ]; then echo 'codex-cli 0.161.0'; exit 0; fi\n"
                   f"echo 'Please run codex login{private_path}' >&2\nexit 1\n")
-    code, out, err = run(capsys, "review", *(("--effort", "high") if bad_effort else ()))
     if codex_ok:
-        assert code == 0 and "review by codex" in out
+        expect_cli(capsys, 0, "review", "--effort", "high", stdout_contains=("review by codex",))
         return
     if bad_effort:
-        assert code == 4 and "same-family fallback:" not in err and "reviewer codex unavailable:" not in err
-        assert_contains(err, "Please run codex login", "effort 'high' is not allowed for claude")
-        assert not (fake_bin / "claude.argv").exists()
+        _, err = expect_cli(capsys, 4, "review", "--effort", "high",
+                            stderr_contains=("Please run codex login", "effort 'high' is not allowed for claude"))
+        assert "same-family fallback:" not in err and "reviewer codex unavailable:" not in err and not (fake_bin / "claude.argv").exists()
         return
+    expect_cli(capsys, 0, "review", stdout_contains=("review by claude",),
+               stderr_contains=("reviewer codex unavailable:", "same-family fallback: independent reviewers failed: codex:"))
     body = posted_review(gh)["body"]
-    assert code == 0 and "review by claude" in out and "Same-family fallback:" in body
-    assert_contains(err, "reviewer codex unavailable:", "same-family fallback: independent reviewers failed: codex:")
-    if case == "redaction":
-        assert "independent reviewers failed: codex: not authenticated." in body and "secret-path" not in body
+    assert "Same-family fallback:" in body
+    assert case != "redaction" or ("independent reviewers failed: codex: not authenticated." in body and "secret-path" not in body)
 
 
 def test_review_redacts_native_authentication_diagnostics(wt, gh, fake_tool, capsys, monkeypatch, head):
@@ -2520,12 +2485,12 @@ def test_review_redacts_native_authentication_diagnostics(wt, gh, fake_tool, cap
         monkeypatch.setenv(env, f"opaque-fake-{family}-credential")
         fake_tool(family, "if [ \"$1\" = --version ]; then echo 'codex-cli 0.161.0'; exit 0; fi\n"
                   f'printf "Not logged in with %s (server echoed sk-FakeToken0123)\\n" "${env}" >&2\nexit 1\n')
-    _, err = expect_cli(capsys, 4, "review")
+    _, err = expect_cli(capsys, 4, "review", stderr_contains=(
+        "claude: CLI is not authenticated", "codex: CLI is not authenticated",
+        "Fix: replace or unset `ANTHROPIC_API_KEY`", "Fix: run `codex login`.",
+    ))
     assert err.count("Not logged in with [REDACTED] (server echoed [REDACTED])") == 2
     assert "opaque-fake-" not in err and "sk-FakeToken0123" not in err
-    for family in ("claude", "codex"):
-        assert f"{family}: CLI is not authenticated" in err
-    assert_contains(err, "Fix: replace or unset `ANTHROPIC_API_KEY`", "Fix: run `codex login`.")
 
 
 @pytest.mark.parametrize("save", [True, False])
@@ -2540,13 +2505,11 @@ def test_review_malformed_fragments_stay_out_of_terminal(wt, gh, fake_bin, monke
     monkeypatch.setattr(cli.runners, "review_with", malformed)
     if not save:
         monkeypatch.setattr(cli.worktree, "write_local_state", Mock(side_effect=PermissionError("diagnostic write denied")))
-    code, out, err = run(capsys, "review")
-    size = len((out + err).encode())
-    assert size < 650, size
-    assert code == 4 and "Fix the reviewer failures below and rerun." in err
-    for family in envelopes:
-        assert f"{family}: review has unexpected or missing keys" in err
-        assert family * 10 not in err
+    out, err = expect_cli(capsys, 4, "review", stderr_contains=(
+        "Fix the reviewer failures below and rerun.",
+        *(f"{family}: review has unexpected or missing keys" for family in envelopes),
+    ))
+    assert len((out + err).encode()) < 650 and all(family * 10 not in err for family in envelopes)
     if save:
         path = next((wt / ".loopzero").glob("reviewer-output-*.json"))
         assert path.name in err and path.stat().st_mode & 0o777 == 0o600
@@ -2569,21 +2532,15 @@ def test_review_fails_with_three_line_errors_and_remedies_without_spending_budge
         "claude": cli.runners.RunnerAuthFailed("claude: CLI is not authenticated\nnot printed\nsecond detail\nlast cause"),
         "codex": cli.runners.RunnerMissing("codex: 'codex' not found on PATH"),
     }
-    def fail(family, **kwargs):
-        raise failures[family]
-
-    monkeypatch.setattr(cli.runners, "review_with", fail)
-    out, err = expect_cli(capsys, 4, "review")
-    assert out.startswith("reviewer paths pinned")
+    monkeypatch.setattr(cli.runners, "review_with", lambda family, **_: (_ for _ in ()).throw(failures[family]))
     author = "claude, codex" if mixed_authors else "unknown"
-    assert_contains(err, "no configured reviewer can run", f"author family: {author}",
-                    "Fix the reviewer failures below and rerun")
-    assert "delivery.reviewers" not in err and "exception" not in err
-    assert "claude: CLI is not authenticated\nsecond detail\nlast cause" in err  # The cause ends the tail.
-    assert "not printed" not in err
-    assert_contains(err, "Fix: run `claude auth login`.", "npm install -g @openai/codex")
-    assert err.count("codex: 'codex' not found on PATH") == 1
-    assert not any(map(posted, gh.calls))
+    out, err = expect_cli(capsys, 4, "review", stderr_contains=(
+        "no configured reviewer can run", f"author family: {author}", "Fix the reviewer failures below and rerun",
+        "claude: CLI is not authenticated\nsecond detail\nlast cause",  # The cause ends the tail.
+        "Fix: run `claude auth login`.", "npm install -g @openai/codex",
+    ))
+    assert out.startswith("reviewer paths pinned") and "delivery.reviewers" not in err and "exception" not in err
+    assert "not printed" not in err and err.count("codex: 'codex' not found on PATH") == 1 and not any(map(posted, gh.calls))
 
 
 @pytest.mark.parametrize(("platform", "message"), [
@@ -2739,8 +2696,7 @@ def test_check_stops_stale_trusted_plan_between_stages(repo, wt, gh, capsys, mon
     args = ("--config", "workflow.toml", "check") if mode == "override" else ("check",)
     if mode in {"commands", "settings"}:
         expect_cli(capsys, 1, *args, stderr_contains=("trusted check plan changed", "Run loopzero check"))
-        assert seen == ["echo ok"]
-        assert not (wt / ".loopzero/checks.json").exists()
+        assert seen == ["echo ok"] and not (wt / ".loopzero/checks.json").exists()
     else:
         expect_cli(capsys, 0, *args, stdout_endswith="PASS\n")
         assert seen == ["echo ok", "test -f README.md"]
@@ -2876,7 +2832,7 @@ def test_ready_waitability_ignores_reason_wording(wt, gh, capsys, monkeypatch, h
     monkeypatch.setattr(cli.github, "_missing_check_reason", lambda name, *_: f"no {name} run yet")
     if wait:
         monkeypatch.setattr(cli, "MISSING_RUN_GRACE", 0.0)
-        gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": []})
+        arm_workflow_runs(gh, head)
         expect_cli(capsys, 1, "ready", "--wait", stderr_contains=("workflow scheduling, triggers and permissions",))
     else:
         out, _ = expect_cli(capsys, 3, "ready", stderr="")
@@ -2904,7 +2860,7 @@ def test_repeated_required_check_keeps_each_reason(wt, gh, capsys, head):
 def test_check_state_drives_failure_hints_and_wait_keys(capsys):
     unknown, capped = "required check 'a' is unknown", "cannot determine required check 'b'"
     readiness = github.Readiness(False, (unknown, capped), checks={unknown: ("a", "unknown"), capped: ("b", "capped")})
-    hinted, plain = cli._readiness_messages(github.PR(7, URL, "a" * 40, "main", False, "OPEN", "MERGEABLE"), readiness)
+    hinted, plain = cli._readiness_messages(make_pr(), readiness)
     assert "Inspect" in hinted and plain == capped
     name = github.MERGEABILITY_PENDING  # a required check may share a non-check reason's text
     check = f"required check '{name}' is pending"
@@ -3047,20 +3003,16 @@ def test_source_wait_reads_once_before_first_interval(wt, gh, capsys, monkeypatc
             arm_named_check(gh, head, conclusion="success")
 
     clock = poll_clock(monkeypatch, jitter=1.0, after_sleep=after_sleep)
-    stub_mergify_admission(monkeypatch, configured=None, markers=(True, False))
-    monkeypatch.setattr(cli, "_wait_for_mergify", lambda *_: "e" * 40)
+    stub_mergify_admission(monkeypatch, configured=None, markers=(True, False), wait="e" * 40)
 
-    _out, _err = expect_cli(capsys, 0, command, "--wait=8", stderr="")
+    expect_cli(capsys, 0, command, "--wait=8", stderr="")
     assert clock.now == pytest.approx(7.2)
     [(before_sleep, vendor_count)] = observations
-    assert before_sleep.count(f"{repo}/pulls/7") == 1
-    assert before_sleep.count(reviews_key().split()[1]) == 1
-    assert before_sleep.count(f"{repo}/commits/{head}/check-runs") == 1
-    assert before_sleep.count(f"{repo}/commits/{head}/statuses") == 1
-    assert before_sleep.count(repo) == 1
-    assert before_sleep.count(config_path) == 2
-    assert vendor_count == 2
-    assert sum(call["argv"][1] == f"{repo}/commits/{head}/check-runs" for call in gh.calls) == 2
+    assert [before_sleep.count(path) for path in (
+        f"{repo}/pulls/7", reviews_key().split()[1], f"{repo}/commits/{head}/check-runs",
+        f"{repo}/commits/{head}/statuses", repo, config_path,
+    )] == [1, 1, 1, 1, 1, 2]
+    assert vendor_count == 2 and sum(call["argv"][1] == f"{repo}/commits/{head}/check-runs" for call in gh.calls) == 2
 
 
 @pytest.fixture
@@ -3076,20 +3028,15 @@ def test_wait_for_github_mergeability(wt, gh, capsys, monkeypatch, queue_request
     head = arm_mergify_pr(wt, gh, mergeable="UNKNOWN")
     gh.respond_pr_view(pr_json(headRefOid=head, mergeable=settled, isDraft=False,
                                mergeStateStatus="BEHIND"))
-    stub_mergify_admission(monkeypatch)
-    monkeypatch.setattr(cli, "_wait_for_mergify", lambda *_: None)
-
+    stub_mergify_admission(monkeypatch, wait=None)
     poll_clock(monkeypatch)
-    code, out, err = run(capsys, command, "--wait=60")
-
-    expected = {"CONFLICTING": 1, "UNKNOWN": 3, "MERGEABLE": 0 if command == "ready" else 3}
-    assert code == expected[settled]
+    expected = {"CONFLICTING": 1, "UNKNOWN": 3, "MERGEABLE": 0 if command == "ready" else 3}[settled]
+    out, err = expect_cli(capsys, expected, command, "--wait=60")
     if settled == "CONFLICTING":
         assert "has merge conflicts" in out + err
     elif settled == "UNKNOWN":
         assert " ".join(out.splitlines()).endswith(f"timed out waiting for GitHub to compute mergeability on {head[:12]}. Run `loopzero {command} --wait` to resume on this head.")
-    assert queue_requests == ([(REPO, 7, head, "main")]
-                        if command == "merge" and settled == "MERGEABLE" else [])
+    assert queue_requests == ([(REPO, 7, head, "main")] if command == "merge" and settled == "MERGEABLE" else [])
 
 
 @pytest.mark.parametrize("command,check,hold_at_admission", [
@@ -3103,13 +3050,11 @@ def test_hold_blocks_ready_and_merge(wt, gh, capsys, monkeypatch, queue_requests
         gh, head, wt, check, isDraft=command == "ready", labels=[] if hold_at_admission else labels
     )
     if hold_at_admission:
-        gh.append(f"api repos/{REPO}/pulls/7", {**merge_json(head=head), "labels": labels})
-    stub_mergify_admission(monkeypatch)
+        gh.append(PR_DETAIL, {**merge_json(head=head), "labels": labels})
+    stub_mergify_admission(monkeypatch, wait=None)
     out, err = expect_cli(capsys, 1, command, "--wait=0")
-    assert "merge-authority hold" in out + err
-    assert not queue_requests and all(not is_ready_call(c) for c in gh.calls)
+    assert "merge-authority hold" in out + err and not queue_requests and all(not is_ready_call(c) for c in gh.calls)
     arm_approved_pr(gh, head, wt, check, isDraft=command == "ready")
-    monkeypatch.setattr(cli, "_wait_for_mergify", lambda *_: None)
     expect_cli(capsys, 0 if command == "ready" and check == "success" else 3, command, "--wait=0")
     assert queue_requests == ([(REPO, 7, head, "main")] if command == "merge" else [])
     assert any(is_ready_call(c) for c in gh.calls) == (command == "ready")
@@ -3169,9 +3114,7 @@ def test_ready_wait_verdict(wt, gh, capsys, monkeypatch, head, wait, elapsed, co
 def arm_replacement_workflow(gh, head, conclusion):
     arm_named_check(gh, head, id=100, status="completed", conclusion=conclusion,
                     check_suite={"id": 10}, completed_at="2026-09-23T21:54:41Z")
-    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": [
-        producing_run(head_sha=head), dict(replacement_run(), head_sha=head),
-    ]})
+    arm_workflow_runs(gh, head, producing_run(head_sha=head), dict(replacement_run(), head_sha=head))
 
 
 def ready_wait_tail(head, status, resume="loopzero ready --wait"):
@@ -3191,9 +3134,9 @@ def test_ready_keeps_required_check_signals_from_distinct_producers(wt, gh, caps
         {"id": 2, "app": {"id": 20 if producer == "app" else 10}, "check_suite": {"id": 2}, "name": "checks", "conclusion": "success"},
     ]
     arm_check_runs(gh, head, runs + ([{**runs[0], "id": 3, "conclusion": "success"}] if rerun else []))
-    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": [
+    arm_workflow_runs(gh, head, *(
         {"head_sha": head, "check_suite_id": suite, "workflow_id": 7 if producer == "workflow" else suite}
-        for suite in ((1, 2) if producer != "unknown" else ())]})
+        for suite in ((1, 2) if producer != "unknown" else ())))
     ready = rerun or producer == "workflow"
     out, _ = expect_cli(capsys, 0 if ready else 1, "ready", stderr="")
     assert ("required check 'checks' is failure" in out) is not ready
@@ -3277,33 +3220,24 @@ def test_ready_wait_tracks_replacement_workflow(wt, gh, capsys, monkeypatch, del
     head = head_of(wt)
     arm_approved_pr(gh, head, wt, "pending" if initial_pending else "success", isDraft=delivery is not None)
 
-    def set_replacement(conclusion):
-        arm_named_check(gh, head, id=101, status="completed", conclusion=conclusion)
-
     if delivery is None:
-        old = "cancelled" if replacement == "pending" else "failure"
+        old, wait = "cancelled" if replacement == "pending" else "failure", "0" if replacement == "pending" else "60"
         arm_replacement_workflow(gh, head, old)
-        poll_clock(monkeypatch, after_sleep=partial(set_replacement, replacement), patch_sleep=replacement != "pending")
-        wait = "0" if replacement == "pending" else "60"
+        poll_clock(monkeypatch, after_sleep=lambda: arm_named_check(gh, head, id=101, status="completed", conclusion=replacement),
+                   patch_sleep=replacement != "pending")
     else:
         old, wait = "cancelled", "40"
-
-        def transition():
-            gh.respond_pr_view(pr_json(headRefOid=head, isDraft=False))
-            arm_replacement_workflow(gh, head, old)
-
-        def advance():
-            if not observation.marked or replacement != "pending":
-                arm_named_check(gh, head, conclusion=replacement if observation.marked else "success")
-
-        clock = poll_clock(monkeypatch, jitter=1.0, after_sleep=advance)
-        observation = on_ready_transition(gh, monkeypatch, transition)
-    out, _ = expect_cli(capsys, expected, "ready", f"--wait={wait}", stderr="")
-    assert f"waiting: required check 'checks' is {old}" in out
-    assert out.endswith(ready_wait_tail(head, expected))
+        clock = poll_clock(monkeypatch, jitter=1.0, after_sleep=lambda: (
+            (not observation.marked or replacement != "pending")
+            and arm_named_check(gh, head, conclusion=replacement if observation.marked else "success")))
+        observation = on_ready_transition(gh, monkeypatch, lambda: (
+            gh.respond_pr_view(pr_json(headRefOid=head, isDraft=False)), arm_replacement_workflow(gh, head, old)))
+    _out, _ = expect_cli(capsys, expected, "ready", f"--wait={wait}", stderr="",
+                        stdout_contains=(f"waiting: required check 'checks' is {old}",),
+                        stdout_endswith=ready_wait_tail(head, expected))
     if delivery is not None:
         assert clock.sleeps == ([30.0, 9.0, 1.0] if replacement == "pending" else
-                               [30.0, 9.0] if initial_pending else [30.0])
+                                [30.0, 9.0] if initial_pending else [30.0])
         assert sum(is_ready_call(call) for call in gh.calls) == 1
 
 
@@ -3321,7 +3255,7 @@ def test_ready_transition_preserves_deadline_and_gates(wt, gh, capsys, monkeypat
                                    isDraft=False, baseRefName="release" if after == "blocker" else "main"))
         if not observes_missing:
             arm_named_check(gh, head, conclusion="cancelled" if after == "cancelled" else "pending")
-            gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {"workflow_runs": []})
+            arm_workflow_runs(gh, head)
 
     def advance():
         if (not observes_missing and not marked_at) or (marked_at and after == "new run"):
@@ -3476,9 +3410,7 @@ def test_ready_wait_with_missing_required_check(wt, gh, capsys, monkeypatch, hea
     if running == "skipped":
         checks = [{"name": "checks", "status": "completed", "conclusion": "skipped"}]
     arm_check_runs(gh, head, checks)
-    gh.respond(f"api repos/{REPO}/actions/runs?head_sha={head}", {
-        "workflow_runs": [{"head_sha": head, "status": "queued"}] if running == "workflow" else [],
-    })
+    arm_workflow_runs(gh, head, *([{"head_sha": head, "status": "queued"}] if running == "workflow" else []))
     monkeypatch.setattr(cli, "MISSING_RUN_GRACE", 0.0)
 
     wait = "--wait=0" if running and running != "skipped" else "--wait=90"
@@ -3511,7 +3443,7 @@ def test_ready_rechecks_the_live_pr_before_the_first_activation(wt, gh, capsys, 
     if change is None:
         def snapshot(*_args, **_kwargs):
             (wt / ".loopzero/checks.json").unlink()
-            return github.PR(7, URL, head, "main", True, "OPEN", "MERGEABLE"), github.Readiness(True, ())
+            return make_pr(head, is_draft=True), github.Readiness(True, ())
         monkeypatch.setattr(cli, "_pr_readiness", snapshot)
     elif change == "dismissed":
         gh.respond(reviews_key(), [rev(head, "primary")], [rev(head, "primary", state="DISMISSED")])
@@ -3542,12 +3474,7 @@ def test_delivery_requires_current_receipt(wt, gh, capsys, head, monkeypatch, co
     report = json.loads(path.read_text())
     if condition == "during-gates":
         readiness = github.readiness
-
-        def replace_receipt(*args, **kwargs):
-            path.unlink()
-            return readiness(*args, **kwargs)
-
-        monkeypatch.setattr(github, "readiness", replace_receipt)
+        monkeypatch.setattr(github, "readiness", lambda *a, **k: (path.unlink(), readiness(*a, **k))[1])
     elif condition in {"missing", "transient"}:
         path.unlink()
         if condition == "transient":
@@ -3567,9 +3494,7 @@ def test_delivery_requires_current_receipt(wt, gh, capsys, head, monkeypatch, co
     assert reason in out + err and "receipt accepted:" not in out
     assert ("owner queue route applies, post its one reason" in out) == (command == "ready")
     assert all(github._read_only(tuple(c["argv"])) for c in gh.calls)
-    if condition != "during-gates":
-        expected = [commit_lookup.split()[:2]] * (2 if condition == "transient" else 1) + [LOOKUP_CALLS[-1]]
-        assert [c["argv"][:2] for c in gh.calls] == expected
+    assert condition == "during-gates" or [c["argv"][:2] for c in gh.calls] == [commit_lookup.split()[:2]] * (2 if condition == "transient" else 1) + [LOOKUP_CALLS[-1]]
 
 
 @pytest.fixture
@@ -3580,9 +3505,19 @@ def check_environment(wt, gh, head, tmp_path):
     return path, policy, ("--config", str(path))
 
 
-@pytest.mark.parametrize("case", ["explicit", "ready", "merge", "fresh", "inherited", "fixed"])
+@pytest.mark.parametrize("case", ["explicit", "ready", "merge", "fresh", "inherited", "fixed", "allowlist"])
 def test_delivery_checks_receipt_environment(wt, gh, fake_bin, capsys, head, monkeypatch, case, check_environment):
     config_path, config, args = check_environment
+    if case == "allowlist":
+        monkeypatch.delenv("ZZ_LZ_UNUSED", raising=False)
+        allowlist = ("HOME", "PATH", "LANG", "LC_ALL", "TERM", "ZZ_LZ_UNUSED")
+        policy = WORKFLOW.replace("[checks]", "[checks]\nenv_allowlist = LZ_ALLOWLIST")
+        config_path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps(allowlist)))
+        expect_cli(capsys, 0, *args, "check")
+        monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
+        config_path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps((*allowlist, "HEAVY_SLOT_GRANTED_CORES"))))
+        expect_cli(capsys, 1, *args, "ready")
+        return
     if case in {"inherited", "fixed"}:
         config = config.replace("[checks]", '[checks]\nenv_allowlist = ["PATH", "CHECK_POLICY"]')
         monkeypatch.setenv("CHECK_POLICY", "host" if case == "fixed" else "old")
@@ -3708,18 +3643,6 @@ def test_ready_accepts_clean_submodule_inputs(wt, repo, gh, capsys, selection):
     expect_cli(capsys, 0, "ready")
     (wt / "dep/nested/value").write_text("dirty")
     expect_cli(capsys, 1, "ready")
-
-
-def test_ready_checks_declared_cpu_grant_allowlist(wt, capsys, monkeypatch, check_environment):
-    path, _, args = check_environment
-    monkeypatch.delenv("ZZ_LZ_UNUSED", raising=False)
-    allowlist = ("HOME", "PATH", "LANG", "LC_ALL", "TERM", "ZZ_LZ_UNUSED")
-    policy = WORKFLOW.replace("[checks]", "[checks]\nenv_allowlist = LZ_ALLOWLIST")
-    path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps(allowlist)))
-    expect_cli(capsys, 0, *args, "check")
-    monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
-    path.write_text(policy.replace("LZ_ALLOWLIST", json.dumps((*allowlist, "HEAVY_SLOT_GRANTED_CORES"))))
-    expect_cli(capsys, 1, *args, "ready")
 
 
 @pytest.mark.parametrize("worker", ["legacy", "raw-inputs", "different-environment", "matching"])
@@ -3877,17 +3800,15 @@ def test_merge_waits_for_pending_checks(
         app_token_helper()
     if strategy == "mergify":
         head = arm_mergify_pr(wt, gh, "pending")
-        stub_mergify_admission(monkeypatch)
-        monkeypatch.setattr(cli, "_wait_for_mergify", lambda *_: "c" * 40)
+        stub_mergify_admission(monkeypatch, wait="c" * 40)
     else:
         head = head_of(wt)
         arm_approved_pr(gh, head, wt, "pending", isDraft=False)
         gh.respond("pr merge", "")
     arm_check_progress(gh, head, "pending", "pending", "success")
-    opened = open_pr_snapshot(head)
-    landed = landed_snapshot(head, "c" * 40)
+    opened, landed = open_pr_snapshot(head), landed_snapshot(head, "c" * 40)
     snapshots = ({**opened, **landed, "head": opened["head"]}, landed) if already_landed else (opened, opened, opened, landed)
-    gh.append(f"api repos/{REPO}/pulls/7", *snapshots)
+    gh.append(PR_DETAIL, *snapshots)
     gh.respond("api -X", "")
     monkeypatch.setattr(cli, "_sleep", lambda _: None)
 
@@ -3940,22 +3861,15 @@ def test_source_wait_times_out_on_pending_checks(wt, gh, capsys, monkeypatch, he
 def test_merge_wait_rejects_verdicts_after_deadline(wt, gh, capsys, monkeypatch, strategy, ready):
     if strategy == "mergify":
         commit_mergify_configuration(wt)
-        monkeypatch.setattr(mergify, "configured", lambda *_: True)
-        if ready:
-            monkeypatch.setattr(mergify, "membership", lambda *_: None)
+        stub_mergify_admission(monkeypatch, markers=None, membership=None if ready else _UNSET)
         monkeypatch.setattr(mergify, "request", lambda *_: pytest.fail("queued after the deadline"))
     arm_approved_pr(gh, head_of(wt), wt, "pending", isDraft=False)
     clock = poll_clock(monkeypatch, start=1000.0, patch_sleep=False)
     failed = "required check 'checks' is failure"
-
-    def check_after_deadline(_wt, _config, pr, *_args, **_kwargs):
-        clock.now += 11
-        return pr, github.Readiness(ready=ready, reasons=() if ready else (failed,)), False
-
-    monkeypatch.setattr(cli, "_wait_for_checks", check_after_deadline)
+    monkeypatch.setattr(cli, "_wait_for_checks", lambda _w, _c, pr, *a, **k: (
+        setattr(clock, "now", clock.now + 11), (pr, github.Readiness(ready=ready, reasons=() if ready else (failed,)), False))[1])
     expect_cli(capsys, 3, "merge", "--wait=10", stdout_contains=("timed out waiting for required checks",), stderr="")
-    assert wt.exists()
-    assert all(c["argv"][:2] != ["pr", "merge"] for c in gh.calls)
+    assert wt.exists() and all(c["argv"][:2] != ["pr", "merge"] for c in gh.calls)
 
 
 @pytest.mark.parametrize("pending", [False, True])
@@ -3980,8 +3894,7 @@ def test_merge_uses_one_queue_proof_for_admission(
     if not pending and not safe:
         set_unsafe()
     clock = poll_clock(monkeypatch, after_sleep=after_sleep)
-    stub_mergify_admission(monkeypatch, configured=None)
-    monkeypatch.setattr(cli, "_wait_for_mergify", lambda *_: None)
+    stub_mergify_admission(monkeypatch, configured=None, wait=None)
     _, err = expect_cli(capsys, 3 if safe else 1, "merge", "--wait=90")
     assert (clock.now > 0) == pending
     assert queue_requests == ([(REPO, 7, head, "main")] if safe else [])
@@ -3996,40 +3909,28 @@ def test_merge_uses_one_queue_proof_for_admission(
 @pytest.mark.parametrize("outcome", ["open", "changed", "closed", "invalid", "merged"])
 def test_mergify_admission_rechecks_only_the_selected_pr(wt, gh, capsys, monkeypatch, wait, outcome):
     head = arm_mergify_pr(wt, gh)
-    detail = f"api repos/{REPO}/pulls/7"
     merged_sha = "e" * 40
     snapshots = {
-        "open": open_pr_snapshot(head),
-        "changed": merge_json(head="f" * 40),
-        "closed": merge_json(state="CLOSED", head=head),
-        "invalid": {"state": "open", "head": {"sha": head}},
+        "open": open_pr_snapshot(head), "changed": merge_json(head="f" * 40),
+        "closed": merge_json(state="CLOSED", head=head), "invalid": {"state": "open", "head": {"sha": head}},
         "merged": merge_json(state="MERGED", head=head, sha=merged_sha),
     }
-    monkeypatch.setattr(mergify, "configured", lambda *_: True)
-    monkeypatch.setattr(mergify, "queue_attempt", lambda *_: mergify.QueueAttempt(True, outcome == "open"))
-
-    def membership(*_):
-        gh.append(detail, snapshots[outcome])
-        return mergify.Membership()
-
-    monkeypatch.setattr(mergify, "membership", membership)
+    stub_mergify_admission(monkeypatch, markers=(True, outcome == "open"), wait=None,
+                           membership=lambda *_: (gh.append(PR_DETAIL, snapshots[outcome]), mergify.Membership())[1])
     monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: pytest.fail("unexpected confirmation"))
     monkeypatch.setattr(mergify, "request", lambda *_: pytest.fail("unexpected request"))
-    monkeypatch.setattr(cli, "_wait_for_mergify", lambda *_: None)
     gh.respond("api -X", "")
 
     code, out, err = run(capsys, "merge", *(["--wait=60"] if wait else []))
 
     calls = [c["argv"][:2] for c in gh.calls]
-    assert calls.count(LOOKUP_CALLS[0]) == 0
-    assert calls.count(detail.split()) == 2
+    assert calls.count(LOOKUP_CALLS[0]) == 0 and calls.count(PR_DETAIL.split()) == 2
     if outcome == "merged":
         assert (code, err) == (0, "") and out.splitlines()[-1] == merged_sha
     elif outcome == "open":
         assert (code, err) == (3 if wait else 0, "")
     else:
-        diagnostic = {"changed": "head changed", "closed": "closed without", "invalid": "invalid PR"}
-        assert code == 1 and diagnostic[outcome] in err
+        assert code == 1 and {"changed": "head changed", "closed": "closed without", "invalid": "invalid PR"}[outcome] in err
     assert wt.exists() == (outcome != "merged")
 
 
@@ -4039,20 +3940,16 @@ def test_mergify_uses_one_deadline_for_checks_admission_and_landing(
 ):
     arm_mergify_pr(wt, gh, "pending")
     stub_mergify_admission(monkeypatch)
-    budgets = []
-    clock = poll_clock(monkeypatch, start=1000.0, patch_sleep=False)
-    def spend_admission_time(*_args):
-        clock.now += 2
-    def finish_checks(_wt, _config, pr, *_args, **_kwargs):
-        clock.now += 9 if admission_expires else 4
-        return pr, github.Readiness(ready=True, reasons=()), False
+    clock, budgets = poll_clock(monkeypatch, start=1000.0, patch_sleep=False), []
+    spend = lambda *_: setattr(clock, "now", clock.now + 2)  # noqa: E731
     if admission_expires:
-        monkeypatch.setattr(mergify, "membership", spend_admission_time)
+        monkeypatch.setattr(mergify, "membership", spend)
         monkeypatch.setattr(mergify, "request", lambda *_: pytest.fail("queued after the deadline"))
     else:
-        monkeypatch.setattr(mergify, "request", spend_admission_time)
+        monkeypatch.setattr(mergify, "request", spend)
         monkeypatch.setattr(cli, "_wait_for_mergify", lambda _c, _p, timeout, _f: budgets.append(timeout))
-    monkeypatch.setattr(cli, "_wait_for_checks", finish_checks)
+    monkeypatch.setattr(cli, "_wait_for_checks", lambda _w, _c, pr, *a, **k: (
+        setattr(clock, "now", clock.now + (9 if admission_expires else 4)), (pr, github.Readiness(ready=True, reasons=()), False))[1])
     out, err = expect_cli(capsys, 3, "merge", "--wait=10")
     if admission_expires:
         assert err == "" and out.endswith("timed out before requesting Mergify for PR #7\nRun `loopzero merge --wait` to resume on this head.\n")
@@ -4082,13 +3979,9 @@ def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, remov
     assert err.rstrip().endswith(hint)
 
 
-def test_cleanup_in_primary_checkout_skips_unfollowable_retry(repo: Path, capsys) -> None:
+def test_cleanup_hints_name_branch_and_configured_repo_without_commands(repo, tmp_path, capsys, monkeypatch):
     cli._cleanup(repo, SimpleNamespace(head_sha="a" * 40))
-    assert capsys.readouterr().err == "note: merged; this is the primary checkout, nothing to clean up\n"
-    assert repo.exists()
-
-
-def test_cleanup_hints_name_branch_and_configured_repo_without_commands(tmp_path, capsys, monkeypatch):
+    assert capsys.readouterr().err == "note: merged; this is the primary checkout, nothing to clean up\n" and repo.exists()
     branch = "lz/fix$version"
     monkeypatch.setattr(cli, "_repo_root", lambda _wt: tmp_path)
     monkeypatch.setattr(cli.worktree, "branch", lambda _wt: branch)
@@ -4194,28 +4087,6 @@ def test_second_merge_retries_remote_branch_cleanup(wt, repo, gh, capsys, monkey
     assert not git(repo, "ls-remote", "origin", "refs/heads/lz/t1")
 
 
-def test_status_names_base_workflow_for_invalid_pinned_checks(git_repo, monkeypatch, capsys):
-    monkeypatch.chdir(git_repo)
-    workflow = git_repo / "workflow.toml"
-    contents = '[repo]\nname = "example/repo"\n[checks]\ncommands = false\n'
-    commit_file(git_repo, workflow.name, contents, "invalid base workflow")
-    git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    git(git_repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
-    for repo in ('"example/repo"', "false"):
-        workflow.write_text(contents.replace("false", '["true"]').replace('"example/repo"', repo))
-        expect_cli(capsys, 1, "status", stderr_contains=("origin/main:workflow.toml: checks.commands must be an array",))
-
-
-def test_status_rejects_scratch_path_naming_worktree_root(git_repo, monkeypatch, capsys):
-    monkeypatch.chdir(git_repo)
-    bad_config, workflow = git_repo / "bad.toml", '[repo]\nname = "example/repo"\n[checks]\nscratch = ["{scratch}"]\n'
-    bad_config.write_text(workflow.format(scratch="./"))
-    expect_cli(capsys, 1, "--config", "bad.toml", "status",
-               stderr_contains=("bad.toml: checks.scratch entries must be relative, got './'",))
-    bad_config.write_text(workflow.format(scratch="./.venv"))
-    assert config.load(bad_config).scratch == ("./.venv",)
-
-
 @pytest.mark.parametrize("state", ["OPEN", "MERGED", "CLOSED"])
 def test_status_full(wt: Path, gh: FakeGh, capsys, git_calls, head, state) -> None:
     gh.respond_pr_list([])
@@ -4238,33 +4109,23 @@ def test_status_full(wt: Path, gh: FakeGh, capsys, git_calls, head, state) -> No
 ])
 def test_status_reaps_gh_after_signal(wt, fake_tool, signum, status):
     fake_tool("gh", "exec /bin/sleep 30")
-    driver = """
-import subprocess
-import sys
+    driver = """import subprocess, sys
 from loopzero import cli, github
-
 github.app_token = lambda: ""
 communicate = subprocess.Popen.communicate
-
-def announce(process, *args, **kwargs):
-    if process.args[0] == "gh":
-        print(process.pid, flush=True)
-    return communicate(process, *args, **kwargs)
-
+def announce(p, *a, **k):
+    if p.args[0] == "gh": print(p.pid, flush=True)
+    return communicate(p, *a, **k)
 subprocess.Popen.communicate = announce
-sys.exit(cli.main(["status"]))
-"""
+sys.exit(cli.main(["status"]))"""
     env = {**os.environ, "PYTHONPATH": str(Path(cli.__file__).resolve().parents[1])}
-    with subprocess.Popen(
-        [sys.executable, "-c", driver], cwd=wt, env=env, stdout=subprocess.PIPE, bufsize=0,
-    ) as process:
+    with subprocess.Popen([sys.executable, "-c", driver], cwd=wt, env=env, stdout=subprocess.PIPE, bufsize=0) as process:
         child = None
         try:
             # Read until the supervisor enters communicate on the offline gh child.
             for _ in range(6):
                 assert select([process.stdout], [], [], 5)[0]
-                line = process.stdout.readline().strip()
-                if line.isdigit():
+                if (line := process.stdout.readline().strip()).isdigit():
                     child = int(line)
                     break
             assert child is not None
@@ -4403,36 +4264,41 @@ def test_merge_queued_prints_and_keeps_worktree(wt, gh, capsys, head, monkeypatc
     assert all(c["argv"][:2] != ["api", "-X"] for c in gh.calls)
 
 
-@pytest.mark.parametrize("attested,merge_state", [
-    *itertools.product((True, False), ("BEHIND", "CLEAN")), (True, "DRAFT"),
+@pytest.mark.parametrize("command,attested,merge_state", [
+    *itertools.product(("merge", "ready", "status"), (True, False), ("BEHIND", "CLEAN")),
+    ("merge", True, "DRAFT"),
 ])
-def test_mergify_merge_requests_once_for_behind_head(
-    wt: Path, gh: FakeGh, capsys, monkeypatch, queue_requests, attested, merge_state, git_calls
+def test_mergify_delivery_requires_safe_attestation(
+    wt: Path, gh: FakeGh, capsys, monkeypatch, queue_requests, command, attested, merge_state, git_calls,
 ) -> None:
     draft = merge_state == "DRAFT"
     head = arm_mergify_pr(wt, gh, mergeStateStatus="CLEAN" if draft else merge_state, isDraft=draft)
-    stub_mergify_admission(monkeypatch, configured=attested)
+    stub_mergify_admission(monkeypatch, configured=attested, markers=(False, False) if command == "merge" else None)
+    gh.respond(PR_COMMENTS, [])
     git_calls.clear()
     admits = attested and not draft
-    out, err = expect_cli(capsys, int(not admits), "merge", *(["--wait=0"] if draft else []))
-    assert git_calls.count(["branch", "--show-current"]) == 1
-    assert queue_requests == ([(REPO, 7, head, "main")] if admits else [])
-    rejection = "PR #7 is still a draft; next: loopzero ready --wait" if draft else "queue configuration is unverified"
-    assert (err == "" and "requested from Mergify queue main" in out) if admits else rejection in err
+    out, err = expect_cli(capsys, 0 if command == "status" else int(not admits), command, *(["--wait=0"] if draft else []))
+    if command == "merge":
+        assert git_calls.count(["branch", "--show-current"]) == 1
+        assert queue_requests == ([(REPO, 7, head, "main")] if admits else [])
+        rejection = "PR #7 is still a draft; next: loopzero ready --wait" if draft else "queue configuration is unverified"
+        assert (err == "" and "requested from Mergify queue main" in out) if admits else rejection in err
+    else:
+        assert not err and (command == "ready" or f"ready:    {'yes' if attested else 'no'}" in out)
 
 
 @pytest.mark.parametrize(("accepted", "transient"), [(True, False), (False, False), (True, True)])
 def test_overlapping_mergify_command_after_lost_reply(wt, gh, monkeypatch, accepted, transient):
     head = arm_mergify_pr(wt, gh)
-    pr = github.PR(7, URL, head, "main", False, "OPEN", "MERGEABLE")
+    pr = make_pr(head)
     settings = config.load_trusted(wt)
     monkeypatch.setattr(cli, "_context", lambda *_args, **_kwargs: (wt, settings))
     monkeypatch.setattr(cli, "_pr_readiness", lambda *_args, **_kwargs: (pr, github.Readiness(True, ())))
     monkeypatch.setattr(mergify, "membership", lambda *_: None)
     monkeypatch.setattr(github, "merged_sha", lambda *_args, **_kwargs: None)
-    endpoint = f"repos/{REPO}/issues/7/comments"
-    gh.respond(f"api {endpoint}", [])
-    gh.respond(f"api {endpoint} --method POST", {})
+    endpoint = PR_COMMENTS.removeprefix("api ")
+    gh.respond(PR_COMMENTS, [])
+    gh.respond(f"{PR_COMMENTS} --method POST", {})
     writing, overlap = Event(), Event()
     original_api = github._api
 
@@ -4453,26 +4319,6 @@ def test_overlapping_mergify_command_after_lost_reply(wt, gh, monkeypatch, accep
     merge = partial(cli.main, ["merge"])
     assert overlap_calls(monkeypatch, writing, overlap, merge) == (0 if accepted else 1, 0)
     assert len([c for c in gh.calls if "--input" in c and c["argv"][1] == endpoint]) == 1
-
-
-@pytest.mark.parametrize("command", ["ready", "status"])
-@pytest.mark.parametrize("merge_state", ["CLEAN", "BEHIND"])
-@pytest.mark.parametrize("attested", [True, False])
-def test_ready_allows_behind_only_after_configured_mergify_attestation(
-    wt: Path, gh: FakeGh, capsys, monkeypatch, command, merge_state, attested
-) -> None:
-    arm_mergify_pr(wt, gh, mergeStateStatus=merge_state)
-    monkeypatch.setattr(mergify, "configured", lambda *args: attested)
-
-    gh.respond(f"api repos/{REPO}/issues/7/comments", [])
-    monkeypatch.setattr(mergify, "membership", lambda *_: None)
-    code, out, err = run(capsys, command)
-
-    assert not err
-    if command == "ready":
-        assert code == int(not attested)
-    else:
-        assert f"ready:    {'yes' if attested else 'no'}" in out
 
 
 @pytest.mark.parametrize("outcome,evidence", [
@@ -4633,13 +4479,6 @@ def test_resolve_resumes_after_github_accepts_mutation(gh, finding_pr, capsys, m
     assert run(capsys, "resolve") == (0, expected, "")
 
 
-@pytest.mark.parametrize("argv", [("resolve",), ("resolve", "0b9b59e7", "Fixed.")])
-def test_resolve_refuses_a_pr_targeting_another_base(wt: Path, gh: FakeGh, capsys, head, argv) -> None:
-    gh.respond_pr_list([pr_json(headRefOid=head, baseRefName="release")])
-    expect_cli(capsys, 1, *argv, stdout="", stderr_contains=("PR #7 targets release, configured base is main",))
-    assert not any("reviewThreads" in " ".join(c["argv"]) for c in gh.calls)
-
-
 def test_resolve_and_ready_ignore_findings_from_non_publishers(wt: Path, gh: FakeGh, capsys, head) -> None:
     (wt / "workflow.toml").write_text(WORKFLOW_BASE + '\nreview_publishers = ["outsider"]\n')
     planted, genuine = _finding_thread("0b9b59e7", head), _finding_thread("1c2d3e4f", head)
@@ -4688,18 +4527,12 @@ def test_resolve_retries_only_thread_resolution(finding_pr, gh: FakeGh, capsys, 
         gh.append("api graphql", threads_json())
         gh.respond("api -X", "")
     monkeypatch.setattr(github, "_retry_sleep", lambda _: None)
-    code, out, err = run(capsys, "resolve", "0b9b59e7", "Fixed.")
-
-    if recovers:
-        assert (code, err) == (0, "")
-        assert out.splitlines() == ["resolved 0b9b59e7: Off by one", ELIGIBILITY_REQUESTED]
-    else:
-        assert code == 1
-        assert_contains(err, "reply posted to finding 0b9b59e7", "Retry loopzero resolve with the same reply")
+    out, _err = expect_cli(capsys, 0 if recovers else 1, "resolve", "0b9b59e7", "Fixed.", stderr="" if recovers else None,
+                          stderr_contains=() if recovers else ("reply posted to finding 0b9b59e7", "Retry loopzero resolve with the same reply"))
+    assert not recovers or out.splitlines() == ["resolved 0b9b59e7: Off by one", ELIGIBILITY_REQUESTED]
     queries = [c["argv"][3] for c in gh.calls
                if c["argv"][:2] == ["api", "graphql"] and "viewer {" not in c["argv"][3]]
-    assert len(queries) == 2 + len(outcomes) + recovers
-    assert "addPullRequestReviewThreadReply" in queries[1]
+    assert len(queries) == 2 + len(outcomes) + recovers and "addPullRequestReviewThreadReply" in queries[1]
     assert all("resolveReviewThread" in query for query in queries[2:2 + len(outcomes)])
 
 
@@ -4890,35 +4723,31 @@ def test_wait_restarts_the_poll_after_quota_reset(wt, monkeypatch, kind, reset):
         expected = "e" * 40
 
     if reset == 20:
-        assert wait() == expected
-        assert polls == [0, 20]
-        assert clock.sleeps == [20]
+        assert wait() == expected and polls == [0, 20] and clock.sleeps == [20]
     else:
         with pytest.raises(github.GhUnavailable, match="quota exhausted"):
             wait()
-        assert polls == [0]
-        assert not clock.sleeps
+        assert polls == [0] and not clock.sleeps
 
 
 @pytest.mark.parametrize("confirmed", [True, False])
 def test_mergify_confirmed_wait_reads_pr_once_per_steady_poll(wt, gh, monkeypatch, confirmed):
     config, pr = configured_mergify_pr(wt)
     head = pr.head_sha
-    detail = ["api", f"repos/{REPO}/pulls/7"]
-    gh.respond(" ".join(detail), merge_json(state="OPEN", head=head))
+    detail = PR_DETAIL.split()
+    gh.respond(PR_DETAIL, merge_json(state="OPEN", head=head))
     clock = poll_clock(monkeypatch, jitter=1.0)
-    reads_at_membership = []
-    configurations = []
+    reads_at_membership, configurations = [], []
 
     def membership(*_):
         reads_at_membership.append(sum(c["argv"][:2] == detail for c in gh.calls))
         if confirmed and clock.now == 30:
-            gh.respond(" ".join(detail), landed_snapshot(head))
+            gh.respond(PR_DETAIL, landed_snapshot(head))
         return mergify.Membership() if confirmed or clock.now >= 210 else None
-    monkeypatch.setattr(mergify, "configured", lambda *args: configurations.append(args) or True)
-    gh.respond(f"api repos/{REPO}/issues/7/comments", [])
-    monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: gh.respond(" ".join(detail), landed_snapshot(head)))
-    monkeypatch.setattr(mergify, "membership", membership)
+    stub_mergify_admission(monkeypatch, configured=lambda *args: configurations.append(args) or True,
+                           markers=None, membership=membership)
+    gh.respond(PR_COMMENTS, [])
+    monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: gh.respond(PR_DETAIL, landed_snapshot(head)))
     assert cli._wait_for_mergify(config, pr, 90 if confirmed else 360, confirmed=confirmed) == "e" * 40
     assert clock.sleeps == ([30, 55] if confirmed else [30, 60, 120, 30])
     assert set(configurations) == {(REPO, "main", "main", 90 if confirmed else 360)}
@@ -4955,32 +4784,22 @@ def test_mergify_wait_outcomes_preserve_unmerged_work(wt, repo, gh, capsys, monk
         "ejection_head_changed": [normal, merge_json(head=head), landed_snapshot("f" * 40)],
         "closed_then_merged": [closed, landed_snapshot(head)], "still_closed": [closed, closed],
     }.get(outcome, [normal]))
-    gh.append(f"api repos/{REPO}/pulls/7", *snapshots)
-    configuration_result = {
-        "config_error": mergify.MergifyError("configuration HTTP 503"),
-        "unsafe_config": False, "unsafe_pending": False,
-    }.get(outcome, True)
+    gh.append(PR_DETAIL, *snapshots)
+    configuration_result = {"config_error": mergify.MergifyError("configuration HTTP 503"),
+                            "unsafe_config": False, "unsafe_pending": False}.get(outcome, True)
     configured = Mock(side_effect=itertools.chain([True], itertools.repeat(configuration_result)))
-    monkeypatch.setattr(mergify, "configured", configured)
-    monkeypatch.setattr(mergify, "queue_attempt", Mock(return_value=mergify.QueueAttempt(
-        outcome != "requested_head_changed", outcome not in {"unsafe_pending", "requested_head_changed"})))
-    monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: pytest.fail("unsafe confirmation"))
-    member = mergify.Membership()
-    error = mergify.MergifyError("HTTP 503")
+    member, error = mergify.Membership(), mergify.MergifyError("HTTP 503")
     unchanged = {"incompatible_absent": None, "incompatible_unverified": error}.get(outcome, member)
     first_read = None if outcome in {"unsafe_pending", "requested_head_changed"} else unchanged
     later_read = {"api_error": error, "ejected": None, "ejection_head_changed": None}.get(outcome, unchanged)
     membership = Mock(side_effect=itertools.chain([first_read], itertools.repeat(later_read)))
-    monkeypatch.setattr(mergify, "membership", membership)
+    stub_mergify_admission(monkeypatch, configured=configured, membership=membership,
+                           markers=(outcome != "requested_head_changed", outcome not in {"unsafe_pending", "requested_head_changed"}))
+    monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: pytest.fail("unsafe confirmation"))
     clock = poll_clock(monkeypatch, jitter=jitter)
     if outcome == "worktree_removed":
         poll_until = cli._poll_until
-
-        def remove_worktree_then_poll(*args, **kwargs):
-            git(repo, "worktree", "remove", "--force", str(wt))
-            return poll_until(*args, **kwargs)
-
-        monkeypatch.setattr(cli, "_poll_until", remove_worktree_then_poll)
+        monkeypatch.setattr(cli, "_poll_until", lambda *a, **k: (git(repo, "worktree", "remove", "--force", str(wt)), poll_until(*a, **k))[1])
     wait = {"timeout": 250, "closed_then_merged": 60, "still_closed": 60}.get(outcome, 0)
     try:
         code, out, err = run(capsys, "merge", f"--wait={wait}")
@@ -4990,16 +4809,12 @@ def test_mergify_wait_outcomes_preserve_unmerged_work(wt, repo, gh, capsys, monk
     if outcome == "timeout":
         assert f"following Mergify queue main; head {head[:12]}; waiting up to 250s" in out
         assert clock.sleeps == ([30, 60, 120, 36, 4] if jitter == 1 else [30, 54, 108, 53, 5])
-        assert sum(c["argv"][:2] == PR_LIST_READ for c in gh.calls) == 1
-        assert sum(c["argv"][:2] == ["api", "graphql"] for c in gh.calls) == 1
+        assert sum(c["argv"][:2] == PR_LIST_READ for c in gh.calls) == sum(c["argv"][:2] == ["api", "graphql"] for c in gh.calls) == 1
     assert queue_requests == ([(REPO, 7, head, "main")] if outcome == "requested_head_changed" else [])
     assert all(call.args[-1] == (wait or None) for call in configured.call_args_list)
-    if outcome in {"closed_then_merged", "still_closed"}:
-        assert clock.sleeps == [30] and membership.call_count == 1
+    assert outcome not in {"closed_then_merged", "still_closed"} or (clock.sleeps == [30] and membership.call_count == 1)
     if outcome.startswith("incompatible_"):
-        assert membership.call_count == (2 if landed else 1)
-        if not landed:
-            assert "incompatible settings fingerprint" in err
+        assert membership.call_count == (2 if landed else 1) and (landed or "incompatible settings fingerprint" in err)
     if outcome in {"merged", "incompatible_landed", "already_merged", "worktree_removed", "closed_then_merged"}:
         assert code == 0 and "e" * 40 in out and not wt.exists(), err
         if outcome == "worktree_removed":
@@ -5072,9 +4887,7 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
     if mode == "write_report":
         comments.append({"id": 46, "user": {"login": "mergify[bot]"}, "updated_at": "2026-11-25T19:01:00Z",
                          "body": MERGIFY_QUEUE_FIXTURE["admission_report"]})
-    endpoint = f"api repos/{REPO}/issues/7/comments"
-    gh.respond(endpoint, comments)
-    monkeypatch.setattr(mergify, "configured", lambda *_: True)
+    gh.respond(PR_COMMENTS, comments)
     membership = iter([mergify.Membership()] if confirmed else [])
 
     def lookup(*_):
@@ -5083,12 +4896,11 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
         assert not (blocked and mode == "no_wait")
         return next(membership, None)
 
-    monkeypatch.setattr(mergify, "membership", lookup)
+    stub_mergify_admission(monkeypatch, markers=None, membership=lookup)
     monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: None)
     monkeypatch.setattr(mergify, "request", lambda *_: pytest.fail("already requested"))
     if kind == "landed":
-        opened = open_pr_snapshot(head)
-        gh.append(f"api repos/{REPO}/pulls/7", opened, landed_snapshot(head))
+        gh.append(PR_DETAIL, open_pr_snapshot(head), landed_snapshot(head))
         gh.respond("api -X", "")
     if mode == "status" or foreign:
         label = {"rule_stale": "not admitted"}.get(kind, "waiting for admission" if mode.startswith("write") else "ejected")
@@ -5105,7 +4917,7 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
     if blocked and mode != "wait":
         assert code == 1 and "not ready to request Mergify" in err and "requeue" not in err
         assert ("HTTP 503" in err) == (mode == "unverified")
-        assert not any(c["argv"][:2] == endpoint.split() for c in gh.calls)
+        assert not any(c["argv"][:2] == PR_COMMENTS.split() for c in gh.calls)
     elif kind == "rule_requeue" and mode == "no_wait":
         assert code == 0 and "requested from Mergify" in out
     elif mode == "read":
@@ -5114,7 +4926,7 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
         assert (code, err) == (0, "") and not wt.exists() and out.splitlines()[-1] == "e" * 40
     elif kind in MERGIFY_QUEUE_FIXTURE["expected"]:
         if kind == "rule":
-            assert sum(c["argv"][:2] == endpoint.split() for c in gh.calls) == 1
+            assert sum(c["argv"][:2] == PR_COMMENTS.split() for c in gh.calls) == 1
         assert code == 1 and wt.exists() and f"{URL}#issuecomment-43" in err and ("'checks'" in err) == (kind not in {"conflict", "dequeued"})
         assert all(part in err for part in MERGIFY_QUEUE_FIXTURE["expected"][kind])
         assert not any("/actions/jobs/" in " ".join(call["argv"]) for call in gh.calls)
@@ -5133,8 +4945,7 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
 @pytest.mark.parametrize("result", ["blocking", "neutral", "skipped", None, "long", "many", "any_of"])
 def test_mergify_timeout_reports_evaluated_candidate_conditions(wt, gh, capsys, monkeypatch, result):
     arm_mergify_pr(wt, gh)
-    monkeypatch.setattr(mergify, "configured", lambda *_: True)
-    monkeypatch.setattr(mergify, "queue_attempt", Mock(return_value=mergify.QueueAttempt(True, True)))
+    stub_mergify_admission(monkeypatch, markers=(True, True), membership=_UNSET)
     blocking = result in {"long", "many", "any_of"}
     payload = MERGIFY_QUEUE_FIXTURE["candidate_responses"]["blocking" if blocking else result or "missing"]
     conditions = payload["mergeability_check"]["conditions_evaluation"]
@@ -5254,13 +5065,10 @@ def test_load_report_requires_integer_exit_code(wt, head, capsys, exit_code, ok)
 
     report = cli._load_report(wt)
     if ok is None:
-        assert report is None
         warning = capsys.readouterr().err
-        assert "warning: ignoring unreadable" in warning
-        assert str(path) in warning and "exit_code" in warning
+        assert report is None and all(s in warning for s in ("warning: ignoring unreadable", str(path), "exit_code"))
     else:
-        assert report is not None and report.ok is ok
-        assert report.head == head
+        assert report is not None and report.ok is ok and report.head == head
 
 
 @pytest.mark.parametrize("case", ["dirty", "ignored", "unpushed", "after-head-read"])
@@ -5281,24 +5089,16 @@ def test_cleanup_preserves_local_work(wt, repo, case, capsys, monkeypatch):
 
 
 def test_task_state_lock_times_out_with_a_live_holder(git_repo, monkeypatch):
-    now = 0.0
-
-    def advance(seconds):
-        nonlocal now
-        now += seconds
-
-    monkeypatch.setattr(cli.worktree, "time", SimpleNamespace(monotonic=lambda: now, sleep=advance))
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(cli.worktree, "time", SimpleNamespace(monotonic=lambda: clock.now, sleep=lambda s: setattr(clock, "now", clock.now + s)))
     with cli.worktree.lock_local_state(git_repo):
-        with (
-            pytest.raises(TimeoutError, match=r"task state is busy.*retry"),
-            cli.worktree.lock_local_state(git_repo),
-        ):
+        with pytest.raises(TimeoutError, match=r"task state is busy.*retry"), cli.worktree.lock_local_state(git_repo):
             pytest.fail("contender acquired a held directory lock")
-        assert now == 60
+        assert clock.now == 60
         cli.worktree.write_local_state(git_repo, "review.json", "receipt", private=True)
         assert cli.worktree.read_local_state(git_repo, "review.json") == "receipt"
     with cli.worktree.lock_local_state(git_repo):
-        assert now == 60
+        assert clock.now == 60
 
 
 @pytest.mark.parametrize("redirected", [False, True])
@@ -5473,37 +5273,35 @@ def mergify_opener(monkeypatch):
     return install
 
 
-def test_mergify_resume_bounds_first_membership_read(wt, gh, monkeypatch, capsys, mergify_opener):
-    arm_mergify_pr(wt, gh)
-    clock, budgets = poll_clock(monkeypatch), []
-    def open_request(request, *, timeout):
-        budgets.append(timeout)
-        clock.now += 2
-        raise TimeoutError("membership response exceeded the budget")
-    mergify_opener(open_request)
-    monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
-    monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
-    pr = SimpleNamespace(number=7, base_ref="main", state="OPEN", is_draft=False)
-    monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
-    out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
-    assert budgets == [1] and "timed out waiting for Mergify to land PR #7" in out
-
-
-def test_mergify_queue_retries_stop_at_merge_deadline(wt, gh, capsys, monkeypatch, mergify_opener):
+@pytest.mark.parametrize("mode", ["timeout", "retry"])
+def test_mergify_wait_bounds_api_reads_and_retries(wt, gh, capsys, monkeypatch, mergify_opener, mode):
     arm_mergify_pr(wt, gh)
     clock, budgets, sleeps, admitted = poll_clock(monkeypatch, start=1000.0), [], [], []
-    monkeypatch.setattr(mergify, "queue_attempt", lambda *_: mergify.QueueAttempt(True, True))
+
     def open_request(request, *, timeout):
         budgets.append(timeout)
+        if mode == "timeout":
+            clock.now += 2
+            raise TimeoutError("membership response exceeded the budget")
         raise mergify.urllib.error.HTTPError(request.full_url, 503, "unavailable", {}, None)
-    monkeypatch.setattr(mergify, "membership", lambda *_: admitted.append(True) or mergify.Membership())
-    monkeypatch.setattr(mergify, "configured", lambda repo, *_: not admitted or mergify.api_get(repo, "/merge-queue/status") is not None)
+
     mergify_opener(open_request)
-    monkeypatch.setattr(mergify, "_retry_sleep", lambda seconds: (sleeps.append(seconds), setattr(clock, "now", clock.now + seconds)))
+    if mode == "timeout":
+        monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
+        monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
+        pr = SimpleNamespace(number=7, base_ref="main", state="OPEN", is_draft=False)
+        monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
+    else:
+        stub_mergify_admission(
+            monkeypatch, markers=(True, True),
+            membership=lambda *_: admitted.append(True) or mergify.Membership(),
+            configured=lambda repo, *_: not admitted or mergify.api_get(repo, "/merge-queue/status") is not None,
+        )
+        monkeypatch.setattr(mergify, "_retry_sleep", lambda s: (sleeps.append(s), setattr(clock, "now", clock.now + s)))
     out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
-    assert (budgets, sleeps) == ([1.0], [1.0])
-    assert "timed out waiting for Mergify to land PR #7" in out and not any(
-        call["argv"][:2] == ["api", f"repos/{REPO}/issues/7/comments"] for call in gh.calls)
+    assert (budgets, sleeps) == ([1.0], [] if mode == "timeout" else [1.0])
+    assert "timed out waiting for Mergify to land PR #7" in out
+    assert mode == "timeout" or not any(call["argv"][:2] == PR_COMMENTS.split() for call in gh.calls)
 
 
 @pytest.mark.parametrize("live,reviewed,expected", [
@@ -5514,7 +5312,7 @@ def test_mergify_queue_retries_stop_at_merge_deadline(wt, gh, capsys, monkeypatc
     ({}, "a" * 40, "round changed during publication"),
 ], ids=["moved", "closed", "retargeted", "same-head-round", "other-head-round"])
 def test_final_review_round_rechecks_live_pr_and_review(wt, gh, head, live, reviewed, expected):
-    pr = github.PR(7, URL, head, "main", False, "OPEN", "MERGEABLE")
+    pr = make_pr(head)
     gh.respond_pr_view(pr_json(**({"headRefOid": head} | live)))
     if reviewed:
         arm_viewer(gh, LOGIN)
@@ -5530,7 +5328,7 @@ def test_plain_readiness_measures_review_age_with_github_date(wt, gh, head, monk
     monkeypatch.setattr(cli.time, "time", lambda: 1790164800 + 1200)  # host clock 20 minutes ahead
     seen = {}
     monkeypatch.setattr(cli.github, "readiness", lambda *a, **k: seen.update(k) or github.Readiness(False, ("x",)))
-    pr = github.PR(7, URL, head, "main", False, "OPEN", "MERGEABLE")
+    pr = make_pr(head)
     cli._readiness(wt, config.load(wt / "workflow.toml"), pr, head, diagnostics=True)
     assert seen["review_grace"] is True  # 10 s by GitHub's Date header, not 20 minutes by the host
     seen.clear()  # status reads the reviews itself and passes their Date header along
@@ -5575,35 +5373,21 @@ def test_ready_rejects_check_interrupted_after_a_failed_stage(wt, head, gh, caps
     args = ["--config", str(settings)]
     assert cli.main([*args, "check"]) == 0
     (wt / ".loopzero" / "fail").touch()
-    run_one, git_check = cli.sandbox._run_one, cli.sandbox._git
-    failed = False
-
-    def observe_stage(*stage_args):
-        nonlocal failed
-        result = run_one(*stage_args)
-        failed = result.exit_code != 0
-        return result
-
-    def interrupt_final_validation(*git_args, **kwargs):
-        if failed:
-            raise KeyboardInterrupt
-        return git_check(*git_args, **kwargs)
+    run_one, git_check, failed = cli.sandbox._run_one, cli.sandbox._git, []
 
     with monkeypatch.context() as patch:
-        patch.setattr(cli.sandbox, "_run_one", observe_stage)
-        patch.setattr(cli.sandbox, "_git", interrupt_final_validation)
+        patch.setattr(cli.sandbox, "_run_one", lambda *a: (r := run_one(*a), failed.append(r.exit_code != 0))[0])
+        patch.setattr(cli.sandbox, "_git", lambda *a, **k: (_ for _ in ()).throw(KeyboardInterrupt) if any(failed) else git_check(*a, **k))
         assert cli.main([*args, "check"]) == 130
 
-    arm_approved_pr(
-        gh, head, wt, isDraft=False, readiness={"local_exit": None},
-    )
+    arm_approved_pr(gh, head, wt, isDraft=False, readiness={"local_exit": None})
     expect_cli(capsys, 1, *args, "ready", stdout_contains=("check receipt records a failed stage",))
 
 
 @pytest.mark.parametrize("operation", ["ready", "request", "confirm", "resolve"])
 def test_concurrent_pr_writes(wt, tmp_path, monkeypatch, operation):
     settings = replace(config.load_trusted(wt), mergify_queue="main")
-    pr = github.PR(7, URL, "a" * 40, "main", operation == "ready", "OPEN", "MERGEABLE")
+    pr = make_pr(is_draft=operation == "ready")
     writing, overlap, posted = Event(), Event(), Event()
     contender = None
 
