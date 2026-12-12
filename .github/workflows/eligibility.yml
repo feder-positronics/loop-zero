@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: PR number to refresh after supported review/thread changes
+        description: PR number without leading zeros to refresh after supported review/thread changes
         required: true
         type: string
 permissions: {}
@@ -21,8 +21,7 @@ jobs:
   # Only candidate attestation reads the Mergify queue, so only that job carries the
   # Mergify credential and its main-only environment. Source PRs never wait on that
   # environment, whose deployment gate intermittently hangs on GitHub's side.
-  # loopzero.hosted classifies the PR itself; a candidate event that reached the keyless
-  # job would fail closed (no MERGIFY_API_KEY) and publish a failure, never a pass.
+  # Manual and workflow_run refreshes cannot attest candidates or replace their status.
   source-eligibility:
     # Skip title/body edits before a runner is allocated. Draft churn
     # waits for readiness except when conversion or a hold change needs a refresh.
@@ -38,7 +37,7 @@ jobs:
         !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')))
     # Skipped events stay out of the group and cannot replace a pending refresh.
     concurrency:
-      group: eligibility-source-${{ github.repository }}-${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number || inputs.pr || format('run-{0}', github.run_id) }}
+      group: eligibility-source-${{ github.repository }}-${{ github.event.pull_request.number || (!github.event.workflow_run.pull_requests[1] && github.event.workflow_run.pull_requests[0].number) || inputs.pr || format('run-{0}', github.run_id) }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:

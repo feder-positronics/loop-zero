@@ -43,6 +43,7 @@ def test_eligibility_entry_points_report_malformed_config(tmp_path, module, args
     ({"workflow_run": {"pull_requests": [{"number": 7}]}}, 7),
     ({"inputs": {"pr": "7"}}, 7),
     ({"inputs": {"pr": "$(echo unsafe)"}}, None),
+    ({"inputs": {"pr": "007"}}, None),
     ({"inputs": {"pr": True}}, None),
     ({"workflow_run": {"pull_requests": []}}, None),
     ({"workflow_run": {"pull_requests": [{"number": 7}, {"number": 8}]}}, None),
