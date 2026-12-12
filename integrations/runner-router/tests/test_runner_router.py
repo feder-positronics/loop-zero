@@ -1,7 +1,9 @@
 import json
 import subprocess
+import tomllib
 from datetime import UTC, datetime
-from importlib.metadata import EntryPoint, EntryPoints, distribution, entry_points
+from importlib.metadata import EntryPoint, EntryPoints
+from pathlib import Path
 
 import pytest
 
@@ -186,10 +188,12 @@ def test_inaccessible_repository_is_not_reported_as_unset(cli, capsys):
     assert not output.out
 
 
-def test_installed_backend_entry_points():
-    plugins = distribution("loopzero-runner-router").entry_points.select(group=BACKEND_GROUP)
-    assert sorted(plugin.name for plugin in plugins) == ["blacksmith", "github", "local"]
-    assert all(callable(plugin.load()) for plugin in plugins)
+def test_declared_backend_entry_points():
+    path = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    plugins = tomllib.loads(path.read_text())["project"]["entry-points"][BACKEND_GROUP]
+    assert sorted(plugins) == ["blacksmith", "github", "local"]
+    for name, target in plugins.items():
+        assert callable(EntryPoint(name, target, BACKEND_GROUP).load())
 
 
 def test_status_uses_config_labels_without_plugin(cli, capsys, monkeypatch):
@@ -203,7 +207,10 @@ def test_status_uses_config_labels_without_plugin(cli, capsys, monkeypatch):
 def test_builtin_backend_ignores_colliding_plugins(cli, capsys, monkeypatch):
     run, fake = cli
     fake.value = "blacksmith"
-    plugins = (*entry_points(group=BACKEND_GROUP), EntryPoint("blacksmith", "missing:labels", BACKEND_GROUP))
+    plugins = (
+        EntryPoint("blacksmith", "loopzero_runner_router.backends:labels", BACKEND_GROUP),
+        EntryPoint("blacksmith", "missing:labels", BACKEND_GROUP),
+    )
     monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(plugins))
     assert run("status", "--json") == 0
     assert json.loads(capsys.readouterr().out)[0]["labels"] == ["blacksmith-8vcpu-ubuntu-2404"]
