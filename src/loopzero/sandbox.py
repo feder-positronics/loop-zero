@@ -408,7 +408,9 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
                 return None
             else:
                 digest = _read_input_digest(filename, info, digests)
-                contents.append((file_mode & 0o111, digest) if mode is None else digest)
+                execute = file_mode & 0o111
+                expected = {"100644": 0, "100755": 0o111}.get(mode)
+                contents.append(digest if execute == expected else (execute, digest))
     except (OSError, ValueError, SyntaxError, RuntimeError, SandboxUnavailable, _proc.ProcTimeout):
         return None
     # An empty key certifies that the lookup found no input files.

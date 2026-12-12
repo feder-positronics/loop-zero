@@ -134,17 +134,13 @@ def _fake_claude(bin_dir: Path, stdout: object, *, exit_code: int = 0, capture_e
     )
 
 
-def _codex_probes(version):
-    return f'''if [ "$1" = --version ]; then printf '%s\\n' {shlex.quote(version)}; exit 0; fi\n'''
-
-
 def _real_claude(path, guard):
     payload = shlex.quote(json.dumps(_claude_envelope(APPROVE)))
     write_fake_tool(path.parent, path.name, f"set -eu\ncat >/dev/null\n{guard}\nprintf '%s\\n' {payload}\n")
 
 
-def _real_codex(path, guard, *, version="codex-cli 0.161.0"):
-    write_fake_tool(path.parent, path.name, _codex_probes(version) + textwrap.dedent(f"""
+def _real_codex(path, guard):
+    write_fake_tool(path.parent, path.name, textwrap.dedent(f"""
         set -eu
         cat >/dev/null
         {guard}
@@ -154,16 +150,13 @@ def _real_codex(path, guard, *, version="codex-cli 0.161.0"):
     """))
 
 
-def _fake_codex(bin_dir, last_message, *, exit_code=0, stderr="", version="codex-cli 0.161.0",
+def _fake_codex(bin_dir, last_message, *, exit_code=0, stderr="",
                 rollout=None, events=None, leading_events=()):
     return write_fake_tool(bin_dir, "codex", f"""#!/usr/bin/python3 -S
 import argparse, json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
-if args == ["--version"]:
-    print({version!r})
-    sys.exit()
 bin_dir = Path({str(bin_dir)!r})
 home = Path(os.environ.get("CODEX_HOME") or os.environ.get("HOME", "") + "/.codex")
 (bin_dir / "codex.argv").write_bytes(b"".join(os.fsencode(arg) + b"\\0" for arg in args))
@@ -811,8 +804,7 @@ def test_review_mounts_only_implicit_runtime_files(repo, fake_bin, tmp_path, fak
     if real:
         guard = "test ! -e " + shlex.quote(str(history)) + " || exit 70\n"
         if family == "codex":
-            _real_codex(native, guard + shlex.quote(str(helper)) + " || exit 71",
-                        version="codex-cli 0.164.0")
+            _real_codex(native, guard + shlex.quote(str(helper)) + " || exit 71")
         else:
             _real_claude(native, guard)
     else:
@@ -854,20 +846,31 @@ def test_claude_settings_and_merged_calls_preserve_native_evidence(fake_bin, tmp
     assert runners.validate_runner_result(merged)
 
 
+def test_codex_preserves_unicode_line_separators_in_tool_output():
+    native = json.loads(_native_codex_result("a" * 40).raw)
+    events = native["events"]
+    events[2]["item"]["aggregated_output"] = "a\u0085b\u2028c\u2029d"
+    stream = "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+    _, envelope = runners._codex_provenance(stream, "", native["final_message"])
+    assert envelope["events"] == events
+
+
 @pytest.mark.parametrize("stderr,expected", [
     ("", {"model": None, "effort": None}),
     ("model: reported-model\nreasoning effort: high\nSECRET-NOT-PERSISTED", {"model": "reported-model", "effort": "high"}),
     ("model: " + "x" * 129 + "\nreasoning effort: high extra", {"model": None, "effort": None}),
     ("diagnostic model: ignored\neffort: high", {"model": None, "effort": None}),
+    ("model: first\nmodel: second\nreasoning effort: high\nreasoning effort: low", {"model": None, "effort": None}),
     ("model:\nSECRET-NOT-PERSISTED", {"model": None, "effort": None}),
     ("\x1b[32mmodel: observed\x1b[0m\nreasoning effort: high", {"model": "observed", "effort": "high"}),
 ])
 def test_codex_retains_only_recognized_bounded_cli_claims(fake_bin, tmp_path, stderr, expected):
     _fake_codex(fake_bin, json.dumps(APPROVE), stderr=stderr)
-    result = _review("codex", tmp_path, model="requested-model", effort="medium")
-    assert result.provenance["requested_settings"] == [{"model": "requested-model", "effort": "medium"}]
+    result = _review("codex", tmp_path)
+    assert result.provenance["requested_settings"] == [{"model": None, "effort": None}]
     assert json.loads(result.raw)["reported_settings"] == expected
-    assert "SECRET-NOT-PERSISTED" not in result.raw
+    assert result.model == expected["model"]
+    assert "SECRET-NOT-PERSISTED" not in repr(result)
 
 
 @pytest.mark.parametrize("failure,diagnostic", [
@@ -1061,9 +1064,10 @@ def test_split_diff_default_budget_is_200000_bytes(extra: int, count: int) -> No
     assert len(split_diff(first + second)) == count
 
 
-def test_split_diff_encodes_long_utf8_line_in_linear_work() -> None:
-    diff = "diff --git a/new.txt b/new.txt\n+" + "aé€😀" * 1500 + "\n"
-    budget = 511
+@pytest.mark.parametrize("lines,budget", [("+" + "aé€😀" * 1500 + "\n", 511), ("+\n" * 10001, 20000)],
+                         ids=["long-utf8-line", "many-short-lines"])
+def test_split_diff_encodes_in_linear_work(lines, budget):
+    diff = "diff --git a/new.txt b/new.txt\n" + lines
     encoded_chars = 0
 
     def count_encodes(frame, event, arg):
@@ -1142,7 +1146,8 @@ def test_codex_rollout_settings_are_exact_native_claims(fake_bin, tmp_path, repo
              "duplicate-meta": metadata}
     if case in extra:
         records.append(extra[case])
-    rollout = "\n".join(map(json.dumps, records)) + ("\n{" if case == "malformed" else "")
+    records.append({"type": "response_item", "payload": "tool\u2028output"})
+    rollout = "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + ("\n{" if case == "malformed" else "")
     if case in ("ambiguous", "no-thread", "symlink", "fifo", "oversize", "parentlink"):
         home = tmp_path / "private-home"
         sessions = home / ".codex/sessions/2026/10/30"
@@ -1165,16 +1170,16 @@ def test_codex_rollout_settings_are_exact_native_claims(fake_bin, tmp_path, repo
             sessions.symlink_to(outside, target_is_directory=True)
         events = [{"type": "thread.started", "thread_id": sid}] if case != "no-thread" else []
         events += [{"type": "turn.completed", "usage": {"input_tokens": 1}}]
-        _, raw = runners._codex_provenance("\n".join(map(json.dumps, events)),
-                                           f"session id: {sid}", "{}", home=home)
+        _, envelope = runners._codex_provenance("\n".join(map(json.dumps, events)),
+                                                f"session id: {sid}", "{}", home=home)
     else:
         _fake_codex(fake_bin, json.dumps(APPROVE), rollout=None if case == "missing" else rollout,
                     stderr="model: banner-model\nreasoning effort: low" if case == "banner" else "")
         result = _review("codex", repo, model="requested-model", effort="medium")
-        raw = result.raw
+        envelope = json.loads(result.raw)
         assert not Path((fake_bin / "codex.home").read_text()).exists()
     model, effort = {"banner": ("banner-model", "low"), "valid": ("native-model", "high")}.get(case, (None, None))
-    assert json.loads(raw)["reported_settings"] == {"model": model, "effort": effort}
+    assert envelope["reported_settings"] == {"model": model, "effort": effort}
 
 
 @pytest.mark.parametrize("family", ["claude", "codex"])
@@ -1192,7 +1197,6 @@ runners._auth_binds = lambda *args: ()
 runners._sandbox_prefix = lambda family, cwd, home, *args: (
     ["env", f"HOME={home}"], runners._review_config(family, Path(binary), ()), Path(binary)
 )
-runners._observe_codex_version = lambda *args: None
 communicate = subprocess.Popen.communicate
 
 def announce(child, *args, **kwargs):

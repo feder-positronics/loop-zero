@@ -134,10 +134,10 @@ def pages(inputs, path, cutoff=None, *, allow_unrecorded=False, **params):
             ["gh", "api", "--method", "GET", url]), list)
         if batch is None:
             return None
+        if cutoff is not None:
+            batch = [row for row in batch if not row.get("updated_at") or timestamp(row["updated_at"]) >= cutoff]
         rows.extend(batch)
-        if len(batch) < 100 or (
-            cutoff is not None and timestamp(batch[-1]["updated_at"]) < cutoff
-        ):
+        if len(batch) < 100:
             return rows
     return rows
 
@@ -449,7 +449,7 @@ def closure_reasons(inputs, repo, issue):
     if closed is not None and not any(event.get("event") == "reopened" for event in timeline):
         if closures and closures[-1][0] == closed and closures[-1][1] is not None:
             return closures
-        return [(closed, "completed")] if issue.get("state_reason") == "completed" else []
+        return [(closed, issue.get("state_reason"))]
     # Only the matching latest closure can inherit the issue record's reason.
     if closures and closures[-1] == (closed, None):
         closures[-1] = (closed, issue.get("state_reason"))

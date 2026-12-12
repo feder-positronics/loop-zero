@@ -28,11 +28,10 @@ TAIL_CHARS = 2000
 CLAUDE_AUTH_ENV = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 CODEX_AUTH_ENV = ("OPENAI_API_KEY",)
 BASE_ENV = ("PATH", "LANG", "LC_ALL", "TERM")
-_CODEX_MODEL_RE = re.compile(r"^\s*model\s*:\s*(\S.*?)\s*$", re.IGNORECASE | re.MULTILINE)
-_CODEX_REPORTED_MODEL_RE = re.compile(r"^[ \t]*model[ \t]*:[ \t]*([^\r\n]+)$",
-                                      re.IGNORECASE | re.MULTILINE)
-_CODEX_EFFORT_RE = re.compile(r"^[ \t]*reasoning effort[ \t]*:[ \t]*([^\r\n]+)$",
-                              re.IGNORECASE | re.MULTILINE)
+_CODEX_BANNERS = {
+    key: re.compile(rf"^[ \t]*{label}[ \t]*:([^\r\n]*)\r?$", re.IGNORECASE | re.MULTILINE)
+    for key, label in (("model", "model"), ("effort", "reasoning effort"))
+}
 
 _AUTH_FAILURE = re.compile(
     r"not logged in|please run /login|please (?:run )?`?codex login`?|invalid api key"
@@ -460,7 +459,7 @@ def _claude_provenance(envelope: dict, raw: str) -> dict[str, object]:
 
 def _json_lines(text: str) -> list[dict]:
     events: list[dict] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         with contextlib.suppress(json.JSONDecodeError):
             value = json.loads(line)
             if isinstance(value, dict):
@@ -787,7 +786,7 @@ def _codex_rollout_settings(home: Path, session_id: str) -> dict:
             return unknown
         if (snapshot := _read_codex_file(paths[0], max_bytes=8 * 1024 * 1024)) is None:
             return unknown
-        records = [json.loads(line) for line in snapshot.decode("utf-8").splitlines()]
+        records = [json.loads(line) for line in snapshot.decode("utf-8").removesuffix("\n").split("\n")]
         if any(not isinstance(record, dict) for record in records):
             return unknown
         metadata = [record.get("payload") for record in records if record.get("type") == "session_meta"]
@@ -802,7 +801,7 @@ def _codex_rollout_settings(home: Path, session_id: str) -> dict:
 
 
 def _codex_provenance(stdout: str, stderr: str, message: str, *,
-                      home: Path | None = None) -> tuple[dict[str, object], str]:
+                      home: Path | None = None) -> tuple[dict[str, object], dict]:
     events = _json_lines(stdout)
     if codex_fatal_startup({"type": "codex_exec_result", "events": events}):
         raise RunnerBadOutput("codex: fatal Code Mode startup failure", _tail(stdout))
@@ -819,9 +818,9 @@ def _codex_provenance(stdout: str, stderr: str, message: str, *,
     if not session_id or not isinstance(usage, dict):
         raise RunnerBadOutput("codex: execution output lacks session/token provenance", _tail(stdout + stderr))
     clean_stderr = re.sub(r"\x1b\[[0-9;]*m", "", stderr)
-    banners = {"model": _CODEX_REPORTED_MODEL_RE.search(clean_stderr),
-               "effort": _CODEX_EFFORT_RE.search(clean_stderr)}
-    claims = {key: _setting(match.group(1).strip()) if match else None for key, match in banners.items()}
+    banners = {key: {_setting(value.strip()) for value in pattern.findall(clean_stderr)}
+               for key, pattern in _CODEX_BANNERS.items()}
+    claims = {key: next(iter(values)) if len(values) == 1 else None for key, values in banners.items()}
     if (home is not None and not any(banners.values())
             and [event.get("thread_id") for event in events if event.get("type") == "thread.started"] == [session_id]):
         claims = _codex_rollout_settings(home, session_id)
@@ -830,7 +829,7 @@ def _codex_provenance(stdout: str, stderr: str, message: str, *,
         "final_message": message, "events": events, "reported_settings": claims,
     }
     provenance = {"family": "codex", "session_id": session_id, "session_ids": [session_id], "token_usage": usage}
-    return provenance, json.dumps(envelope, separators=(",", ":"))
+    return provenance, envelope
 
 
 def _review_claude(
@@ -949,22 +948,20 @@ def _review_codex(
         except UnicodeDecodeError as exc:
             fragment = _tail(message_bytes.decode(errors="replace"))
             raise RunnerMalformedOutput("codex: final message is not UTF-8", fragment) from exc
-        provenance, raw = _codex_provenance(done.stdout, done.stderr, message, home=home)
+        provenance, envelope = _codex_provenance(done.stdout, done.stderr, message, home=home)
     if not message.strip():
         raise RunnerBadOutput("codex: no final message written", _tail(done.stdout + done.stderr))
     try:
         payload = _extract_json_object(message)
     except ValueError as exc:
         raise RunnerMalformedOutput("codex: final message is not JSON", _tail(message)) from exc
-    envelope = _evidence_json(raw)
     envelope["configured_settings"] = configured
     if review_context is not None:
         envelope["review_context"] = review_context
     raw = json.dumps(envelope, separators=(",", ":"))
     provenance["requested_settings"] = [requested]
-    banner_model = _CODEX_MODEL_RE.search(done.stderr)
     review = parse_review(payload, family="codex", head=head, kind=kind, raw=raw, excerpt=message)
-    return replace(review, model=model or (banner_model.group(1) if banner_model else None),
+    return replace(review, model=model or envelope["reported_settings"]["model"],
                    effort=effort, duration_s=done.duration_s, provenance=provenance)
 
 
@@ -1039,14 +1036,16 @@ def split_diff(diff: str, budget: int = 200_000) -> list[str]:
 
 
 def _pack_bytes(pieces: Iterable[str], budget: int) -> list[str]:
-    chunks, current = [], ""
+    chunks, current, size = [], [], 0
     for piece in pieces:
-        if current and len((current + piece).encode()) > budget:
-            chunks.append(current)
-            current = ""
-        current += piece
-    if current:
-        chunks.append(current)
+        length = len(piece.encode())
+        if size and size + length > budget:
+            chunks.append("".join(current))
+            current, size = [], 0
+        current.append(piece)
+        size += length
+    if size:
+        chunks.append("".join(current))
     return chunks
 
 

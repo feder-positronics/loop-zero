@@ -99,8 +99,8 @@ def _remote_workflow(worktree: Path, branch: str, previous: Config | None, *,
         fetched = run_git(worktree, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
                           "--no-write-fetch-head", "origin", f"+refs/heads/{branch}:{ref}", timeout=read_timeout(60))
         if fetched.exit_code != 0:
-            message = re.sub(r"""(?i)(https?://)[^\s/?#'"<>`]+@""", r"\1[REDACTED]@",
-                             _proc.tail(fetched.stderr or fetched.stdout, 1) or f"git exited {fetched.exit_code}")
+            diagnostic = worktree_mod.redact_git_url(fetched.stderr or fetched.stdout)
+            message = _proc.tail(diagnostic, 1) or f"git exited {fetched.exit_code}"
             raise ConfigError(f"could not refresh origin/{branch}: {message}. Verify network connectivity and access to origin/{branch}, then rerun the command. If the branch is missing, check repo.base or supply --config.")
     local_env = {"GIT_NO_REPLACE_OBJECTS": "1"}
     # Stage-boundary reads reuse the existing ref without fetching absent objects.
@@ -125,14 +125,14 @@ def load_trusted(worktree: Path, *, previous: Config | None = None, refresh: boo
                  read_timeout: Callable[[float], float] = float) -> Config:
     """Select trusted delivery policy, reusing earlier loads from the same validation mode."""
     prefix = "refs/remotes/origin/"
-    default = run_git(worktree, "symbolic-ref", "--quiet", f"{prefix}HEAD", timeout=read_timeout(60))
-    ref = default.stdout.strip()
-    if default.exit_code != 0 or not ref.startswith(prefix):
+    default = _proc.run_git_paths(["git", "symbolic-ref", "--quiet", f"{prefix}HEAD"], cwd=worktree,
+                                  env_allowlist=worktree_mod.GIT_ENV, timeout=read_timeout(60))
+    if default.exit_code != 0 or not default.stdout.startswith(prefix):
         raise ConfigError(
             "cannot resolve the trusted origin default branch. Run git remote set-head origin --auto, "
             "or supply --config for bootstrap or an override."
         )
-    branch = ref.removeprefix(prefix)
+    branch = default.stdout.removeprefix(prefix)
     for _ in range(2):
         policy, revision = _remote_workflow(worktree, branch, previous, refresh=refresh,
                                             require_ci=require_ci, read_timeout=read_timeout)
