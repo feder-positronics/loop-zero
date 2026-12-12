@@ -51,7 +51,7 @@ class Fit:
     reason: str
 
 
-def _count(value: int, name: str) -> int:
+def _count(value: object, name: str) -> int:
     if type(value) is not int or value < 0:
         raise ValueError(f"{name} must be a nonnegative integer")
     return value

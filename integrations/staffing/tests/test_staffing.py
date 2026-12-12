@@ -141,13 +141,18 @@ def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
     resample(sources[1], 45)
     second = read_staffing(REPO, *sources, previous=first)
     assert second["notice"] is not None
-    resample(sources[1], 40)
-    sources[0].write_text('[staffing]\ncoordinator="Lean"\nmin=0\n', encoding="utf-8")
-    older = read_staffing(REPO, *sources, previous=second)
-    assert older["status"] == "within"
-    assert older["notice_state"] == second["notice_state"]
-    sources[0].write_text('[staffing]\ncoordinator="Lean"\n', encoding="utf-8")
     resample(sources[1], 50)
+    sources[0].write_text("[invalid]", encoding="utf-8")
+    unknown = read_staffing(REPO, *sources, previous=second)
+    assert unknown["status"] == "unknown"
+    assert unknown["notice_state"] == {**second["notice_state"], "census_at": unknown["census"]["observed_at"]}
+    resample(sources[1], 48)
+    sources[0].write_text('[staffing]\ncoordinator="Lean"\nmin=0\n', encoding="utf-8")
+    older = read_staffing(REPO, *sources, previous=unknown)
+    assert older["status"] == "within"
+    assert older["notice_state"] == unknown["notice_state"]
+    sources[0].write_text('[staffing]\ncoordinator="Lean"\n', encoding="utf-8")
+    resample(sources[1], 55)
     later = read_staffing(REPO, *sources, previous=older)
     assert later["notice"] is None
 

@@ -49,7 +49,9 @@ def trend(targets, previous):
 
 def growth(root, since, head, include, skip):
     try:
-        numstat = git(root, "diff", "--numstat", "--no-renames", "-z", since, head)
+        numstat = git(
+            root, "diff", "--numstat", "--no-renames", "-z", "--end-of-options", since, head, "--",
+        )
     except subprocess.SubprocessError:
         return None
     added = removed = 0
@@ -81,7 +83,7 @@ def markdown(report):
             f"({delta:+} estimated deletable lines)."
         )
     if report["growth"] is None:
-        lines.append("- Repo growth awaits a previous report with a head.")
+        lines.append("- Repo growth is unavailable.")
     else:
         size = report["growth"]
         lines.append(

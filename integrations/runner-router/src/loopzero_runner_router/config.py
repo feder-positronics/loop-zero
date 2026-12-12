@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 
-from .capacity import CapacityConfig, HostCapacity, LaneCapacity
+from .capacity import CapacityConfig, HostCapacity, LaneCapacity, _count
 from .spend import SpendSource, valid_usd
 
 
@@ -87,12 +87,6 @@ def _capacity_table(raw: object, name: str, fields: set[str] | None = None) -> d
     return raw
 
 
-def _capacity_int(raw: object, name: str) -> int:
-    if type(raw) is not int or raw < 0:
-        raise ValueError(f"{name} must be a nonnegative integer")
-    return raw
-
-
 def _capacity_cores(raw: object, name: str, *, reserve: bool = False) -> Fraction:
     if type(raw) not in (int, float) or (type(raw) is float and not math.isfinite(raw)):
         raise ValueError(f"{name} must be a finite core count")
@@ -106,7 +100,7 @@ def _read_host_capacity(raw: object, name: str) -> HostCapacity:
     table = _capacity_table(raw, name, {"cores", "memory_floor_mib"})
     return HostCapacity(
         _capacity_cores(table.get("cores"), f"{name}.cores"),
-        _capacity_int(table.get("memory_floor_mib"), f"{name}.memory_floor_mib"),
+        _count(table.get("memory_floor_mib"), f"{name}.memory_floor_mib"),
     )
 
 
@@ -119,13 +113,13 @@ def _read_lane_capacity(raw: object, name: str) -> LaneCapacity:
     )
     return LaneCapacity(
         cores=_capacity_cores(table.get("cores"), f"{name}.cores"),
-        memory_mib=_capacity_int(table.get("memory_mib", 0), f"{name}.memory_mib"),
+        memory_mib=_count(table.get("memory_mib", 0), f"{name}.memory_mib"),
         reserve_cores=_capacity_cores(
             table.get("reserve_cores", 0), f"{name}.reserve_cores", reserve=True,
         ),
-        reserve_jobs=_capacity_int(table.get("reserve_jobs", 0), f"{name}.reserve_jobs"),
-        priority=_capacity_int(table.get("priority", 0), f"{name}.priority"),
-        listener_reserve_jobs=_capacity_int(
+        reserve_jobs=_count(table.get("reserve_jobs", 0), f"{name}.reserve_jobs"),
+        priority=_count(table.get("priority", 0), f"{name}.priority"),
+        listener_reserve_jobs=_count(
             table.get("listener_reserve_jobs", 0), f"{name}.listener_reserve_jobs",
         ),
     )

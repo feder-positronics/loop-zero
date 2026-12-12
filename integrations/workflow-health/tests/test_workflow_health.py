@@ -126,11 +126,12 @@ def test_stale_rerun_reuses_issue_and_updates_changed_evidence(invocation):
     assert len(client.issues) == 1
 
 
-def test_outside_issue_author_cannot_claim_marker(invocation):
+@pytest.mark.parametrize(("association", "template"), [("NONE", "{}"), ("MEMBER", "Example:\n```\n{}```")])
+def test_outside_author_or_quoted_marker_cannot_claim_issue(invocation, association, template):
     client, _, call = invocation
     assert cli.main(call) == 0
-    body = client.issues[0]["body"]
-    client.issues[0].update(user={"type": "User"}, author_association="NONE")
+    body = template.format(client.issues[0]["body"])
+    client.issues[0].update(user={"type": "User"}, author_association=association, body=body)
     assert cli.main(call) == 0
     assert client.writes == [("POST", "issues"), ("POST", "issues")]
     assert client.issues[0]["body"] == body
@@ -305,6 +306,22 @@ def test_unfinished_runs_only_affect_their_own_figures(workflow, age, unknown):
     assert {key for key, reasons in report["metric_incomplete_reasons"].items() if reasons} == unknown
     assert report["workflow_runs_per_merge"] == 2.5
     assert report["merge_latency_p90_hours"] == 3.8
+
+
+@pytest.mark.parametrize("branch", ["feature", "mergify/merge-queue/main/pr-3", None])
+def test_failed_run_refresh_only_affects_possible_candidates(branch):
+    class FailedRefresh(DeliveryStub):
+        def request(self, path, *, params):
+            if path == "actions/runs/3":
+                raise GitHubError("run unavailable")
+            response = super().request(path, params=params)
+            if path == "actions/workflows/ci.yml/runs":
+                response["workflow_runs"][0].update(conclusion=None, head_branch=branch)
+            return response
+
+    report = collect(FailedRefresh(), "acme/demo", parse(CONFIG).delivery, NOW)
+    assert report["cost_per_merge_usd"] is None
+    assert report["candidate_first_pass_rate"] == (0 if branch == "feature" else None)
 
 
 def test_delivery_job_budget_does_not_hide_measured_figures():

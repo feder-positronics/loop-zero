@@ -192,7 +192,7 @@ def notice_state(reading, previous):
     newest = {"census_at": observed or seen} if observed or seen else {}  # keep the older-sample guard
     if status in ("unknown", "within"):
         if status == "unknown" and previous_state.get("sent"):
-            return previous_state, None
+            return previous_state | newest, None
         return newest, None
     same = previous_state.get("direction") == status
     sent = same and previous_state.get("sent", False)

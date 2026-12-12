@@ -142,6 +142,16 @@ def test_daily_trend_and_markdown(repo, tmp_path):
     assert "Repo growth since the previous report: +50 -0 lines (net +50)." in comment
 
 
+@pytest.mark.parametrize("head", ["--stat", "missing-revision"])
+def test_unusable_previous_head_reports_unavailable_growth(repo, tmp_path, head):
+    previous = tmp_path / "before.json"
+    previous.write_text(json.dumps({"head": head, "targets": []}))
+    markdown = tmp_path / "comment.md"
+    result = report(repo, "", "--previous", previous, "--markdown", markdown)
+    assert result["growth"] is None
+    assert "Repo growth is unavailable." in markdown.read_text()
+
+
 def test_configured_module_windows(repo):
     commit(repo, 4 * 24, {"src/large.py": "code\n" * 100})
     commit(repo, 2 * 24, {"src/recent.py": "code\n" * 100})
@@ -155,7 +165,8 @@ def test_shallow_history_does_not_count_boundary_files_as_added(repo, tmp_path):
     commit(repo, 2, {"src/new.py": "code\n" * 10})
     shallow = tmp_path / "shallow"
     git(tmp_path, "clone", "-q", "--depth=1", repo.as_uri(), str(shallow))
-    result = report(shallow, 'stale_paths = ["docs/**"]')
+    result = report(shallow, 'stale_paths = ["docs/**"]\nchurn_min_product = 0')
     assert result["targets"] == []
+    assert result["signals"]["size_churn"] == "unavailable (shallow history)"
     assert result["signals"]["new_module"] == "unavailable (shallow history)"
     assert result["signals"]["stale"] == "unavailable (shallow history)"
