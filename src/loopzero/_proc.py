@@ -1,4 +1,4 @@
-"""The single subprocess helper. Every external command goes through `run`."""
+"""Shared helpers for running subprocesses and handling their output."""
 
 from __future__ import annotations
 

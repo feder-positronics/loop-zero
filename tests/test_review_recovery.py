@@ -375,8 +375,7 @@ def test_repost_confirms_published_legacy_fallback_note_but_never_posts_one(
 ):
     legacy = "independent reviewers failed: codex: /home/u/secret: boom"
     git(wt, "commit", "-q", "--allow-empty", "-m", "by claude\n\nCo-Authored-By: Claude <n@a.c>")
-    fake_tool("codex", "if [ \"$1\" = --version ]; then echo 'codex-cli 0.161.0'; exit 0; fi\n"
-              "echo 'Please run codex login' >&2\nexit 1\n")
+    fake_tool("codex", "echo 'Please run codex login' >&2\nexit 1\n")
 
     redacted = "independent reviewers failed: codex: not authenticated"
 

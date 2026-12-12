@@ -1,7 +1,6 @@
-"""Synthetic Codex 0.165.0 streams with inspection and no reported settings."""
+"""Launch settings with missing or conflicting native claims."""
 import dataclasses
 import json
-from pathlib import Path
 
 import pytest
 
@@ -13,20 +12,20 @@ from tests.test_runners import (
     _claude_envelope,
     _fake_claude,
     _fake_codex,
+    _native_codex_result,
     _review,
     fake_bwrap,  # noqa: F401
 )
 
 
-@pytest.mark.parametrize("stream", ["five-reads", "seven-reads"])
 @pytest.mark.parametrize("mode", ["pinned", "default", "model-only", "effort-only", "wrong", "reported-conflict", "failed-read"])
-def test_refused_stream_fresh_launch_records_only_explicit_flags(fake_bin, tmp_path, stream, mode):
+def test_fresh_launch_records_only_explicit_flags(fake_bin, tmp_path, mode):
     git(tmp_path, "init", "-q")
-    raw = json.loads((Path(__file__).parent / f"fixtures/codex-0165-refused-{stream}.json").read_text())
-    context = raw.pop("review_context")
+    raw = json.loads(_native_codex_result("a" * 40).raw)
+    context = raw["review_context"]
     if mode == "failed-read":
-        raw["events"][3]["item"]["exit_code"] = 1
-    _fake_codex(fake_bin, raw["final_message"], version="codex-cli 0.165.0", events=raw["events"],
+        raw["events"][2]["item"]["exit_code"] = 1
+    _fake_codex(fake_bin, raw["final_message"], events=raw["events"],
                 stderr="model: other-model" if mode == "reported-conflict" else "")
     pins = {} if mode == "default" else {"model": "gpt-6.2-astra", "effort": "medium"}
     if mode in ("model-only", "effort-only"):

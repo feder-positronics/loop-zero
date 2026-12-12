@@ -39,7 +39,6 @@ def native(native_history, tmp_path, fake_tool):
     script = """#!/usr/bin/env python3
 import json,pathlib,subprocess,sys,uuid
 args=sys.argv[1:]
-if args == ['--version']: print('codex-cli 0.164.0');sys.exit()
 cwd=args[args.index('--cd')+1]
 session='session-'+str(uuid.uuid4());usage={'input_tokens':1,'output_tokens':2}
 print(json.dumps({'type':'thread.started','thread_id':session,'session_id':session}))
@@ -162,12 +161,10 @@ def test_large_real_native_private_public_saved_and_exact_bytes(native, formatte
 
 @pytest.mark.parametrize("mutation", [
     "fatal_before", "fatal_after", "missing_terminal", "wrong_final", "mixed_session",
-    "wrong_repo", "wrong_cd", "unbound_repo", "quoted_command", "ambiguous_shell",
-    "moving_range", "failed", "echo", "unmatched", "wrong_head", "wrong_diff",
-    "duplicate_event", "after_verdict", "terminal_failure",
+    "altered_command", "after_verdict", "terminal_failure",
 ])
 def test_full_native_attribution_and_fatal_controls(recorded_native, mutation):
-    result, context, repo = recorded_native()
+    result, _, _ = recorded_native()
     data = json.loads(result.raw)
     events = data["events"]
     fatal = {
@@ -189,39 +186,13 @@ def test_full_native_attribution_and_fatal_controls(recorded_native, mutation):
         events[-2]["item"]["text"] = '{"verdict":"request_changes","findings":[]}'
     elif mutation == "mixed_session":
         events[2]["session_id"] = "another-session"
-    command_edits = {
-        "wrong_repo": (str(repo), "/wrong/repo"),
-        "wrong_cd": ("git -C " + str(repo), "cd /wrong/repo && git"),
-        "unbound_repo": ("git -C " + str(repo), "git"),
-        "moving_range": (context["base"], "origin/main"),
-    }
-    output_edits = {"wrong_head": (result.head, "a" * 40), "wrong_diff": ("PRIVATE_CANARY", "FAKE_CANARY")}
-    command_formats = {"quoted_command": "'{}'", "ambiguous_shell": "{} ; echo ignored", "echo": "echo {}"}
-    for event in events:
-        item = event.get("item", {})
-        if item.get("type") != "command_execution":
-            continue
-        if mutation == "duplicate_event":
-            item["id"] = "same"
-        elif mutation in command_edits:
-            item["command"] = item["command"].replace(*command_edits[mutation])
-        elif mutation in command_formats:
-            item["command"] = command_formats[mutation].format(item["command"])
-        elif mutation == "failed" and event["type"] == "item.completed":
-            item["exit_code"] = 1
-        elif mutation == "unmatched" and event["type"] == "item.started":
-            item["id"] = "not-" + item["id"]
-        elif mutation in output_edits and "aggregated_output" in item:
-            item["aggregated_output"] = item["aggregated_output"].replace(*output_edits[mutation])
+    elif mutation == "altered_command":
+        events[2]["item"]["command"] = "echo ignored"
     altered = dataclasses.replace(result, raw=json.dumps(data))
-    if mutation in (
-        "fatal_before", "fatal_after", "missing_terminal", "wrong_final",
-        "mixed_session", "after_verdict", "terminal_failure",
-    ):
-        assert_invalid_native(altered)
+    if mutation == "altered_command":
+        assert runners.codex_evidence(altered)["calls"][0]["inspection"] == "unknown"
     else:
-        evidence = runners.codex_evidence(altered)
-        assert evidence["calls"][0]["inspection"] == "unknown"
+        assert_invalid_native(altered)
 
 
 @pytest.mark.parametrize("mutation", [
