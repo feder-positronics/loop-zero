@@ -8,7 +8,6 @@ import urllib.error
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -16,9 +15,7 @@ from loopzero import eligibility, github, hosted
 from loopzero.candidate import CandidateError, CandidateRaceError
 from tests import test_github as fixtures
 from tests.conftest import git, review_summary
-from tests.test_candidate import event as candidate_event
-from tests.test_candidate import payloads as candidate_payloads
-from tests.test_candidate import status as candidate_status
+from tests import test_candidate as candidates
 from tests.test_github import HEAD, REPO, gh as gh, pr_json, threads_json
 
 
@@ -144,7 +141,7 @@ def check_source(publisher, states, *, exit_code=0, error=None, match=None, manu
 ])
 def test_source_publication_is_bound_to_live_review(publisher, monkeypatch, case, blocker, status):
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO.upper())
-    review = approval() | {"state": "COMMENTED"}
+    review = approval(state="COMMENTED")
     reviews = {
         "absent": [], "APPROVED": [approval()], "revoked": [approval(), review | {"state": "DISMISSED"}],
         "untrusted": [review | {"user": {"login": "attacker"}}], "stale": [approval("b" * 40)],
@@ -357,36 +354,40 @@ def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, ca
     *((case, hosted.LoopZeroError, "head is no longer current") for case in ("stale", "head-shape")),
     ("untrusted", CandidateError, "head event was not sent")])
 def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatch, capsys, request, case, error, message):
-    event = candidate_event()
-    event["action"], event["sender"]["id"] = (
-        "edited" if case == "metadata" else event["action"], 1 if case == "untrusted" else event["sender"]["id"])
+    event = candidates.event()
     branch = "trunk" if case == "trunk" else "main"
-    values = candidate_payloads(event)
+    if case == "metadata":
+        event["action"] = "edited"
+    elif case == "untrusted":
+        event["sender"]["id"] = 1
+    values = candidates.payloads(event)
     polling = case in {"settled_mergeability", "pending_mergeability", "poll_drift"}
-    if polling or case in {"valid", "trunk", "hold"}:
+    real_policy = polling or case in {"valid", "trunk", "hold"}
+    if real_policy:
         request.getfixturevalue("gh").respond("api graphql", threads_json())
     for number, sha in [(101, "1" * 40), (102, "2" * 40), (900, "c" * 40)]:
-        path = f"/repos/owner/repo/pulls/{number}"
+        path = candidates.pull_path(number)
         values[path] = fixtures.rest_pr_json(pr_json(
             number=number, headRefOid=sha, isDraft=False,
             labels=[{"name": "hold"}] if case in {"hold", "poll_drift"} and number == 101 else [],
         )) | values[path]
         values[path]["base"]["ref"] = branch
         values[f"{path}/reviews"] = [approval(sha)]
+    source_path = candidates.pull_path(101)
     if polling:
-        values["/repos/owner/repo/pulls/101"]["mergeable"] = None
-    if case == "stale":
-        values["/repos/owner/repo/pulls/900"]["head"]["sha"] = "d" * 40
-    if case == "malformed":
-        values["/repos/owner/repo/pulls/101"] = []
-    if case == "head-shape":
+        values[source_path]["mergeable"] = None
+    elif case == "stale":
+        values[candidates.pull_path(900)]["head"]["sha"] = "d" * 40
+    elif case == "malformed":
+        values[source_path] = []
+    elif case == "head-shape":
         del event["pull_request"]["head"]
     prepare_event(tmp_path, monkeypatch, "owner/repo", {"inputs": {"pr": "900"}} if case == "manual" else event, base=branch)
     rest_calls, sleeps = [], []
 
     def api_get(path):
         rest_calls.append(path)
-        if case == "race" and path == "repos/owner/repo/pulls/101":
+        if case == "race" and "/" + path == source_path:
             values["/" + path]["labels"].append({"name": "changed"})
         return event["repository"] if path == "repos/owner/repo" else values["/" + path]
     monkeypatch.setattr(github, "api_get", api_get)
@@ -395,13 +396,19 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
     monkeypatch.setattr("loopzero.candidate._retry_clock", lambda: now[0])
     monkeypatch.setattr("loopzero.candidate._retry_sleep", lambda s: (sleeps.append(s), now.__setitem__(0, now[0] + s)))
     mergeability_sleeps = []
-    monkeypatch.setattr(hosted.eligibility, "sleep",
-                        lambda s: (mergeability_sleeps.append(s), now.__setitem__(0, now[0] + s)))
+
+    def wait_for_mergeability(delay):
+        mergeability_sleeps.append(delay)
+        now[0] += delay
+        if case == "settled_mergeability":
+            values[source_path]["mergeable"] = True
+
+    monkeypatch.setattr(eligibility, "sleep", wait_for_mergeability)
     published = []
     def publish(*args):
         published.append(args)
         if args[3] == "pending" and case == "publisher":
-            values["/repos/owner/repo/pulls/101"]["state"] = "closed"
+            values[source_path]["state"] = "closed"
         if args[3] == "failure" and case == "publisher":
             raise RuntimeError("publication details must not replace attestation error")
     monkeypatch.setattr(github, "commit_status", publish)
@@ -409,7 +416,7 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
 
     def evaluate(repo, number, head, base, publishers, *, snapshot):
         evaluated.append((repo, number, head, base, publishers))
-        if polling or case in {"valid", "trunk", "hold"}:
+        if real_policy:
             return real_evaluate(repo, number, head, base, publishers, snapshot=snapshot)
         if case == "quota":
             raise github.GhUnavailable(("gh",), "quota exhausted", confirmed_rate_limit=True)
@@ -417,22 +424,10 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
             raise fault
         reasons = (github.MISSING_REVIEW_REASON,) if case == "policy" else ()
         return github.Readiness(not reasons, reasons)
-    if polling:
-        pr_view = github.pr_view
-
-        def poll(repo, number):
-            if number == 101:
-                source = values[f"/repos/{repo}/pulls/{number}"]
-                if case == "settled_mergeability":
-                    source["mergeable"] = True
-                if case == "poll_drift":
-                    source = source | {"labels": [], "mergeable": True}
-                return github.pr_from_rest(source)
-            return pr_view(repo, number)
-
-        monkeypatch.setattr(github, "pr_view", poll)
-    elif case not in {"valid", "trunk", "hold"}:
-        monkeypatch.setattr(github, "pr_view", lambda *_: SimpleNamespace(head_sha=("d" if case == "head" else "c") * 40))
+    if case in {"head", "poll_drift"}:
+        changed = (values[source_path] | {"labels": [], "mergeable": True} if case == "poll_drift"
+                   else values[candidates.pull_path(900)] | {"head": {"sha": "d" * 40}})
+        monkeypatch.setattr(github, "pr_view", lambda *_: github.pr_from_rest(changed))
     monkeypatch.setattr(hosted.eligibility, "evaluate", evaluate)
     http_codes = {"throttle": 429, "mergify": 503, "mergify_auth": 401}
     if case in http_codes:
@@ -444,7 +439,7 @@ def test_candidate_publication_and_event_controls(tmp_path, fake_bin, monkeypatc
         monkeypatch.setattr(hosted.mergify, "_open", fail_request)
         monkeypatch.setattr(hosted.mergify, "_retry_sleep", lambda _: None)
     else:
-        monkeypatch.setattr(hosted.mergify, "api_get", lambda repo, suffix: candidate_status()
+        monkeypatch.setattr(hosted.mergify, "api_get", lambda repo, suffix: candidates.status()
                             if (repo, suffix) == ("owner/repo", f"/merge-queue/status?branch={branch}") else None)
     unavailable = {"api", "mergify", "pending_mergeability", "quota", "throttle"}
     with pytest.raises(error, match=message or None) if error else nullcontext():

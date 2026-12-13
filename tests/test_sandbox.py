@@ -25,11 +25,10 @@ from zipfile import ZipFile
 import pytest
 
 from loopzero import cli, sandbox
-from tests.conftest import bwrap_argv
 from loopzero.cli import _save_report
 from loopzero.types import Config, ResourceLimits
 
-from .conftest import commit_file, git
+from .conftest import bwrap_argv, commit_file, git
 
 FAKE_BWRAP = '''#!/usr/bin/python3 -S
 import os
@@ -73,6 +72,10 @@ def make_config(**overrides) -> Config:
     defaults = {"repo": "o/n", "base_branch": "main", "checks": ("echo hello",), "required_ci": (),
                 "merge_strategy": "squash", "reviewers": ("claude",), "env_allowlist": ("PATH", "HOME", "LZ_KEEP")}
     return Config(**(defaults | overrides))
+
+
+def input_config(command, *paths, **options):
+    return make_config(checks=(command,), inputs={command: paths}, **options)
 
 
 def test_stage_fingerprint_ignores_allowlist_order_and_unset_names(monkeypatch):
@@ -388,8 +391,7 @@ def interrupt_after_checkpoint(repo, config):
 def test_checkpoint_drops_tails_from_pre_redaction_receipts(
     git_repo, bwrap_log, fetched_base, cache_check, receipt_path, monkeypatch,
 ):
-    first, second = "echo first", "echo second"
-    config = make_config(checks=(first, second), inputs={"*": (".",)})
+    config = make_config(checks=("echo first", "echo second"), inputs={"*": (".",)})
     settings = sandbox._execution_settings
     with monkeypatch.context() as legacy:
         legacy.setattr(sandbox, "_execution_settings", lambda *args: settings(*args) | {"check_runner": []})
@@ -827,7 +829,7 @@ def test_tracked_script_losing_execute_permission_invalidates_cache(git_repo, bw
     script.touch(mode=0o755)
     commit_file(git_repo, script.name, "#!/bin/sh\n", "Add executable input")
     git(git_repo, "config", "core.fileMode", "false")
-    config = make_config(checks=("./check.sh",), inputs={"./check.sh": (script.name,)})
+    config = input_config("./check.sh", script.name)
     passing = cache_check(config, verify_reuse=True)
     script.chmod(0o644)
     assert not sandbox.check_inputs_match(config, git_repo, passing, bytes_only=True)
@@ -869,20 +871,19 @@ def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, ch
         monkeypatch.setenv("HEAVY_SLOT_GRANTED_CORES", "2")
     for inputs in ({}, {'*': ()}, {'*': ('uv.lock',)}):
         assert sandbox._input_key(replace(cfg, inputs=inputs), git_repo, 'unlisted', fetched_base) is None
-    whole = replace(cfg, inputs={'*': ('.',)})
-    key = sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
     first = cache_check(cfg)
     marker = "CHECK_INTEGRATION_SHARD []"
     original_tails = tuple(replace(r, tail=f"{'x' * 20_000}\n{r.tail} tests/test_example.py:12 fake-cached-token\n{marker}")
                            for r in first.results)
     _save_report(git_repo, replace(first, results=original_tails))
-    if change in {'other', 'input', 'shared', 'dirty_tree'}:
-        path = 'README.md' if change in {'input', 'dirty_tree'} else 'src.py' if change == 'other' else change
-        (git_repo / path).write_text('new content')
-        if change != 'dirty_tree':
-            git(git_repo, 'add', path)
-            git(git_repo, 'commit', '-m', change)
-            assert key and key != sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
+    if change in {'other', 'input', 'shared'}:
+        path = {'other': 'src.py', 'input': 'README.md', 'shared': 'shared'}[change]
+        whole = replace(cfg, inputs={'*': ('.',)})
+        key = sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
+        commit_file(git_repo, path, 'new content', change)
+        assert key and key != sandbox._input_key(whole, git_repo, 'unlisted', fetched_base)
+    elif change == 'dirty_tree':
+        (git_repo / 'README.md').write_text('new content')
     elif change == 'command':
         cfg = replace(cfg, checks=('echo changed',), inputs={'echo changed': ('README.md',)})
     elif change == 'network':
@@ -929,7 +930,7 @@ def test_declared_input_reuse(git_repo, bwrap_log, monkeypatch, fetched_base, ch
 @pytest.mark.parametrize("swap", ["committed_symlink", "symlinked_directory", "fifo"])
 def test_input_key_reads_only_committed_regular_files_in_place(git_repo, fetched_base, monkeypatch, swap):
     command = "true"
-    config = make_config(checks=(command,), inputs={command: ("inputs",)})
+    config = input_config(command, "inputs")
     value = git_repo / "inputs/value"
     value.parent.mkdir()
     commit_file(git_repo, "inputs/value", "v\n", "inputs")
@@ -957,7 +958,7 @@ def test_input_key_reads_only_committed_regular_files_in_place(git_repo, fetched
 def test_unverifiable_inputs_run_fresh(git_repo, bwrap_log, fetched_base, monkeypatch, paths, change, cache_check):
     lookup_error = change == "lookup_error"
     command = f'test "$(cat README.md)" = {"dirty" if lookup_error else "hello"}'
-    config = make_config(checks=(command,), inputs={command: paths})
+    config = input_config(command, *paths)
     if not lookup_error:
         cli._require_receipt(git_repo, config, cache_check(config).head)
     if paths == ("README.md",):
@@ -981,8 +982,7 @@ def test_external_symlink_forces_fresh_check(git_repo, bwrap_log, fetched_base, 
     (git_repo / "linked").symlink_to(target)
     git(git_repo, "add", "linked")
     git(git_repo, "commit", "-qm", "Declare linked check input")
-    command = "grep -qx pass linked"
-    config = make_config(checks=(command,), inputs={command: ("linked",)})
+    config = input_config("grep -qx pass linked", "linked")
     monkeypatch.setattr(cli, "_context", lambda args: (git_repo, config))
     monkeypatch.setattr(cli, "_refresh_pr_checks", lambda *args: None)
 
@@ -998,7 +998,7 @@ def test_external_symlink_forces_fresh_check(git_repo, bwrap_log, fetched_base, 
 def test_local_check_reuse_tracks_checkout_bytes(git_repo, bwrap_log, fetched_base, cache_check, monkeypatch):
     path = git_repo / "README.md"
     command = "python3 -c 'from pathlib import Path; exit(13 in Path(\"README.md\").read_bytes())'"
-    config = make_config(checks=(command,), scratch=(".venv",), inputs={command: ("README.md",)})
+    config = input_config(command, "README.md", scratch=(".venv",))
     # Input keys hash diff-tree output; stripping would invalidate saved receipts.
     empty = git(git_repo, "hash-object", "-t", "tree", "/dev/null").strip()
     raw = git(git_repo, "-c", "core.quotePath=true", "diff-tree", "--no-commit-id",
@@ -1029,21 +1029,18 @@ def test_local_check_reuse_tracks_base_at_same_head(git_repo, bwrap_log, base, c
     report = cache_check(config, verify_reuse=base != "absent")
     if base == "absent":
         [result] = report.results
-        assert result.exit_code == 0 and result.input_key.endswith(":") and result.reused_from is None
-        cli._require_receipt(git_repo, config, head)
-        return
-    tree = git(git_repo, "rev-parse", "HEAD^{tree}").strip()
-    new_base = git(git_repo, "commit-tree", tree, "-p", head, "-m", "advance base").strip()
-    git(git_repo, "update-ref", base_ref, new_base)
-    report = sandbox.run_checks(config, git_repo)
+        assert result.exit_code == 0 and result.input_key.endswith(":")
+    else:
+        new_base = git(git_repo, "commit-tree", "HEAD^{tree}", "-p", head, "-m", "advance base").strip()
+        git(git_repo, "update-ref", base_ref, new_base)
+        report = sandbox.run_checks(config, git_repo)
     assert report.results[0].reused_from is None
     cli._require_receipt(git_repo, config, head)
 
 
 @pytest.mark.parametrize("error", [errno.E2BIG, errno.ENOENT])
 def test_cache_fingerprint_spawn_error(git_repo, bwrap_log, fetched_base, monkeypatch, error, cache_check):
-    command = "echo stage ran"
-    config = make_config(checks=(command,), inputs={command: ("README.md",)})
+    config = input_config("echo stage ran", "README.md")
     assert cache_check(config, verify_reuse=True).head == fetched_base
 
     run = sandbox._proc.run
@@ -1074,7 +1071,7 @@ def test_tracked_forged_receipt_runs_failing_stage(git_repo, bwrap_log, fetched_
     from loopzero.types import CheckReport, CheckResult
 
     command = 'echo stage-ran; exit 7'
-    cfg = make_config(checks=(command,), inputs={command: ('README.md',)})
+    cfg = input_config(command, "README.md")
     key = sandbox._input_key(cfg, git_repo, command, fetched_base)
     _save_report(git_repo, CheckReport(
         git(git_repo, 'rev-parse', 'HEAD').strip(), False,

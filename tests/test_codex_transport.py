@@ -76,8 +76,8 @@ def recorded_native(request, native_transcripts):
     """Replay immutable runner output for tests that mutate transcript data."""
     def capture(chunk=None):
         if chunk not in native_transcripts:
-            invoke, context, repo = request.getfixturevalue("native")
-            native_transcripts[chunk] = invoke(chunk), context, repo
+            invoke, _, _ = request.getfixturevalue("native")
+            native_transcripts[chunk] = invoke(chunk)
         return native_transcripts[chunk]
 
     return capture
@@ -159,40 +159,37 @@ def test_large_real_native_private_public_saved_and_exact_bytes(native, formatte
     assert json.loads(path.read_text())["raw"] == result.raw
 
 
-@pytest.mark.parametrize("mutation", [
-    "fatal_before", "fatal_after", "missing_terminal", "wrong_final", "mixed_session",
-    "altered_command", "after_verdict", "terminal_failure",
+FATAL_EVENT = {
+    "type": "item.completed",
+    "item": {
+        "id": "fatal", "type": "error",
+        "message": "Code Mode is unavailable because failed to spawn code-mode host /different/release/codex-code-mode-host: host executable was not found. Code mode will fail closed; install helper.",
+    },
+}
+
+
+@pytest.mark.parametrize("edit", [
+    pytest.param(lambda events: events.insert(1, FATAL_EVENT), id="fatal_before"),
+    pytest.param(lambda events: events.insert(-2, FATAL_EVENT), id="fatal_after"),
+    pytest.param(lambda events: events.pop(), id="missing_terminal"),
+    pytest.param(lambda events: events.insert(1, events.pop(-2)), id="after_verdict"),
+    pytest.param(lambda events: events.insert(-1, {"type": "turn.failed"}), id="terminal_failure"),
+    pytest.param(lambda events: events[-2]["item"].update(text='{"verdict":"request_changes","findings":[]}'), id="wrong_final"),
+    pytest.param(lambda events: events[2].update(session_id="another-session"), id="mixed_session"),
 ])
-def test_full_native_attribution_and_fatal_controls(recorded_native, mutation):
-    result, _, _ = recorded_native()
+def test_full_native_attribution_and_fatal_controls(recorded_native, edit):
+    result = recorded_native()
     data = json.loads(result.raw)
-    events = data["events"]
-    fatal = {
-        "type": "item.completed",
-        "item": {
-            "id": "fatal", "type": "error",
-            "message": "Code Mode is unavailable because failed to spawn code-mode host /different/release/codex-code-mode-host: host executable was not found. Code mode will fail closed; install helper.",
-        },
-    }
-    if mutation.startswith("fatal_"):
-        events.insert(1 if mutation == "fatal_before" else -2, fatal)
-    elif mutation == "missing_terminal":
-        events.pop()
-    elif mutation == "after_verdict":
-        events.insert(1, events.pop(-2))
-    elif mutation == "terminal_failure":
-        events.insert(-1, {"type": "turn.failed"})
-    elif mutation == "wrong_final":
-        events[-2]["item"]["text"] = '{"verdict":"request_changes","findings":[]}'
-    elif mutation == "mixed_session":
-        events[2]["session_id"] = "another-session"
-    elif mutation == "altered_command":
-        events[2]["item"]["command"] = "echo ignored"
+    edit(data["events"])
+    assert_invalid_native(dataclasses.replace(result, raw=json.dumps(data)))
+
+
+def test_altered_command_has_unknown_inspection(recorded_native):
+    result = recorded_native()
+    data = json.loads(result.raw)
+    data["events"][2]["item"]["command"] = "echo ignored"
     altered = dataclasses.replace(result, raw=json.dumps(data))
-    if mutation == "altered_command":
-        assert runners.codex_evidence(altered)["calls"][0]["inspection"] == "unknown"
-    else:
-        assert_invalid_native(altered)
+    assert runners.codex_evidence(altered)["calls"][0]["inspection"] == "unknown"
 
 
 @pytest.mark.parametrize("mutation", [
@@ -213,16 +210,15 @@ def test_complete_ordered_native_chunks(recorded_native, request, fake_bin, muta
             tool.write_text(script.replace(" command=", f" if index != {index}: continue\n command="))
             chunks.append(invoke((index + 1, 2)))
     else:
-        chunks = [recorded_native((index, 2))[0] for index in (1, 2)]
+        chunks = [recorded_native((index, 2)) for index in (1, 2)]
     merged = runners.merge_reviews(chunks)
     data = json.loads(merged.raw)
-    edits = {
-        "duplicate_session": (("session_id",), data[0]["session_id"]),
-        "range": (("review_context", "base"), "f" * 40),
-        "chunk_index": (("review_context", "index"), 1),
-    }
-    if mutation in edits:
-        update_evidence(data[1], *edits[mutation])
+    if mutation == "duplicate_session":
+        data[1]["session_id"] = data[0]["session_id"]
+    elif mutation == "range":
+        data[1]["review_context"]["base"] = "f" * 40
+    elif mutation == "chunk_index":
+        data[1]["review_context"]["index"] = 1
     elif mutation == "context":
         data[1].pop("review_context")
     elif mutation == "missing":
@@ -261,73 +257,69 @@ def test_retire_inspection_respects_the_published_block_limit(published_native):
     assert cli._comparable_body(github.BODY_BLOCKERS + legacy) == github.BODY_BLOCKERS + rendered
 
 
-def update_evidence(value, path, replacement):
-    if "head_event" in path or "diff_event" in path:
-        legacy_inspection(value)
-    for key in path[:-1]:
-        value = value[key]
-    value[path[-1]] = replacement
+@pytest.mark.parametrize("field,value", [
+    ("extra", 1), ("version", 2), ("chunk_count", True), ("pr", 7.0),
+    ("receipt", "/private/review.json"), ("raw_sha256", "A" * 64), ("calls", []),
+    ("kind", "delta"), ("repo", "another/repo"), ("pr", 8), ("publisher", "stranger"),
+    ("head", "f" * 40), ("complete", False),
+])
+def test_invalid_review_evidence_is_rejected(published_native, field, value):
+    result, rendered, line = published_native
+    evidence = runners.decode_codex_evidence(line)
+    evidence[field] = value
+    assert eligible(row(result), row(result, rendered.replace(line, packed(evidence)))) is None
+
+
+@pytest.mark.parametrize("mutation", ["negative_start", "invalid_end", "session", "fatal", "model", "effort"])
+def test_invalid_call_evidence(published_native, mutation):
+    result, rendered, line = published_native
+    value = runners.decode_codex_evidence(line)
+    call = value["calls"][0]
+    if mutation == "negative_start":
+        legacy_inspection(value)["calls"][0]["head_event"]["start"] = -1
+    elif mutation == "invalid_end":
+        legacy_inspection(value)["calls"][0]["diff_event"]["end"] = value["raw_bytes"] + 1
+    elif mutation == "model":
+        call["reported"]["model"] = "m" * 129
+    elif mutation == "effort":
+        call["requested"]["effort"] = "e" * 33
+    else:
+        call[mutation] = None if mutation == "session" else "present"
+    changed = rendered.replace(line, packed(value))
+    if mutation in ("invalid_end", "model", "effort"):
+        assert projection(result, changed) == (True, None)
+    if mutation != "invalid_end":
+        assert eligible(row(result), row(result, changed)) is None
 
 
 @pytest.mark.parametrize("mutation", [
     "duplicate_header", "before_marker", "after_prose", "noncanonical", "duplicate_key", "oversized",
-    "fence", "wrong_adjudication", "unknown_leading", "whitespace_json", "invalid_event_offset",
-    (("extra",), 1),
-    (("version",), 2),
-    (("chunk_count",), True),
-    (("pr",), 7.0),
-    (("receipt",), "/private/review.json"),
-    (("raw_sha256",), "A" * 64),
-    (("calls", 0, "head_event", "start"), -1),
-    (("calls",), []),
-    (("calls", 0, "session"), None),
-    (("kind",), "delta"),
-    (("repo",), "another/repo"),
-    (("pr",), 8),
-    (("publisher",), "stranger"),
-    (("head",), "f" * 40),
-    (("complete",), False),
-    (("calls", 0, "fatal"), "present"),
-    (("calls", 0, "reported", "model"), "m" * 129),
-    (("calls", 0, "requested", "effort"), "e" * 33),
+    "fence", "wrong_adjudication", "unknown_leading", "whitespace_json",
 ])
-def test_invalid_review_evidence_is_rejected(published_native, mutation):
+def test_invalid_review_header(published_native, mutation):
     result, rendered, line = published_native
     value = runners.decode_codex_evidence(line)
-    without_header = rendered.replace(line + "\n", "")
-    replacement = {
-        "duplicate_header": f"{line}\n{line}",
-        "noncanonical": line[:-4] + "= -->",
-        "oversized": runners.CODEX_HEADER + "x" * 8192 + " -->",
-        "wrong_adjudication": f"{line}\n<!-- loopzero:adjudication v=1 replaces=1 target={'f' * 40} -->",
-        "unknown_leading": f"{line}\n<!-- loopzero:unadopted v=1 -->",
-        "whitespace_json": packed_json(json.dumps(value, indent=2)),
-    }
-    moved = {
-        "before_marker": line + "\n" + without_header,
-        "after_prose": without_header + "\n" + line,
-        "fence": without_header + "\n```\n" + line + "\n```",
-    }
-    edit = (("calls", 0, "diff_event", "end"), value["raw_bytes"] + 1) if mutation == "invalid_event_offset" else mutation
-    if isinstance(edit, tuple):
-        update_evidence(value, *edit)
-        changed = rendered.replace(line, packed(value))
-    elif mutation == "duplicate_key":
-        payload = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        changed = rendered.replace(line, packed_json(payload.replace('"version":1', '"version":1,"version":1')))
-    elif mutation in moved:
-        changed = moved[mutation]
-    else:
-        changed = rendered.replace(line, replacement[mutation])
+    prose = rendered.replace(line + "\n", "")
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    duplicate = packed_json(payload.replace('"version":1', '"version":1,"version":1'))
+    changed = {
+        "before_marker": f"{line}\n{prose}",
+        "after_prose": f"{prose}\n{line}",
+        "fence": f"{prose}\n```\n{line}\n```",
+        "duplicate_header": rendered.replace(line, f"{line}\n{line}"),
+        "duplicate_key": rendered.replace(line, duplicate),
+        "noncanonical": rendered.replace(line, line[:-4] + "= -->"),
+        "oversized": rendered.replace(line, runners.CODEX_HEADER + "x" * 8192 + " -->"),
+        "wrong_adjudication": rendered.replace(line, f"{line}\n<!-- loopzero:adjudication v=1 replaces=1 target={'f' * 40} -->"),
+        "unknown_leading": rendered.replace(line, f"{line}\n<!-- loopzero:unadopted v=1 -->"),
+        "whitespace_json": rendered.replace(line, packed_json(json.dumps(value, indent=2))),
+    }[mutation]
     if mutation in ("after_prose", "fence"):
         assert projection(result, changed) == (False, None)
-    elif mutation in ("wrong_adjudication", "unknown_leading", "whitespace_json", "invalid_event_offset") or (
-        isinstance(mutation, tuple) and mutation[0] in (("calls", 0, "reported", "model"), ("calls", 0, "requested", "effort"))
-    ):
+    elif mutation in ("wrong_adjudication", "unknown_leading", "whitespace_json"):
         assert projection(result, changed) == (True, None)
-    if isinstance(mutation, tuple) or mutation in (
-        "duplicate_header", "before_marker", "after_prose", "noncanonical", "duplicate_key", "oversized",
-    ):
+        return
+    if mutation != "fence":
         found = eligible(row(result), row(result, changed))
         # Clean legacy may remain eligible, but a quoted header supplies no inspection proof.
         assert (found is not None) is (mutation == "after_prose")
@@ -362,37 +354,36 @@ def test_retired_pair_marker_cannot_pass_eligibility(published_native, source, i
 def test_large_publication_confirmation_and_hosted_agreement(native, gh, fake_bin, monkeypatch, kind):
     from tests.test_github import pr_json, rest_pr_json, threads_json
 
-    result = native[0]()
+    invoke, context, git_repo = native
+    result = invoke()
     repo = "acme/widgets"
     cfg = Config(repo, "main", ("true",), (), "squash", ("codex",), review_publishers=("bot",))
     if kind.startswith("delta"):
-        reviewed, merge_base = result.head, native[1]["base"]
-        git(native[2], "config", "core.autocrlf", "false")
+        reviewed, merge_base = result.head, context["base"]
+        git(git_repo, "config", "core.autocrlf", "false")
         content = b"hello\r\n" if kind == "delta" else b"caf\xe9\r\n"
-        (native[2] / "README.md").write_bytes(content)
-        git(native[2], "commit", "-qam", "delta repair")
-        head = git(native[2], "rev-parse", "HEAD").strip()
-        git(native[2], "update-ref", "refs/remotes/origin/main", merge_base)
-        (native[2] / ".loopzero").mkdir()
-        (native[2] / ".loopzero/task.md").write_text("Inspect the delta")
+        (git_repo / "README.md").write_bytes(content)
+        git(git_repo, "commit", "-qam", "delta repair")
+        head = git(git_repo, "rev-parse", "HEAD").strip()
+        git(git_repo, "update-ref", "refs/remotes/origin/main", merge_base)
+        (git_repo / ".loopzero").mkdir()
+        (git_repo / ".loopzero/task.md").write_text("Inspect the delta")
         tool = fake_bin / "codex"
         old_range, new_range = f"{merge_base!r},{reviewed!r}", f"{reviewed!r},{head!r}"
         tool.write_text(tool.read_text().replace(old_range, new_range))
-        result = cli._run_review(native[2], cfg, head, "delta", reviewed,
+        result = cli._run_review(git_repo, cfg, head, "delta", reviewed,
                                  number=7, publisher="bot")
         proof = runners.codex_evidence(result)
         assert proof["kind"] == "delta" and proof["calls"][0]["base"] == reviewed != merge_base
         argv = ["git", "diff", "--no-color", reviewed, head]
-        delta_diff = subprocess.check_output(argv, cwd=native[2], env=git_environment())
+        delta_diff = subprocess.check_output(argv, cwd=git_repo, env=git_environment())
         assert b"-hello\n+" + content in delta_diff
         if kind == "delta_legacy":
             assert "+caf\\xe9\r\n" in runners.render_patch(delta_diff)
         assert proof["calls"][0]["inspection"] == "unknown"
         assert proof["calls"][0]["diff_sha256"] == hashlib.sha256(delta_diff).hexdigest()
     head = result.head
-    prefix = (
-        cli._repost_prefix(result) if kind == "repost" else cli.review_marker(head, result.kind)
-    )
+    prefix = cli._repost_prefix(result) if kind == "repost" else cli.review_marker(head, result.kind)
     gh.respond(f"api repos/{repo}/pulls/7/files", [])
     rendered = github.review_payload(repo, 7, head, result, prefix)["body"]
     review = row(result, rendered)
@@ -403,42 +394,40 @@ def test_large_publication_confirmation_and_hosted_agreement(native, gh, fake_bi
         monkeypatch.setattr(github, "review_payloads", lambda *_a, **_k: [
             {"body": rendered, "comments": [expected_comment]},
         ])
-    if kind == "tampered_digest":
+    elif kind in {"tampered_digest", "verified_inspection"}:
         line = rendered.splitlines()[1]
         value = runners.decode_codex_evidence(line)
-        value["raw_sha256"] = "f" * 64
+        if kind == "tampered_digest":
+            value["raw_sha256"] = "f" * 64
+        else:
+            legacy_inspection(value)
         review["body"] = rendered.replace(line, packed(value))
-    if kind == "changed_raw":
+    elif kind == "changed_raw":
         result = dataclasses.replace(result, raw=json.dumps(json.loads(result.raw), indent=2))
-    if kind == "verified_inspection":  # published before inspection was retired
-        line = rendered.splitlines()[1]
-        review["body"] = rendered.replace(line, packed(legacy_inspection(runners.decode_codex_evidence(line))))
     gh.respond(f"api repos/{repo}/pulls/7",
                rest_pr_json(pr_json(headRefOid=head, mergeStateStatus="CLEAN")))
     gh.respond(f"api repos/{repo}/pulls/7/reviews --method GET", [review])
     gh.respond(f"api repos/{repo}/pulls/7/reviews/100/comments --method GET", [listed_comment] if kind == "normal" else [])
     gh.respond("api graphql", threads_json())
-    gitdir = native[2] / ".git/info/exclude"
+    gitdir = git_repo / ".git/info/exclude"
     gitdir.write_text(gitdir.read_text() + "\n.loopzero/\n")
-    cli._save_review(native[2], result)
-    cli._save_report(
-        native[2], CheckReport(head, False, (CheckResult("true", 0, 0, ""),),
-                               cli.sandbox.settings_fingerprint(cfg))
-    )
+    cli._save_review(git_repo, result)
+    report = CheckReport(head, False, (CheckResult("true", 0, 0, ""),), cli.sandbox.settings_fingerprint(cfg))
+    cli._save_report(git_repo, report)
     pr = github.pr_view(repo, 7)
     assert (
-        cli._readiness(native[2], cfg, pr, head, [review]).ready
+        cli._readiness(git_repo, cfg, pr, head, [review]).ready
         is eligibility.evaluate(repo, 7, head, "main", ("bot",)).ready
     )
     rejected = kind in ("tampered_digest", "changed_raw")
     with pytest.raises(cli.CliError, match="conflicting or ambiguous") if rejected else nullcontext():
-        assert cli._confirm_review(native[2], cfg, pr, result, "bot", [review])
+        assert cli._confirm_review(git_repo, cfg, pr, result, "bot", [review])
         if kind == "normal":
             for field, value in (("path", "other.txt"), ("body", "Different body"),
                                  ("commit_id", "different-commit"), ("line", 2), ("side", "LEFT")):
                 monkeypatch.setattr(cli.github, "paged", lambda *_args, f=field, v=value, **_kw: [{**listed_comment, f: v}])
                 with pytest.raises(cli.CliError, match="review finding contents or locations differ"):
-                    cli._confirm_review(native[2], cfg, pr, result, "bot", [review])
+                    cli._confirm_review(git_repo, cfg, pr, result, "bot", [review])
 
 
 @pytest.mark.parametrize("location", ["provenance", "model_prose", "model_fence"])
@@ -530,9 +519,8 @@ def test_legacy_truncated_transcript_remains_unknown():
 
 
 @pytest.mark.parametrize("identity", ["another-session", None, {}])
-def test_contradictory_native_session_fields(native, identity):
-    invoke, _, _ = native
-    result = invoke()
+def test_contradictory_native_session_fields(recorded_native, identity):
+    result = recorded_native()
     data = json.loads(result.raw)
     data["events"][2].update(thread_id=data["session_id"], session_id=identity)
     assert_invalid_native(dataclasses.replace(result, raw=json.dumps(data)))

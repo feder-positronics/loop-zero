@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from contextlib import nullcontext
 import subprocess
 from copy import deepcopy
@@ -10,7 +11,7 @@ from functools import partial
 from itertools import cycle
 from os import environ
 from shutil import copytree
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import pytest
 
@@ -78,12 +79,6 @@ def pull_path(number):
     return f"/repos/owner/repo/pulls/{number}"
 
 
-def source_payloads(values, head, *sources):
-    for number, sha in sources:
-        values[pull_path(number)] = pull(number, sha)
-        values[f"/repos/owner/repo/compare/{sha}...{head}"] = dict(status="ahead", merge_base_commit={"sha": sha})
-
-
 def payloads(candidate_event: dict, *sources) -> dict[str, object]:
     candidate = deepcopy(candidate_event["pull_request"]) | {"number": 900}
     values = {
@@ -91,21 +86,21 @@ def payloads(candidate_event: dict, *sources) -> dict[str, object]:
         "/users/mergify%5Bbot%5D": deepcopy(candidate["user"]),
         pull_path(900): candidate,
     }
-    source_payloads(values, candidate["head"]["sha"], *(sources or ((101, "1" * 40), (102, "2" * 40))))
+    head = candidate["head"]["sha"]
+    for number, sha in sources or ((101, "1" * 40), (102, "2" * 40)):
+        values[pull_path(number)] = pull(number, sha)
+        values[f"/repos/owner/repo/compare/{sha}...{head}"] = dict(status="ahead", merge_base_commit={"sha": sha})
     return values
 
 
 def run_attestation(candidate_event=None, *, status_reads=None, github_payloads=None,
-                    github_get=None, mergify_status=None, source_policy=lambda _n, _s: None, run=attest_candidate):
-    candidate_event = candidate_event or event()
+                    github_get=None, mergify_status=None, source_policy=lambda _n, _s: None, base_branch="main"):
+    incoming = candidate_event or event()
+    values = github_payloads or payloads(incoming)
     reads = cycle(status_reads or [status()])
-    values = github_payloads or payloads(candidate_event)
-    return run(
-        candidate_event,
-        github_get=github_get or (lambda path: deepcopy(values[path])),
-        mergify_status=mergify_status or (lambda *_: deepcopy(next(reads))),
-        source_policy=source_policy,
-    )
+    return attest_candidate(incoming, base_branch=base_branch, source_policy=source_policy,
+                            github_get=github_get or (lambda path: deepcopy(values[path])),
+                            mergify_status=mergify_status or (lambda *_: deepcopy(next(reads))))
 
 
 def test_attests_nested_candidate_and_transitive_parent_sources() -> None:
@@ -144,7 +139,7 @@ def test_nonrace_failure_does_not_retry(monkeypatch, location, replacement, diag
     if failure == "closed":
         values[pull_path(101)].update(state="closed", merged=False)
     elif failure == "tree":
-        live[0]["batches"].pop(0)
+        live[0] = status(lineage="vanished")
         values["/repos/owner/repo/git/ref/heads/main"] = {"object": {"sha": "b" * 40}}
         monkeypatch.setattr(candidate, "_verify_tree", Mock(side_effect=CandidateError("candidate tree mismatch")))
     elif diagnostic is not None:
@@ -153,24 +148,27 @@ def test_nonrace_failure_does_not_retry(monkeypatch, location, replacement, diag
             target = target[key]
         target[location[-1]] = replacement
 
+    reads = Counter()
+
     def read(path):
-        if failure == "policy" and path == pull_path(101) and get.call_args_list.count(call(path)) == 2:
+        reads[path] += 1
+        if failure == "policy" and path == pull_path(101) and reads[path] == 2:
             if isinstance(replacement, Exception):
                 raise replacement
             return deepcopy(replacement)
         return deepcopy(values[path])
 
-    get, sleep = Mock(side_effect=read), Mock()
+    sleep = Mock()
     policy = Mock(side_effect=policy_error if failure == "policy" else None)
     monkeypatch.setattr(candidate, "_retry_sleep", sleep)
     with pytest.raises(CandidateError, match=diagnostic) as caught:
-        run_attestation(incoming, github_get=get, status_reads=live, source_policy=policy)
+        run_attestation(incoming, github_get=read, status_reads=live, source_policy=policy)
     assert not isinstance(caught.value, CandidateRaceError)
     sleep.assert_not_called()
-    app_reads = get.call_args_list.count(call("/apps/mergify"))
+    app_reads = reads["/apps/mergify"]
     assert app_reads == 1 if diagnostic is None else app_reads <= 1
     if failure == "policy":
-        assert caught.value is policy_error and get.call_args_list.count(call(pull_path(101))) == 2
+        assert caught.value is policy_error and reads[pull_path(101)] == 2
 
 
 def test_same_head_source_still_requires_policy():
@@ -259,7 +257,7 @@ def tree_candidate(candidate_seed, tmp_path, monkeypatch):
             return {"object": {"sha": sha}} if (sha := next(reads)) else {}
 
         sources = run_attestation(candidate_event, github_get=get, status_reads=[queue],
-                                  source_policy=policy, run=partial(attest_candidate, base_branch=base_branch))
+                                  source_policy=policy, base_branch=base_branch)
         if environ.get("HTTPS_PROXY") == "http://proxy.invalid:8080":
             assert observed_transport == {"fetch", "plumbing"}
         return sources
@@ -395,45 +393,42 @@ def test_predecessor_landing_restarts_complete_attestation(tree_candidate, monke
     _, git, _, _, parent, source, head = tree_candidate
     candidate_event = event(head)
     values = payloads(candidate_event, (101, parent), (102, source))
-    main, vanished = git("rev-parse", "main"), status()
-    vanished["batches"].pop(0)
-    reads = iter([status()] * (2 if timing == "metadata" else 1) + [vanished, vanished])
+    main = git("rev-parse", "main")
+    reads = [status()] * (2 if timing == "metadata" else 1) + [status(lineage="vanished")] * 2
     lineage, verify = Mock(side_effect=reads), Mock(wraps=candidate._verify_tree)
     seen, sleeps = [], []
     values["/repos/owner/repo/git/ref/heads/main"] = {"object": {"sha": main}}
 
+    counts = Counter()
+
     def get(path):
+        counts[path] += 1
         row = deepcopy(values[path])
         if path == pull_path(101):
             assert lineage.call_count > 0
-            if timing == "initial" or read_count(101) == 2:
+            if timing == "initial" or counts[pull_path(101)] == 2:
                 row.update(state="closed", merged=True)
         return row
-
-    fetch = Mock(side_effect=get)
-
-    def read_count(number):
-        return fetch.call_args_list.count(call(pull_path(number)))
 
     def policy(number, snapshot):
         seen.append(number)
         if isinstance(timing, type) and number == 101:
             raise timing("policy implementation error")
         if timing == "policy" and number == 101:
-            assert snapshot["state"] == "open" and read_count(101) == 1 and lineage.call_count == 1
+            assert snapshot["state"] == "open" and counts[pull_path(101)] == 1 and lineage.call_count == 1
             raise CandidateError("source #101: PR #101 is MERGED, not open")
 
     monkeypatch.setattr(candidate, "_retry_sleep", sleeps.append)
     monkeypatch.setattr(candidate, "_verify_tree", verify)
-    attest = partial(run_attestation, candidate_event, github_get=fetch, mergify_status=lineage, source_policy=policy)
+    attest = partial(run_attestation, candidate_event, github_get=get, mergify_status=lineage, source_policy=policy)
     if isinstance(timing, type):
         with pytest.raises(timing, match="policy implementation error"):
             attest()
-        assert seen == [101] and read_count(101) == 1 and not sleeps
+        assert seen == [101] and counts[pull_path(101)] == 1 and not sleeps
         return
     assert attest() == expected_sources((102, source))
     assert seen == {"metadata": [101, 102, 102], "policy": [101, 102], "initial": [102]}[timing]
-    assert read_count(900) == (4 if timing == "metadata" else 3)
+    assert counts[pull_path(900)] == (4 if timing == "metadata" else 3)
     verify.assert_called_once_with("owner/repo", main, head, [source])
     assert sleeps == [4]
 
@@ -451,10 +446,10 @@ def test_attestation_detects_head_and_policy_changes(pr_number, field, value, di
     original = values[endpoint].get(field)
 
     def read(path):
-        row = values[path]
-        if path == endpoint and get.call_args_list.count(call(endpoint)) == 2:
-            row[field] = value
-        return deepcopy(row)
+        row = deepcopy(values[path])
+        if path == endpoint:
+            values[path][field] = value
+        return row
 
     def policy(number, source):
         if number == 101:
@@ -462,9 +457,8 @@ def test_attestation_detects_head_and_policy_changes(pr_number, field, value, di
             if source[field] == value:
                 raise CandidateError("fresh policy rejects drift")
 
-    get = Mock(side_effect=read)
     with pytest.raises(CandidateError, match=diagnostic):
-        run_attestation(github_get=get, **({"source_policy": policy} if field != "head" else {}))
+        run_attestation(github_get=read, **({"source_policy": policy} if field != "head" else {}))
     if field != "head":
         assert snapshots == [original, value]
 
