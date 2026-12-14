@@ -23,7 +23,7 @@ from pathlib import Path
 from . import _proc, installed_version
 from . import config as config_mod
 from .types import CheckReport, CheckResult, Config, LoopZeroError, is_check_exit_code
-from .worktree import GitError, WorktreeError, git, read_local_state
+from .worktree import STATUS_ARGS, GitError, WorktreeError, git, read_local_state
 
 GIT_TIMEOUT = 60.0
 DEFAULT_TIMEOUT = 3600.0
@@ -91,7 +91,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
     if shutil.which("bwrap") is None:
         raise SandboxUnavailable("bwrap binary missing: bwrap not found on PATH\nsudo apt install bubblewrap")
     head = _git(config, worktree, "rev-parse", "HEAD").strip()
-    dirty = bool(_git(config, worktree, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip())
+    dirty = bool(_git(config, worktree, *STATUS_ARGS).strip())
     tracked_diff = _tracked_diff(config, worktree) if dirty else ()
     base = _check_base(config, worktree)
     settings_sha256 = settings_fingerprint(config)
@@ -163,7 +163,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
             if result.exit_code != 0:
                 break
     final_head = _git(config, worktree, "rev-parse", "HEAD").strip()
-    final_dirty = bool(_git(config, worktree, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip())
+    final_dirty = bool(_git(config, worktree, *STATUS_ARGS).strip())
     if (final_head, final_dirty) != (head, dirty) or (dirty and tracked_diff != _tracked_diff(config, worktree)):
         results.append(CheckResult("<worktree changed during run>", 1, 0.0, (
                     f"HEAD before: {head}; HEAD after: {final_head}; "
@@ -385,7 +385,7 @@ def _hash_inputs(config: Config, worktree: Path, command: str, base: str | None,
             mode, file_mode = metadata.split()[1] if metadata else None, info.st_mode
             if (mode == "160000" and stat.S_ISDIR(file_mode) and os.path.exists(os.path.join(filename, ".git"))
                     and _git(config, Path(filename), "rev-parse", "HEAD").strip() == metadata.split()[3]
-                    and not _git(config, Path(filename), "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none").strip()):
+                    and not _git(config, Path(filename), *STATUS_ARGS).strip()):
                 continue
             if mode == "160000" and stat.S_ISDIR(file_mode) and not any(Path(filename).iterdir()):
                 contents.append(("uninitialized submodule", name))
@@ -508,7 +508,7 @@ def _validate_scratch(
     """Reject scratch destinations that could escape or alter Git metadata."""
     for entry in entries:
         parts = Path(entry).parts
-        if not parts or entry in ("", ".") or Path(entry).is_absolute() or ".." in parts:
+        if not parts or Path(entry).is_absolute() or ".." in parts:
             raise SandboxUnavailable(f"unsafe scratch destination {entry!r}. Use a relative path inside the worktree in `checks.scratch`.")
         destination = worktree.joinpath(*parts)
         if parts[0] == ".git" or any(destination.is_relative_to(path) for path in (common_dir, git_dir)):
@@ -644,12 +644,11 @@ def bwrap_argv(  # noqa: C901 - one bind rule per sandbox mount class
     for source, destination in ((home, SANDBOX_HOME), *writable_binds):
         argv += ["--bind", str(source), str(destination)]
     # Read-only tree/Git binds follow tmpfs so paths under /tmp stay visible.
-    binds = [worktree]
-    for path in (common_dir, git_dir):
+    binds = []
+    for path in (worktree, common_dir, git_dir):
         if not any(path.is_relative_to(seen) for seen in binds):
             binds.append(path)
-    for path in binds:
-        argv += ["--ro-bind", str(path), str(path)]
+            argv += ["--ro-bind", str(path), str(path)]
     for entry, source in (scratch or {}).items():
         argv += ["--bind", str(source), str(worktree / entry)]
     argv += ["--chdir", str(worktree), *(["--clearenv"] if clearenv else [])]

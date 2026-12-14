@@ -128,13 +128,15 @@ def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
     rows["outcomes"].append(undecidable)
     rows["issues/11/timeline"] = lifecycle(SINCE, RECENT)
 
-    report, _ = record()
-    assert report["custom_window"]["outcomes_closed"] == 1
-    assert [alert for alert in report["alerts"]
-            if alert.get("source") == "custom_window/outcomes_closed"] == [
-        {"kind": "unknown", "source": "custom_window/outcomes_closed",
-         "reason": "1 undecidable completion"}
-    ]
+    def check_closures(expected):
+        report, _ = record()
+        assert report["custom_window"]["outcomes_closed"] == expected
+        source = "custom_window/outcomes_closed"
+        assert [alert for alert in report["alerts"] if alert.get("source") == source] == [
+            {"kind": "unknown", "source": source, "reason": "1 undecidable completion"}
+        ]
+
+    check_closures(1)
     banded, _ = record("--alerts", "--band", "outcomes_closed", "5", "9")
     assert not [alert for alert in banded["alerts"] if alert.get("metric") == "outcomes_closed"]
     banded, _ = record("--alerts", "--band", "outcomes_closed", "0", "0")
@@ -143,13 +145,7 @@ def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
     ]
 
     rows["outcomes"] = [undecidable]
-    report, _ = record()
-    assert report["custom_window"]["outcomes_closed"] == retro_metrics.UNKNOWN
-    assert [alert for alert in report["alerts"]
-            if alert.get("source") == "custom_window/outcomes_closed"] == [
-        {"kind": "unknown", "source": "custom_window/outcomes_closed",
-         "reason": "1 undecidable completion"}
-    ]
+    check_closures(retro_metrics.UNKNOWN)
 
 
 @pytest.mark.parametrize(("first_close", "reason_fields", "closed", "counts", "latency", "outcomes"), [

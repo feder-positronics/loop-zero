@@ -17,7 +17,6 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
-from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import quote
@@ -271,16 +270,16 @@ def _fetch_token() -> str:
     return token
 
 
-def _fetch_history(run: Callable[..., str], repo: str, heads: list[str],
-                   env: dict[str, str], depth: str) -> None:
-    run("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
-        depth, f"https://github.com/{repo}.git", *heads, command_env=env)
-    objects = run("rev-list", "--objects", "--no-object-names", *heads).splitlines()
-    _require(len(objects) <= _TREE_OBJECTS, "Git object count bound exceeded")
+def _merge_history_git(run: Callable[..., str], repo: str, heads: list[str],
+                       fetch_env: dict[str, str], shallow: Path) -> Callable[..., str]:
+    def fetch(depth: str) -> None:
+        run("fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+            depth, f"https://github.com/{repo}.git", *heads, command_env=fetch_env)
+        objects = run("rev-list", "--objects", "--no-object-names", *heads).splitlines()
+        _require(len(objects) <= _TREE_OBJECTS, "Git object count bound exceeded")
 
-
-def _merge_history_git(run: Callable[..., str], fetch: Callable[[str], None], shallow: Path) -> Callable[..., str]:
     increment = _TREE_DEPTH
+    fetch(f"--depth={increment}")
 
     def git(*args: str, **kwargs: Any) -> str:
         nonlocal increment
@@ -366,10 +365,8 @@ def fetched_git(repo: str, heads: list[str]) -> Iterator[Callable[..., str]]:
                         os.killpg(process.pid, signal.SIGKILL)
                     process.wait()
 
-        fetch = partial(_fetch_history, run, repo, heads, fetch_env)
         run("init", "--bare", "--template=", ".")
-        fetch(f"--depth={_TREE_DEPTH}")
-        yield _merge_history_git(run, fetch, root / "shallow")
+        yield _merge_history_git(run, repo, heads, fetch_env, root / "shallow")
 
 
 def _verify_tree(repo: str, main: str, candidate: str, sources: list[str]) -> None:
