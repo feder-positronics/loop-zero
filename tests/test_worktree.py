@@ -381,35 +381,28 @@ def test_ref_lock_stall_fails_closed_or_reaps_child(tmp_path, monkeypatch, parti
     assert child.returncode == -signal.SIGKILL
 
 
-def test_cleanup_preserves_ignored_spaces(repo):
-    (repo / ".git/info/exclude").write_text("???\n")
-    wt = worktree.start(repo, "spaces", "main")
-    path = wt / "   "
-    path.write_text("local configuration")
-    with pytest.raises(worktree.WorktreeError, match="ignored paths"):
-        worktree.cleanup(wt, worktree.head(wt))
-    assert path.exists()
-
-
-@pytest.mark.parametrize("kind", ["registered only", "other repo", "clone", "env"])
-def test_cleanup_preserves_ignored_nested_paths(repo: Path, tmp_path: Path, kind: str) -> None:
-    (repo / ".git/info/exclude").write_text("nested/\n")
+@pytest.mark.parametrize("kind", ["spaces", "env", "registered only", "other repo", "clone"])
+def test_cleanup_preserves_ignored_paths(repo: Path, tmp_path: Path, kind: str) -> None:
+    (repo / ".git/info/exclude").write_text("???\n" if kind == "spaces" else "nested/\n")
     wt = worktree.start(repo, "parent", "main")
     nested = wt / "nested"
-    if kind == "env":
-        nested.mkdir()
-        (nested / ".env").write_text("local configuration")
-    elif kind == "clone":
-        git(repo, "clone", str(repo), str(nested))
+    diagnostic = r"nested (Git )?worktree"
+    if kind in {"spaces", "env"}:
+        preserved = wt / "   " if kind == "spaces" else nested / ".env"
+        preserved.parent.mkdir(exist_ok=True)
+        preserved.write_text("local configuration")
+        diagnostic = "ignored paths" if kind == "spaces" else r"ignored paths.*nested/\.env"
     else:
-        source = init_git_repo(tmp_path / "other") if kind == "other repo" else repo
-        git(source, "worktree", "add", "--detach", str(nested))
-    preserved = nested.rename(tmp_path / "moved") if kind == "registered only" else nested
+        if kind == "clone":
+            git(repo, "clone", str(repo), str(nested))
+        else:
+            source = init_git_repo(tmp_path / "other") if kind == "other repo" else repo
+            git(source, "worktree", "add", "--detach", str(nested))
+        preserved = (nested.rename(tmp_path / "moved") if kind == "registered only" else nested) / ".git"
     assert not worktree.is_dirty(wt)
-    diagnostic = r"ignored paths.*nested/\.env" if kind == "env" else r"nested (Git )?worktree"
     with pytest.raises(worktree.WorktreeError, match=diagnostic):
         worktree.cleanup(wt, worktree.head(wt))
-    assert wt.exists() and (preserved / (".env" if kind == "env" else ".git")).exists()
+    assert wt.exists() and preserved.exists()
     assert "lz/parent" in git(repo, "branch", "--list", "lz/parent")
 
 

@@ -20,6 +20,7 @@ from loopzero.types import LoopZeroError
 
 GIT_LOCAL_ENV = ("PATH", "HOME", "XDG_CONFIG_HOME", "LANG", "LC_ALL", "TERM", "GIT_SSH_COMMAND", "SSH_AUTH_SOCK")
 GIT_ENV = (*GIT_LOCAL_ENV, *PROXY_ENV)
+STATUS_ARGS = ("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
 _ABSOLUTE_COMMON_DIR = ("rev-parse", "--path-format=absolute", "--git-common-dir")
 EXCLUDES = (b".worktrees/", b".loopzero/")
 _BASE_SECTION = re.compile(r"^## Base\n[^\n]+ @ ([0-9a-fA-F]{7,40})[ \t]*$", re.MULTILINE)
@@ -348,7 +349,7 @@ def base_sha(wt: Path) -> str:
 
 
 def is_dirty(wt: Path) -> bool:
-    return bool(git(Path(wt), "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"))
+    return bool(git(Path(wt), *STATUS_ARGS))
 
 
 def diff_since(wt: Path, sha: str) -> bytes:
