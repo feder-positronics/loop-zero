@@ -40,22 +40,18 @@ def test_malformed_authorization_is_not_logged(monkeypatch, operation, args):
     assert fake_key not in "".join(traceback.format_exception(failure.value))
 
 
-@pytest.fixture
-def request_log(monkeypatch):
+def request_log(monkeypatch, payload=None, *, status=None):
     monkeypatch.setenv("MERGIFY_API_KEY", "secret")
     seen = []
 
-    def install(payload=None, *, status=None):
-        def open_(request):
-            seen.append(request)
-            if status:
-                raise urllib.error.HTTPError(request.full_url, status, "test response", {}, None)
-            return io.BytesIO(json.dumps(payload).encode())
+    def open_(request):
+        seen.append(request)
+        if status:
+            raise urllib.error.HTTPError(request.full_url, status, "test response", {}, None)
+        return io.BytesIO(json.dumps(payload).encode())
 
-        monkeypatch.setattr(mergify, "_open", open_)
-        return seen
-
-    return install
+    monkeypatch.setattr(mergify, "_open", open_)
+    return seen
 
 
 @pytest.mark.parametrize("status,fields,diagnostic", [
@@ -64,9 +60,9 @@ def request_log(monkeypatch):
     (None, {"queued_at": None}, ""), (None, {"number": 8}, ""),
     (None, {"queue_rule_name": "other"}, "PR #7 is in Mergify queue 'other', expected 'main'"),
 ])
-def test_membership_validates_response_and_sends_bearer(request_log, status, fields, diagnostic):
+def test_membership_validates_response_and_sends_bearer(monkeypatch, status, fields, diagnostic):
     payload = None if fields is None else dict(number=7, queue_rule_name="main", queued_at="now", position=2) | fields
-    seen = request_log(payload, status=status)
+    seen = request_log(monkeypatch, payload, status=status)
     if diagnostic is not None:
         with pytest.raises(mergify.MergifyError, match=diagnostic or None):
             mergify.membership("acme/widgets", 7, "main")
@@ -83,33 +79,31 @@ def test_api_get_rejects_paths_outside_repository(path):
         mergify.api_get("acme/widgets", path)
 
 
-def test_dequeue_posts_to_documented_endpoint(request_log):
-    seen = request_log(status=503)  # a transient failure must not repeat the write
+def test_dequeue_posts_to_documented_endpoint(monkeypatch):
+    seen = request_log(monkeypatch, status=503)  # a transient failure must not repeat the write
     with pytest.raises(mergify.MergifyError):
         mergify.dequeue("acme/widgets", 7)
     assert (len(seen), seen[0].method, seen[0].full_url.endswith("/pull/7/dequeue")) == (1, "POST", True)
 
 
-@pytest.fixture
-def queue_api(monkeypatch):
-    def github_config(text, *, default="main", changed=False, file_overrides=None, queues=True, inplace=True, mode="serial"):
-        rows = [{"name": "main", "config": {"allow_inplace_checks": inplace}}] if queues else []
-        monkeypatch.setattr(mergify, "api_get", lambda _repo, suffix, *_: (
-            {"batches": [], "mode": mode} if suffix.startswith("/merge-queue/status")
-            else {"configuration": rows}
-        ))
-        calls = []
+def stub_queue_config(monkeypatch, text, *, default="main", changed=False, file_overrides=None,
+                      queues=True, inplace=True, mode="serial"):
+    rows = [{"name": "main", "config": {"allow_inplace_checks": inplace}}] if queues else []
+    monkeypatch.setattr(mergify, "api_get", lambda _repo, suffix, *_: (
+        {"batches": [], "mode": mode} if suffix.startswith("/merge-queue/status")
+        else {"configuration": rows}
+    ))
+    calls = []
 
-        def get(path):
-            calls.append(path)
-            if path == "repos/acme/widgets":
-                return {"default_branch": default}
-            assert path == "repos/acme/widgets/contents/.mergify.yml?ref=refs%2Fheads%2Fmain"
-            return {"type": "file", "encoding": "base64", "sha": str(len(calls) if changed else 1)*40,
-                    "content": base64.b64encode(text.encode()).decode(), **(file_overrides or {})}
-        monkeypatch.setattr(mergify.github, "api_get", get)
-        return calls
-    return github_config
+    def get(path):
+        calls.append(path)
+        if path == "repos/acme/widgets":
+            return {"default_branch": default}
+        assert path == "repos/acme/widgets/contents/.mergify.yml?ref=refs%2Fheads%2Fmain"
+        return {"type": "file", "encoding": "base64", "sha": str(len(calls) if changed else 1)*40,
+                "content": base64.b64encode(text.encode()).decode(), **(file_overrides or {})}
+    monkeypatch.setattr(mergify.github, "api_get", get)
+    return calls
 
 
 SAFE_CONFIG = "merge_queue: {mode: serial, max_parallel_checks: 3}\nqueue_rules: [{name: main}]\n"
@@ -145,8 +139,8 @@ UNSAFE_CONFIGS = [
       for key, value in (("encoding", "none"), ("type", "symlink"), ("sha", None),
                          ("sha", "z" * 40), ("content", None), ("content", "!"))),
 ])
-def test_configured_validates_canonical_github_config(queue_api, text, options, accepted):
-    calls = queue_api(text, **options)
+def test_configured_validates_canonical_github_config(monkeypatch, text, options, accepted):
+    calls = stub_queue_config(monkeypatch, text, **options)
     assert mergify.configured("acme/widgets", "main", "main") == accepted
     if accepted:
         config = "repos/acme/widgets/contents/.mergify.yml?ref=refs%2Fheads%2Fmain"

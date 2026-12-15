@@ -9,18 +9,7 @@ import pytest
 from loopzero import _proc, cli, github
 from tests import test_cli as support
 from tests.conftest import git
-from tests.test_cli import (
-    APPROVE,
-    CHANGES,
-    LOGIN,
-    REPO,
-    arm_pr,
-    expect_cli,
-    head_of,
-    rev,
-    reviews_key,
-    run,
-)
+from tests.test_cli import APPROVE, CHANGES, LOGIN, REPO, arm_pr, expect_cli, head_of, rev, reviews_key, run
 
 gh, git_seed, repo, wt = support.gh, support.git_seed, support.repo, support.wt
 REVIEW_COMMENTS = f"api repos/{REPO}/pulls/7/reviews/17/comments --method GET"
@@ -70,20 +59,13 @@ def lost_reply(wt, gh, fake_bin, monkeypatch, *, kind="primary", verdict=0, fail
 
 @pytest.fixture
 def interrupt_review(wt, gh, fake_bin, monkeypatch, capsys):
-    def interrupt(*, kind="primary", verdict=0, **options):
-        head = lost_reply(wt, gh, fake_bin, monkeypatch, kind=kind, verdict=verdict,
-                          failure="interrupt", **options)
+    def interrupt(*, kind="primary", **options):
+        head = lost_reply(wt, gh, fake_bin, monkeypatch, kind=kind, failure="interrupt", **options)
         expect_cli(capsys, 130, "review")
-        return head, cli._review_file(wt, head, kind)
+        path = cli._review_file(wt, head, kind)
+        return head, path, json.loads(path.read_text())
 
     return interrupt
-
-
-@pytest.fixture
-def interrupted_receipt(interrupt_review):
-    original = github._api
-    head, path = interrupt_review()
-    return head, path, json.loads(path.read_text()), original
 
 
 def legacy_settings(label, requested, reported):
@@ -102,8 +84,7 @@ def write_count(gh):
 
 def assert_single_publication(gh, fake_bin, *, allow_body_update=False):
     assert (fake_bin / "claude.runs").read_text().splitlines() == ["run"]
-    writes = [c["argv"][1] for c in gh.calls if "--input" in c]
-    assert (writes.count(support.REVIEWS_KEY.split()[1]) if allow_body_update else len(writes)) == 1
+    assert (sum(map(support.posted, gh.calls)) if allow_body_update else write_count(gh)) == 1
 
 
 @pytest.mark.parametrize("override", [None, "pr", "head", "raw", "bytes", "effort"])
@@ -246,8 +227,7 @@ def test_recovery_requires_exact_live_publication(wt, gh, fake_bin, monkeypatch,
 @pytest.mark.parametrize("accepted", [False, True])
 def test_legacy_delta_without_base_can_only_confirm_exact_publication(wt, interrupt_review, gh, capsys, accepted):
     prior = head_of(wt)
-    _, path = interrupt_review(kind="delta")
-    saved = json.loads(path.read_text())
+    _, path, saved = interrupt_review(kind="delta")
     del saved["base"]
     path.write_text(json.dumps(saved))
     if not accepted:
@@ -263,8 +243,7 @@ def test_interrupted_publication_uses_valid_saved_runner_and_request_identity(
     if change == "login":
         support.commit_file(wt, "workflow.toml", support.WORKFLOW_BASE + f'review_publishers = ["{LOGIN}", "other-login"]\n', "publishers")
         git(wt, "update-ref", "refs/remotes/origin/main", "HEAD")
-    _, path = interrupt_review(kind="delta", verdict=5)
-    saved = json.loads(path.read_text())
+    _, path, saved = interrupt_review(kind="delta", verdict=5)
     if change == "login":
         gh.respond("api graphql viewer", {"data": {"viewer": {"login": "other-login"}}})
     elif change == "raw":
@@ -308,7 +287,7 @@ def test_repost_recovers_review_with_redacted_findings(interrupt_review, gh, fak
         {"severity": "suggestion", "path": None, "line": None,
          "title": "Replace ghp_FAKE0123456789", "body": "See sk-FakeToken0123 in the log."},
     ]
-    head, _ = interrupt_review(verdict=5, findings=findings)
+    head, _, _ = interrupt_review(verdict=5, findings=findings)
     payload = support.posted_review(gh)
     assert "**suggestion**: Replace [REDACTED] — See [REDACTED] in the log." in payload["body"]
     comment, = payload["comments"]
@@ -355,12 +334,13 @@ def test_recovery_transport_retries_only_within_deadline(monkeypatch, failure, b
 
 
 @pytest.mark.parametrize("optional", ["junk", [], [{"model": "request"}] * 5])
-def test_optional_settings_cannot_block_explicit_repost(interrupted_receipt, gh, fake_bin, monkeypatch, capsys, optional):
-    _, path, saved, original = interrupted_receipt
+def test_optional_settings_cannot_block_explicit_repost(interrupt_review, gh, fake_bin, monkeypatch, capsys, optional):
+    original = github._api
+    _, path, saved = interrupt_review()
     saved["provenance"]["requested_settings"] = optional
     saved["provenance"]["reported_settings"] = "forged"
     path.write_text(json.dumps(saved))
-    quoting = {"commit_id": saved["head"], "state": "COMMENTED", "user": {"login": "some-human"}}  # r7-g4-3
+    quoting = {"commit_id": saved["head"], "state": "COMMENTED", "user": {"login": "some-human"}}
     gh.respond(reviews_key(), [quoting | {"body": "I do not see the `loopzero:review` marker yet."}])
     monkeypatch.setattr(github, "_api", original)
     expect_cli(capsys, 0, "review", "--repost")
@@ -384,8 +364,7 @@ def test_repost_confirms_published_legacy_fallback_note_but_never_posts_one(
         if published:
             rows.append(dict(review, body=review["body"].replace(redacted, legacy)))
 
-    _, receipt = interrupt_review(mutate=mutate)
-    data = json.loads(receipt.read_text())
+    _, receipt, data = interrupt_review(mutate=mutate)
     assert data["fallback"] == redacted
     receipt.write_text(json.dumps({**data, "fallback": legacy}))
     errors = () if published else ("not in the published form",)
@@ -399,9 +378,9 @@ def test_repost_confirms_published_legacy_fallback_note_but_never_posts_one(
       for metadata in ("legacy", "null", "empty", "malformed")),
 ])
 def test_repost_confirms_historical_claude_publication(
-    interrupted_receipt, gh, fake_bin, capsys, publication, source, metadata,
+    interrupt_review, gh, fake_bin, capsys, publication, source, metadata,
 ):
-    head, path, saved, _ = interrupted_receipt
+    head, path, saved = interrupt_review()
     provenance = saved["provenance"]
     prefix = cli.review_marker(head, "primary", source)
     qualified = publication != "legacy"
