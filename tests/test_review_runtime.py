@@ -9,13 +9,12 @@ import pytest
 
 from loopzero import cli, eligibility, runners
 from tests import test_cli, test_runners
-from tests.conftest import review_summary
-from tests.test_cli import expect_cli, posted, prepare_review
+from tests.test_cli import expect_cli, posted, prepare_review, rev
 from tests.test_runners import (
     APPROVE, _fake_claude, _fake_codex, _native_codex_result, _review,
 )
 
-repo, wt, gh, head = test_cli.repo, test_cli.wt, test_cli.gh, test_cli.head
+repo, wt, gh = test_cli.repo, test_cli.wt, test_cli.gh
 git_seed = test_cli.git_seed
 fake_bwrap = test_runners.fake_bwrap
 
@@ -24,11 +23,7 @@ PUBLISHER = ("example-review[bot]",)
 
 
 def envelope(row):
-    return (
-        json.loads(row["_raw"])
-        if "_raw" in row
-        else json.loads(row["body"].split("```")[1].strip())
-    )
+    return json.loads(row["_raw"] if "_raw" in row else row["body"].split("```")[1].strip())
 
 
 def result(row):
@@ -77,8 +72,7 @@ def test_legacy_startup_failure_invalidates_receipts_and_older_approval(row, git
     clean = dataclasses.replace(bad, raw=json.dumps(envelope(row) | {"events": []}))
     with pytest.raises(runners.RunnerBadOutput, match="Code Mode"):
         runners.merge_reviews([clean, bad])
-    older = copy.deepcopy(row)
-    older["body"] = cli.review_marker(row["commit_id"], "primary") + "\n**approve**"
+    older = dict(row, body=cli.review_marker(row["commit_id"], "primary") + "\n**approve**")
     assert eligibility.eligible_review([older, row], row["commit_id"], PUBLISHER) is None
 
 
@@ -143,10 +137,8 @@ def test_retired_target_uses_ordinary_eligibility_and_budget():
     repository, number = "example-org/example-repo", 123
     rows = [copy.deepcopy(RECEIPTS[0])]
     snapshot = copy.deepcopy(rows)
-    replacement = {
-        "id": 999, "commit_id": target, "user": {"login": PUBLISHER[0]},
-        "state": "COMMENTED", "body": cli.review_marker(target, "primary") + "\n" + review_summary(target),
-    }
+    replacement = dict(rev(target, "primary", state="COMMENTED", login=PUBLISHER[0]), id=999)
+
     def markers(history):
         return cli._pr_markers(history, PUBLISHER, repo=repository, number=number)
     assert cli._decide_kind(markers(rows), target) == ("primary", None)
@@ -155,7 +147,7 @@ def test_retired_target_uses_ordinary_eligibility_and_budget():
     ) is replacement
     with pytest.raises(cli.CliError, match="already has a primary"):
         cli._decide_kind(markers([*rows, replacement]), target)
-    delta = {**replacement, "id": 1000, "body": cli.review_marker(target, "delta") + "\n" + review_summary(target, "delta")}
+    delta = dict(rev(target, "delta", state="COMMENTED", login=PUBLISHER[0]), id=1000)
     with pytest.raises(cli.CliError, match="already has a delta"):
         cli._decide_kind(markers([*rows, replacement, delta]), target)
     assert cli._decide_kind(markers([*rows, delta]), "b" * 40) == ("primary", None)
