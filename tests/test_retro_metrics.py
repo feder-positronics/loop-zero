@@ -152,7 +152,7 @@ def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
     (SINCE, {"state_reason": "completed"}, END, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
     (SINCE, {"state_reason": "not_planned"}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
     (SINCE, {}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
-    (SINCE, {}, RECENT, [0, 0, 0, 1], 47, [0, 2, 0, 2]),
+    (SINCE, {}, "2026-05-28T12:00:00Z", [0, 0, 0, 1], 36, [0, 2, 0, 2]),
     ("2026-03-10T00:00:00Z", {}, SINCE, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
     ("2026-05-15T00:00:00Z", {}, SINCE, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
 ])

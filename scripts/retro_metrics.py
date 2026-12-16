@@ -441,19 +441,16 @@ def closure_reasons(inputs, repo, issue):
     # Older snapshots may contain only the current closure fields.
     timeline = issue_timeline(inputs, repo, issue, allow_unrecorded=True)
     closed = timestamp(issue["closed_at"]) if issue.get("closed_at") else None
-    closures = sorted(
-        ((timestamp(event["created_at"]), event.get("state_reason")) for event in timeline
-         if event.get("event") == "closed"),
-        key=lambda closure: closure[0],
-    )
+    # GitHub records no reason on closed events; an unexplained closure later reopened was no acceptance.
+    events = sorted((event for event in timeline if event.get("event") in ("closed", "reopened")),
+                    key=lambda event: timestamp(event["created_at"]))
+    closures = [(timestamp(event["created_at"]), event.get("state_reason")
+                 or ("reopened" if any(later["event"] == "reopened" for later in events[index + 1:]) else None))
+                for index, event in enumerate(events) if event["event"] == "closed"]
     if closed is not None and not any(event.get("event") == "reopened" for event in timeline):
         if closures and closures[-1][0] == closed and closures[-1][1] is not None:
             return closures
         return [(closed, issue.get("state_reason"))]
-    # GitHub records no reason on closed events; an unexplained closure that was reopened was no acceptance.
-    reopens = [timestamp(event["created_at"]) for event in timeline if event.get("event") == "reopened"]
-    closures = [(when, "reopened" if reason is None and any(reopen >= when for reopen in reopens) else reason)
-                for when, reason in closures]
     # Only the matching latest closure can inherit the issue record's reason.
     if closures and closures[-1] == (closed, None):
         closures[-1] = (closed, issue.get("state_reason"))
