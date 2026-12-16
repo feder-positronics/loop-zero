@@ -124,9 +124,9 @@ def test_old_pulls_need_no_timeline(sources):
 
 def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
     rows, _, _, record = sources
-    undecidable = issue(11, "2026-05-20T00:00:00Z")
+    undecidable = issue(11, "2026-05-20T00:00:00Z", RECENT)
     rows["outcomes"].append(undecidable)
-    rows["issues/11/timeline"] = lifecycle(SINCE, RECENT)
+    rows["issues/11/timeline"] = lifecycle(RECENT)
 
     def check_closures(expected):
         report, _ = record()
@@ -151,10 +151,10 @@ def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
 @pytest.mark.parametrize(("first_close", "reason_fields", "closed", "counts", "latency", "outcomes"), [
     (SINCE, {"state_reason": "completed"}, END, [0, 0, 0, 1], 24, [0, 2, 0, 2]),
     (SINCE, {"state_reason": "not_planned"}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
-    (SINCE, {}, END, [0, 0, 0, "UNKNOWN"], "UNKNOWN", [0, 2, 0, 1]),
-    (SINCE, {}, RECENT, [0, 0, 0, 1], "UNKNOWN", [0, 2, 0, 2]),
+    (SINCE, {}, END, [0, 0, 0, 0], "UNKNOWN", [0, 2, 0, 1]),
+    (SINCE, {}, RECENT, [0, 0, 0, 1], 47, [0, 2, 0, 2]),
     ("2026-03-10T00:00:00Z", {}, SINCE, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
-    ("2026-05-15T00:00:00Z", {}, SINCE, [0, 0, "UNKNOWN", 1], 1920, [0, 2, "UNKNOWN", 2]),
+    ("2026-05-15T00:00:00Z", {}, SINCE, [0, 0, 0, 1], 1920, [0, 2, 0, 2]),
 ])
 def test_report_and_replay_historical_closures(sources, first_close, reason_fields, closed, counts, latency, outcomes):
     rows, calls, _, record = sources
@@ -182,7 +182,7 @@ def test_report_and_replay_historical_closures(sources, first_close, reason_fiel
     assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 19
     assert "Previous 7d" in stderr
     sample = report["weekly_sample"]
-    assert sample["pool_sizes"]["slowest_accepted"] == ("UNKNOWN" if closed == RECENT else counts[-1])
+    assert sample["pool_sizes"]["slowest_accepted"] == counts[-1]
     assert all(item["kind"] == "unknown" for item in report["alerts"])
     assert any(a["source"] == "previous_7_days/outcomes_closed" for a in report["alerts"]) == (outcomes[-2] == "UNKNOWN")
     if latency != "UNKNOWN":
