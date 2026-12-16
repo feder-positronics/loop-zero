@@ -141,9 +141,14 @@
       gap: 6px;
     }
 
-    .tab-btn {
+    .tab-btn, .step-chip, .layer-bar, .pill-toggle, .state-btn,
+    .mode-btn, .reset-btn, .sim-btn, .role-chip {
       appearance: none;
       border: 1px solid var(--border);
+      cursor: pointer;
+    }
+
+    .tab-btn {
       background: var(--card);
       color: var(--muted-foreground);
       border-radius: var(--radius);
@@ -151,7 +156,6 @@
       font: inherit;
       font-size: 0.8rem;
       font-weight: 600;
-      cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -273,28 +277,33 @@
       gap: 6px;
     }
 
-    .step-chip {
-      appearance: none;
-      border: 1px solid var(--border);
-      background: var(--card);
+    .step-chip, .layer-bar, .role-chip {
       color: var(--foreground);
-      border-radius: var(--radius);
-      padding: 10px 6px;
-      cursor: pointer;
       display: flex;
-      flex-direction: column;
       align-items: center;
-      gap: 3px;
       font: inherit;
-      transition: border-color 120ms ease, background-color 120ms ease;
     }
 
-    .step-chip:hover { border-color: var(--ring); }
+    .step-chip, .role-chip {
+      border-radius: var(--radius);
+      flex-direction: column;
+    }
 
-    .step-chip[aria-pressed="true"] {
+    .step-chip:hover, .layer-bar:hover, .role-chip:hover { border-color: var(--ring); }
+
+    .step-chip[aria-pressed="true"], .layer-bar[aria-pressed="true"], .role-chip[aria-pressed="true"] {
       background: var(--accent-surface);
       border-color: var(--primary);
       box-shadow: inset 0 0 0 1px var(--primary);
+    }
+
+    .layer-bar[aria-pressed="true"] { box-shadow: inset 3px 0 0 var(--primary); }
+
+    .step-chip {
+      background: var(--card);
+      padding: 10px 6px;
+      gap: 3px;
+      transition: border-color 120ms ease, background-color 120ms ease;
     }
 
     .step-chip-num {
@@ -406,29 +415,14 @@
     }
 
     .layer-bar {
-      appearance: none;
       width: 100%;
       text-align: left;
-      border: 1px solid var(--border);
       background: var(--secondary);
-      color: var(--foreground);
       border-radius: calc(var(--radius) * 0.85);
       padding: 10px 14px;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
       justify-content: space-between;
       gap: 10px;
-      font: inherit;
       transition: border-color 120ms ease, background-color 120ms ease;
-    }
-
-    .layer-bar:hover { border-color: var(--ring); }
-
-    .layer-bar[aria-pressed="true"] {
-      background: var(--accent-surface);
-      border-color: var(--primary);
-      box-shadow: inset 3px 0 0 var(--primary);
     }
 
     .layer-left {
@@ -487,8 +481,6 @@
     }
 
     .pill-toggle {
-      appearance: none;
-      border: 1px solid var(--border);
       background: var(--secondary);
       color: var(--foreground);
       border-radius: 999px;
@@ -496,7 +488,6 @@
       font: inherit;
       font-size: 0.76rem;
       font-weight: 600;
-      cursor: pointer;
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -538,14 +529,11 @@
     }
 
     .state-btn {
-      appearance: none;
-      border: 1px solid var(--border);
       border-radius: 999px;
       padding: 3px 9px;
       font-family: var(--font-mono, ui-monospace, monospace);
       font-size: 0.7rem;
       font-weight: 700;
-      cursor: pointer;
       white-space: nowrap;
       flex-shrink: 0;
     }
@@ -589,17 +577,17 @@
       flex-wrap: wrap;
     }
 
+    .mode-btn, .reset-btn, .sim-btn {
+      border-radius: calc(var(--radius) * 0.65);
+    }
+
     .mode-btn {
-      appearance: none;
-      border: 1px solid var(--border);
       background: var(--secondary);
       color: var(--muted-foreground);
-      border-radius: calc(var(--radius) * 0.65);
       padding: 5px 10px;
       font-family: var(--font-mono, ui-monospace, monospace);
       font-size: 0.74rem;
       font-weight: 600;
-      cursor: pointer;
     }
 
     .mode-btn[aria-pressed="true"] {
@@ -609,15 +597,11 @@
     }
 
     .reset-btn {
-      appearance: none;
-      border: 1px solid var(--border);
       background: transparent;
       color: var(--muted-foreground);
-      border-radius: calc(var(--radius) * 0.65);
       padding: 4px 9px;
       font: inherit;
       font-size: 0.74rem;
-      cursor: pointer;
     }
 
     .reset-btn:hover { color: var(--foreground); border-color: var(--ring); }
@@ -716,16 +700,12 @@
     }
 
     .sim-btn {
-      appearance: none;
-      border: 1px solid var(--border);
       background: var(--card);
       color: var(--foreground);
-      border-radius: calc(var(--radius) * 0.65);
       padding: 6px 11px;
       font: inherit;
       font-size: 0.77rem;
       font-weight: 600;
-      cursor: pointer;
     }
 
     .sim-btn:hover:not(:disabled) { border-color: var(--ring); background: var(--secondary); }
@@ -797,27 +777,10 @@
     }
 
     .role-chip {
-      appearance: none;
-      border: 1px solid var(--border);
       background: var(--secondary);
-      color: var(--foreground);
-      border-radius: var(--radius);
       padding: 9px 6px;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
       gap: 2px;
-      font: inherit;
       text-align: center;
-    }
-
-    .role-chip:hover { border-color: var(--ring); }
-
-    .role-chip[aria-pressed="true"] {
-      background: var(--accent-surface);
-      border-color: var(--primary);
-      box-shadow: inset 0 0 0 1px var(--primary);
     }
 
     .role-chip-title {
@@ -1368,29 +1331,36 @@
         });
       }
 
-      function renderPipeline() {
-        const rail = document.getElementById('step-rail');
+      function renderChoices(container, action, className, items, children) {
+        const rail = document.getElementById(container);
         rail.replaceChildren();
-        STEPS.forEach(function (s) {
+        items.forEach(function (item) {
           rail.appendChild(el('button', {
             type: 'button',
-            className: 'step-chip',
-            'aria-pressed': String(state.step === s.id),
-            'data-action': 'step',
-            'data-step': String(s.id),
-            'data-focus-key': 'step-' + s.id
-          }, [
-            el('span', { className: 'step-chip-num', text: '0' + s.id }),
-            el('span', { className: 'step-chip-cmd', text: s.cmd }),
-            el('span', { className: 'step-chip-sub', text: s.short })
-          ]));
+            className,
+            'aria-pressed': String(state[action] === item.id),
+            'data-action': action,
+            ['data-' + action]: String(item.id),
+            'data-focus-key': action + '-' + item.id
+          }, children(item)));
         });
+        return items.find(item => item.id === state[action]);
+      }
 
-        const cur = STEPS.find(function (s) { return s.id === state.step; }) || STEPS[0];
-        document.getElementById('step-title').textContent = cur.title;
-        const srcEl = document.getElementById('step-src');
-        srcEl.textContent = cur.src;
-        srcEl.setAttribute('data-src', cur.src);
+      function renderHeading(action, title, source) {
+        document.getElementById(action + '-title').textContent = title;
+        const srcEl = document.getElementById(action + '-src');
+        srcEl.textContent = source;
+        srcEl.setAttribute('data-src', source);
+      }
+
+      function renderPipeline() {
+        const cur = renderChoices('step-rail', 'step', 'step-chip', STEPS, s => [
+          el('span', { className: 'step-chip-num', text: '0' + s.id }),
+          el('span', { className: 'step-chip-cmd', text: s.cmd }),
+          el('span', { className: 'step-chip-sub', text: s.short })
+        ]) || STEPS[0];
+        renderHeading('step', cur.title, cur.src);
 
         document.getElementById('step-grid').replaceChildren(
           detailBox('What happens', cur.what),
@@ -1403,30 +1373,14 @@
       }
 
       function renderTruth() {
-        const wrap = document.getElementById('layers-wrap');
-        wrap.replaceChildren();
-        LAYERS.forEach(function (l) {
-          wrap.appendChild(el('button', {
-            type: 'button',
-            className: 'layer-bar',
-            'aria-pressed': String(state.layer === l.id),
-            'data-action': 'layer',
-            'data-layer': l.id,
-            'data-focus-key': 'layer-' + l.id
-          }, [
-            el('span', { className: 'layer-left' }, [
-              el('span', { className: 'layer-badge', text: l.badge }),
-              el('span', { className: 'layer-name', text: l.name })
-            ]),
-            el('span', { className: 'layer-role', text: l.role })
-          ]));
-        });
-
-        const cur = LAYERS.find(function (l) { return l.id === state.layer; }) || LAYERS[0];
-        document.getElementById('layer-title').textContent = cur.name;
-        const srcEl = document.getElementById('layer-src');
-        srcEl.textContent = cur.src;
-        srcEl.setAttribute('data-src', cur.src);
+        const cur = renderChoices('layers-wrap', 'layer', 'layer-bar', LAYERS, l => [
+          el('span', { className: 'layer-left' }, [
+            el('span', { className: 'layer-badge', text: l.badge }),
+            el('span', { className: 'layer-name', text: l.name })
+          ]),
+          el('span', { className: 'layer-role', text: l.role })
+        ]) || LAYERS[0];
+        renderHeading('layer', cur.name, cur.src);
 
         document.getElementById('layer-grid').replaceChildren(
           detailBox('Owns', cur.owns),
@@ -1576,26 +1530,21 @@
       }
 
       function renderGate() {
-        const pre = document.getElementById('precond-row');
-        pre.replaceChildren(
-          el('button', {
+        function precondition(key, label) {
+          const enabled = state.preconds[key];
+          return el('button', {
             type: 'button',
             className: 'pill-toggle',
-            'aria-pressed': String(state.preconds.required_ci),
+            'aria-pressed': String(enabled),
             'data-action': 'precond',
-            'data-key': 'required_ci',
-            'data-focus-key': 'precond-required_ci',
-            text: (state.preconds.required_ci ? '[OK] ' : '[MISSING] ') + 'required_ci explicit'
-          }),
-          el('button', {
-            type: 'button',
-            className: 'pill-toggle',
-            'aria-pressed': String(state.preconds.review_publishers),
-            'data-action': 'precond',
-            'data-key': 'review_publishers',
-            'data-focus-key': 'precond-review_publishers',
-            text: (state.preconds.review_publishers ? '[OK] ' : '[MISSING] ') + 'review_publishers non-empty'
-          })
+            'data-key': key,
+            'data-focus-key': 'precond-' + key,
+            text: (enabled ? '[OK] ' : '[MISSING] ') + label
+          });
+        }
+        document.getElementById('precond-row').replaceChildren(
+          precondition('required_ci', 'required_ci explicit'),
+          precondition('review_publishers', 'review_publishers non-empty')
         );
 
         const list = document.getElementById('blocker-list');
@@ -1624,19 +1573,7 @@
           { id: 'merge-wait', label: 'merge --wait' },
           { id: 'merge', label: 'merge' }
         ];
-        const mg = document.getElementById('mode-group');
-        mg.replaceChildren();
-        modes.forEach(function (m) {
-          mg.appendChild(el('button', {
-            type: 'button',
-            className: 'mode-btn',
-            'aria-pressed': String(state.mode === m.id),
-            'data-action': 'mode',
-            'data-mode': m.id,
-            'data-focus-key': 'mode-' + m.id,
-            text: m.label
-          }));
-        });
+        renderChoices('mode-group', 'mode', 'mode-btn', modes, m => [m.label]);
 
         const v = computeGateVerdict();
         const box = document.getElementById('verdict-box');
@@ -1737,23 +1674,11 @@
       }
 
       function renderRoles() {
-        const flow = document.getElementById('role-flow');
-        flow.replaceChildren();
-        ROLES.forEach(function (r) {
-          flow.appendChild(el('button', {
-            type: 'button',
-            className: 'role-chip',
-            'aria-pressed': String(state.role === r.id),
-            'data-action': 'role',
-            'data-role': r.id,
-            'data-focus-key': 'role-' + r.id
-          }, [
-            el('span', { className: 'role-chip-title', text: r.title }),
-            el('span', { className: 'role-chip-sub', text: r.sub })
-          ]));
-        });
+        const cur = renderChoices('role-flow', 'role', 'role-chip', ROLES, r => [
+          el('span', { className: 'role-chip-title', text: r.title }),
+          el('span', { className: 'role-chip-sub', text: r.sub })
+        ]) || ROLES[2];
 
-        const cur = ROLES.find(function (r) { return r.id === state.role; }) || ROLES[2];
         document.getElementById('role-grid').replaceChildren(
           detailBox('Does', cur.does, { source: cur.src }),
           detailBox('Never does', cur.never, { source: cur.src }),

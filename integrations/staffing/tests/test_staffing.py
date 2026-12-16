@@ -52,18 +52,18 @@ def test_target_reload_and_source_evidence(sources):
     assert second["target"]["min"] == 18
     assert second["status"] == "within"
     sources[0].write_text('[staffing]\ncoordinator="Lean"\n', encoding="utf-8")
-    resample(sources[1], 20)
-    streak = read_staffing(REPO, *sources, previous=second)
-    resample(sources[1], 25)
-    older = read_staffing(REPO, *sources, previous=streak)  # both samples predate the within reading
+    streak = resample(sources, second, 20)
+    older = resample(sources, streak, 25)  # both samples predate the within reading
     assert older["notice"] is None and older["notice_state"] == {"census_at": "2026-12-05T05:30:00Z"}
 
 
-def resample(fill, minute):
+def resample(sources, previous, minute):
+    fill = sources[1]
     lines = fill.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[0])
     row["ts"] = f"2026-12-05T05:{minute:02d}:00Z"
     fill.write_text("\n".join([json.dumps(row), *lines[1:]]) + "\n", encoding="utf-8")
+    return read_staffing(REPO, *sources, previous=previous)
 
 
 @pytest.mark.parametrize(("bounds", "direction"), [("", "below"), ("min=0\nmax=10\n", "above")])
@@ -72,13 +72,10 @@ def test_one_notice_per_excursion(sources, bounds, direction):
     first = read_staffing(REPO, *sources)
     repeat = read_staffing(REPO, *sources, previous=first)
     assert repeat["notice"] is None  # same fill sample is not a second reading
-    resample(sources[1], 45)
-    second = read_staffing(REPO, *sources, previous=repeat)
-    resample(sources[1], 40)
-    older = read_staffing(REPO, *sources, previous=second)
+    second = resample(sources, repeat, 45)
+    older = resample(sources, second, 40)
     assert older["notice"] is None  # an older sample never counts
-    resample(sources[1], 59)
-    third = read_staffing(REPO, *sources, previous=older)
+    third = resample(sources, older, 59)
     assert first["notice"] is None
     assert second["notice"]["coordinator"] == "Lean"
     assert second["notice"]["status"] == direction
@@ -138,44 +135,41 @@ def test_malformed_fallback_cap_is_reported(sources, caps):
 
 def test_older_within_sample_does_not_reset_a_sent_excursion(sources):
     first = read_staffing(REPO, *sources)
-    resample(sources[1], 45)
-    second = read_staffing(REPO, *sources, previous=first)
+    second = resample(sources, first, 45)
     assert second["notice"] is not None
-    resample(sources[1], 50)
     sources[0].write_text("[invalid]", encoding="utf-8")
-    unknown = read_staffing(REPO, *sources, previous=second)
+    unknown = resample(sources, second, 50)
     assert unknown["status"] == "unknown"
     assert unknown["notice_state"] == {**second["notice_state"], "census_at": unknown["census"]["observed_at"]}
-    resample(sources[1], 48)
     sources[0].write_text('[staffing]\ncoordinator="Lean"\nmin=0\n', encoding="utf-8")
-    older = read_staffing(REPO, *sources, previous=unknown)
+    older = resample(sources, unknown, 48)
     assert older["status"] == "within"
     assert older["notice_state"] == unknown["notice_state"]
     sources[0].write_text('[staffing]\ncoordinator="Lean"\n', encoding="utf-8")
-    resample(sources[1], 55)
-    later = read_staffing(REPO, *sources, previous=older)
+    later = resample(sources, older, 55)
     assert later["notice"] is None
 
 
-@pytest.mark.parametrize("census_at", [7, "not a time", "2026-12-05T05:30:00"])
-def test_bad_previous_census_time_is_reported_not_fatal(sources, tmp_path, census_at):
+@pytest.fixture
+def args(sources, tmp_path):
     config, fill, health, caps = sources
-    output = tmp_path / "staffing.json"
+    return Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=tmp_path / "staffing.json")
+
+
+@pytest.mark.parametrize("census_at", [7, "not a time", "2026-12-05T05:30:00"])
+def test_bad_previous_census_time_is_reported_not_fatal(args, census_at):
     notice = dict(repo=REPO, coordinator="Lean", status="below", running=20, target=dict(min=30, max=45))
-    output.write_text(json.dumps({
+    args.output.write_text(json.dumps({
         "repo": REPO, "pending_notices": [notice], "notice_state": {"direction": "below", "sent": True, "census_at": census_at},
     }), encoding="utf-8")
-    args = Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output)
     result = persist(args)
     assert result["pending_notices"] == [notice]
     assert "previous" in result["unreadable"]
-    assert json.loads(output.read_text(encoding="utf-8"))["status"] == "below"
+    assert json.loads(args.output.read_text(encoding="utf-8"))["status"] == "below"
 
 @pytest.mark.parametrize("saved", [{}, {"repo": "other/repo", "notice_state": 5},
                                     {"repo": REPO, "notice_state": {}, "pending_notices": 1}])
-def test_bad_previous_reading_recovers(sources, tmp_path, saved):
-    config, fill, health, caps = sources
-    output = tmp_path / "staffing.json"
-    output.write_text(json.dumps(saved))
-    result = persist(Namespace(repo=REPO, config=config, fill=fill, health=health, caps=caps, output=output))
+def test_bad_previous_reading_recovers(args, saved):
+    args.output.write_text(json.dumps(saved))
+    result = persist(args)
     assert "previous" in result["unreadable"] and result["pending_notices"] == []

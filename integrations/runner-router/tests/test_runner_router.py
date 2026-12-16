@@ -196,52 +196,43 @@ def test_declared_backend_entry_points():
         assert callable(EntryPoint(name, target, BACKEND_GROUP).load())
 
 
-def test_status_uses_config_labels_without_plugin(cli, capsys, monkeypatch):
-    run, fake = cli
-    fake.value = "custom"
-    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(()))
-    assert run("status", "--json") == 0
-    assert json.loads(capsys.readouterr().out)[0]["labels"] == ["custom-config"]
+def install_plugins(monkeypatch, backend, targets):
+    plugins = EntryPoints(EntryPoint(backend, target, BACKEND_GROUP) for target in targets)
+    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: plugins)
 
 
-def test_builtin_backend_ignores_colliding_plugins(cli, capsys, monkeypatch):
+@pytest.mark.parametrize(("backend", "targets", "labels"), [
+    pytest.param("custom", [], ["custom-config"], id="config-fallback"),
+    pytest.param("blacksmith", ["loopzero_runner_router.backends:labels", "missing:labels"],
+                 ["blacksmith-8vcpu-ubuntu-2404"], id="builtin-collision"),
+])
+def test_status_uses_config_labels(cli, capsys, monkeypatch, backend, targets, labels):
     run, fake = cli
-    fake.value = "blacksmith"
-    plugins = (
-        EntryPoint("blacksmith", "loopzero_runner_router.backends:labels", BACKEND_GROUP),
-        EntryPoint("blacksmith", "missing:labels", BACKEND_GROUP),
-    )
-    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(plugins))
+    fake.value = backend
+    install_plugins(monkeypatch, backend, targets)
     assert run("status", "--json") == 0
-    assert json.loads(capsys.readouterr().out)[0]["labels"] == ["blacksmith-8vcpu-ubuntu-2404"]
+    assert json.loads(capsys.readouterr().out)[0]["labels"] == labels
 
 
 def test_custom_plugin_supplies_labels(cli, capsys, monkeypatch):
     run, fake = cli
     fake.value = "custom"
-    plugin = EntryPoint("custom", "custom_package:labels", BACKEND_GROUP)
+    install_plugins(monkeypatch, "custom", ["custom_package:labels"])
     monkeypatch.setattr(EntryPoint, "load", lambda _: lambda lane, backend: [lane.variable, backend])
-    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints((plugin,)))
     assert run("status", "--json") == 0
     assert json.loads(capsys.readouterr().out)[0]["labels"] == ["FINAL_QA_RUNNER", "custom"]
 
 
-def test_broken_plugin_is_a_cli_error(cli, capsys, monkeypatch):
+@pytest.mark.parametrize(("targets", "error"), [
+    pytest.param(["missing_module:labels"], "backend plugin 'custom' failed", id="broken"),
+    pytest.param(["pkg1:labels", "pkg2:labels"], "several installed plugins register backend 'custom'", id="duplicate"),
+])
+def test_plugin_error(cli, capsys, monkeypatch, targets, error):
     run, fake = cli
     fake.value = "custom"
-    broken = EntryPoint("custom", "missing_module:labels", BACKEND_GROUP)
-    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints((broken,)))
+    install_plugins(monkeypatch, "custom", targets)
     assert run("status") == 1
-    assert "backend plugin 'custom' failed" in capsys.readouterr().err
-
-
-def test_duplicate_backend_plugins_are_a_cli_error(cli, capsys, monkeypatch):
-    run, fake = cli
-    fake.value = "custom"
-    twins = tuple(EntryPoint("custom", f"pkg{n}:labels", BACKEND_GROUP) for n in (1, 2))
-    monkeypatch.setattr("loopzero_runner_router.cli.entry_points", lambda **_: EntryPoints(twins))
-    assert run("status") == 1
-    assert "several installed plugins register backend 'custom'" in capsys.readouterr().err
+    assert error in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("reading", "expected"), [
