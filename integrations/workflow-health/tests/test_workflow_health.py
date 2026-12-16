@@ -67,7 +67,7 @@ class GitHubStub:
             return {"total_count": 0, "workflow_runs": []}
         if path == "pulls":
             return []
-        if path == "issues" and method == "GET":
+        if path == "issues":
             assert params["state"] == "open"
             if getattr(self, "lagging", False) and self.issues:
                 self.lagging = False
@@ -84,8 +84,9 @@ class GitHubStub:
             return self.issues[-1]
         if path.startswith("issues/") and method == "PATCH":
             assert set(payload) == {"body"}
-            self.issues[int(path.split("/")[1]) - 1].update(payload)
-            return self.issues[int(path.split("/")[1]) - 1]
+            issue = self.issues[int(path.split("/")[1]) - 1]
+            issue.update(payload)
+            return issue
         pytest.fail(f"unexpected call {method} {path}")
 
 
@@ -238,6 +239,12 @@ class DeliveryStub:
         pytest.fail(f"unexpected call {path}")
 
 
+def assert_merge_figures(report):
+    assert report["candidate_first_pass_rate"] == 0.5
+    assert report["workflow_runs_per_merge"] == 2
+    assert report["merge_latency_p50_hours"] == 3
+
+
 def test_delivery_figures():
     settings = parse(CONFIG + 'lease_variable = "LEASE"\n').delivery
     report = collect(DeliveryStub(), "acme/demo", settings, NOW)
@@ -245,10 +252,8 @@ def test_delivery_figures():
     assert report["coverage_start"] == "2026-12-03T10:00:01Z"
     assert report["coverage_end"] == "2026-12-04T10:00:00Z"
     assert report["status"] == "below target"
-    assert report["candidate_first_pass_rate"] == 0.5
     assert report["cost_per_merge_usd"] == 0.007
-    assert report["workflow_runs_per_merge"] == 2
-    assert report["merge_latency_p50_hours"] == 3
+    assert_merge_figures(report)
     assert report["merge_latency_p90_hours"] == 3.8
     assert report["self_hosted_jobs"] == 1
     assert report["self_hosted_minutes"] == 1.167
@@ -257,15 +262,14 @@ def test_delivery_figures():
 
 
 def test_lease_found_on_later_variables_page():
-    class Variables:
-        def request(self, path, params=None):
-            assert path == "actions/variables" and params["per_page"] == 30
-            if params["page"] == 1:
-                return {"variables": [{"name": f"OTHER_{index}", "value": "x"} for index in range(30)]}
-            return {"variables": [{"name": "LEASE", "value": '{"expires_at":"2026-12-04T11:00:00Z"}'}]}
+    def variables(path, params=None):
+        assert path == "actions/variables" and params["per_page"] == 30
+        if params["page"] == 1:
+            return {"variables": [{"name": f"OTHER_{index}", "value": "x"} for index in range(30)]}
+        return DeliveryStub().request(path, params=params)
 
     settings = parse(CONFIG + 'lease_variable = "LEASE"\n').delivery
-    observed = lease(Variables().request, settings, NOW - timedelta(hours=2))
+    observed = lease(variables, settings, NOW - timedelta(hours=2))
     assert observed["lease"] == "active"
 
 
@@ -336,9 +340,7 @@ def test_delivery_job_budget_does_not_hide_measured_figures():
 
     report = collect(ConcurrentJobs(), "acme/demo", parse(CONFIG + "request_budget = 8\n").delivery, NOW)
     assert report["github_rest_requests"] == 8
-    assert report["candidate_first_pass_rate"] == 0.5
-    assert report["workflow_runs_per_merge"] == 2
-    assert report["merge_latency_p50_hours"] == 3
+    assert_merge_figures(report)
     assert report["cost_per_merge_usd"] is None
     assert report["metric_incomplete_reasons"]["cost_per_merge_usd"] == ["request_budget_exceeded"]
 
@@ -385,7 +387,5 @@ def test_delivery_retries_secondary_limit(monkeypatch, failures):
     assert report["metric_incomplete_reasons"]["cost_per_merge_usd"] == (
         [] if failures == 1 else ["GET actions/runs/3/jobs failed (HTTP 403)"]
     )
-    assert report["candidate_first_pass_rate"] == 0.5
-    assert report["workflow_runs_per_merge"] == 2
-    assert report["merge_latency_p50_hours"] == 3
+    assert_merge_figures(report)
     assert report["merge_latency_p90_hours"] == 3.8
