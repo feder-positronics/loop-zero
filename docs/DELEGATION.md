@@ -377,10 +377,16 @@ audit findings with the other provider before acting is a separate step.
 
 Gemini 4 Neon at High is a peer option to Astra and Fable for critical
 analysis and an option for substantial coding of the kind suited to Opus.
-Use `root_cause_analysis` for a failure whose cause is still unknown. Agents
-may use Neon through `agy` on the owner's Antigravity account, on the owner's
-behalf (owner rulings of 1 and 5 Dec 2026;
+Use `root_cause_analysis` for a failure whose cause is still unknown; Neon at
+High is also a strong option for persistent performance optimization and
+cross-family review of Astra's work. Because Neon is overly agreeable toward
+open-ended feedback when acting as a builder or repair worker, scope Neon
+repair briefs strictly to blocking (`critical`/`important`) findings and
+forbid acting on optional suggestions. Agents may use Neon through `agy` on
+the owner's Antigravity account, on the owner's behalf (owner rulings of 1
+and 5 Dec 2026;
 [1 Dec ruling](https://github.com/feder-positronics/intelflo/issues/13749#issuecomment-7301682208)).
+Avoid `gemini-4-carbon` and `gpt-6.3-astra` `persistent` mode by default.
 
 ## Profiles are starting points
 
@@ -390,7 +396,10 @@ consequences and verification quality.
 
 Reassess when scope grows or results are unreliable. Fix environment failures
 before escalating models; escalate substantive difficulty directly to a suitable
-profile. Avoid blind retries or repeating successful work for reassurance.
+profile. Avoid blind retries or repeating successful work for reassurance. When
+a task stalls after two repair rounds or circles on scope, run a read-only
+`deep` consult with `claude-fable-5-2` (`low`) to identify what is blocking
+progress and what can be cut.
 
 ## Author lineage and independent review
 

@@ -1076,7 +1076,7 @@
         <details class="model-details" data-src="models.toml">
           <summary>
             <span>Model routing: category → profile → model + effort</span>
-            <span class="src-tag">models.toml @ ea60199ef625</span>
+            <span class="src-tag">models.toml (2026-12-17)</span>
           </summary>
           <p class="micro-note">Read <code>models.toml</code> in the task repo before delegating and pass both model and effort explicitly. The review route below is a model preference, not a substitute for independent-review family exclusion (branch <code>Co-Authored-By</code> trailers decide which family must review). Values are a snapshot; the file on <code>main</code> wins.</p>
           <table class="model-table">
@@ -1084,12 +1084,14 @@
               <tr><th>Category</th><th>Profile</th><th>Route</th><th>Rule</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>implementation</code></td><td><code>standard</code></td><td>GPT-6.2 Sol (<code>medium</code>)</td><td>Default builder</td></tr>
-              <tr><td><code>review</code> / <code>planning</code></td><td><code>deep</code></td><td>GPT-6.2 Astra (<code>medium</code>)</td><td>Model preference; PR review still excludes author families</td></tr>
-              <tr><td><code>audit</code></td><td><code>audit</code></td><td>GPT-6.2 Sol (<code>high</code>)</td><td>OpenAI only</td></tr>
+              <tr><td><code>mechanical</code> / <code>bounded_implementation</code></td><td><code>fast</code></td><td>GPT-6.3 Astra (<code>low</code>)</td><td>Fast default; Astra (<code>medium</code>) alt</td></tr>
+              <tr><td><code>implementation</code></td><td><code>standard</code></td><td>GPT-6.3 Astra (<code>medium</code>)</td><td>Default builder; Neon (<code>high</code>) alt</td></tr>
+              <tr><td><code>review</code> / <code>planning</code></td><td><code>deep</code></td><td>GPT-6.3 Astra (<code>medium</code>)</td><td>Fable 5.2 (<code>low</code>) unblocker/consult; PR review still excludes author families</td></tr>
+              <tr><td><code>root_cause_analysis</code></td><td><code>diagnosis</code></td><td>GPT-6.3 Astra (<code>medium</code>)</td><td>Neon (<code>high</code>) alt for diagnosis &amp; perf optimization</td></tr>
+              <tr><td><code>audit</code></td><td><code>audit</code></td><td>GPT-6.3 Astra (<code>high</code>)</td><td>OpenAI only</td></tr>
               <tr><td><code>ui_design</code></td><td><code>design</code></td><td>Claude Opus 5.5 (<code>medium</code>)</td><td>Anthropic only</td></tr>
-              <tr><td><code>docs</code></td><td><code>docs</code></td><td>Opus 5.5 (<code>medium</code>) / Neon (<code>high</code>) direct</td><td>Astra checks invariants; never Sol</td></tr>
-              <tr><td><code>prompts</code></td><td><code>deep</code></td><td>Astra (<code>medium</code>) / Neon (<code>high</code>) direct</td><td>Verify by replay; never Sol</td></tr>
+              <tr><td><code>docs</code></td><td><code>docs</code></td><td>Opus 5.5 (<code>medium</code>) / Neon (<code>high</code>)</td><td>Astra checks invariants</td></tr>
+              <tr><td><code>prompts</code></td><td><code>deep</code></td><td>Astra (<code>medium</code>) / Neon (<code>high</code>)</td><td>Verify by replay</td></tr>
             </tbody>
           </table>
         </details>
