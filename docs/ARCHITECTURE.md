@@ -330,6 +330,13 @@ The review command locks the worktree’s Git directory from round selection
 through publication to reserve the round across overlapping local invocations.
 
 **Merge cleanup and branch reuse.**
+- **Scheduled retry:** Managed merge attempts that return queued or land write
+  a private version 1 `.loopzero/cleanup.json` with repo, branch, head, base and PR
+  number. Removal consumes it with the checkout. A scheduled cleaner can retry
+  after independently verifying the merge and idle checkout. This record never
+  authorizes deletion. Without a cleaner, resume with `loopzero merge --wait`.
+  IntelFlo check output includes the shared tools symlink. Removal unlinks
+  that entry only and preserves a real directory at the same path.
 - **Remote and tracking refs:** After confirming a merge, cleanup reads the
   remote branch ref and deletes it only when its SHA matches the merged PR head
   (an absent ref completes that step; a moved ref stays in place with a

@@ -351,16 +351,18 @@ def test_task_helpers_errors(repo: Path) -> None:
 
 
 @pytest.mark.parametrize("backend,frontend", [("", ""), ("project/backend", "nextjs-frontend")])
-def test_cleanup_removes_worktree_and_branch(repo: Path, monkeypatch, backend, frontend) -> None:
-    (repo / ".git/info/exclude").write_text(".venv/\nnode_modules/\n")
+def test_cleanup_removes_worktree_and_branch(repo: Path, tmp_path, monkeypatch, backend, frontend) -> None:
+    (repo / ".git/info/exclude").write_text(".venv/\nnode_modules/\n.local/\n")
     wt, calls, real = worktree.start(repo, "done", "main"), [], worktree.git
     monkeypatch.setattr(worktree, "git", lambda d, *a, **k: calls.append((d, a)) or real(d, *a, **k))
     (wt / f".loopzero/reviewer-output-{worktree.head(wt)[:12]}-primary.json").write_text("{}")
     for directory in (wt / backend / ".venv", wt / frontend / "node_modules"):
         directory.mkdir(parents=True)
         (directory / "dependency").write_text("generated")
-    worktree.cleanup(wt, worktree.head(wt))  # #439: no cleanup git runs in (or -C) the primary checkout
-    assert calls and all(Path(d).resolve() != repo.resolve() and "-C" not in a for d, a in calls)
+    (wt / ".local").mkdir()
+    (wt / ".local/check-tools").symlink_to(tmp_path)
+    worktree.cleanup(wt, worktree.head(wt), repo="feder-positronics/intelflo")
+    assert tmp_path.exists() and calls and all(Path(d).resolve() != repo.resolve() and "-C" not in a for d, a in calls)
     assert not wt.exists() and not git(repo, "branch", "--list", "lz/done") and "done" not in git(repo, "worktree", "list")
     with pytest.raises(worktree.WorktreeError, match="no such worktree"):
         worktree.cleanup(wt, worktree.head(repo))
@@ -381,17 +383,17 @@ def test_ref_lock_stall_fails_closed_or_reaps_child(tmp_path, monkeypatch, parti
     assert child.returncode == -signal.SIGKILL
 
 
-@pytest.mark.parametrize("kind", ["spaces", "env", "registered only", "other repo", "clone"])
+@pytest.mark.parametrize("kind", ["spaces", "env", "tools", "registered only", "other repo", "clone"])
 def test_cleanup_preserves_ignored_paths(repo: Path, tmp_path: Path, kind: str) -> None:
-    (repo / ".git/info/exclude").write_text("???\n" if kind == "spaces" else "nested/\n")
+    (repo / ".git/info/exclude").write_text("???\n" if kind == "spaces" else "nested/\n.local/\n")
     wt = worktree.start(repo, "parent", "main")
-    nested = wt / "nested"
+    nested = wt / (".local/check-tools" if kind == "tools" else "nested")
     diagnostic = r"nested (Git )?worktree"
-    if kind in {"spaces", "env"}:
+    if kind in {"spaces", "env", "tools"}:
         preserved = wt / "   " if kind == "spaces" else nested / ".env"
-        preserved.parent.mkdir(exist_ok=True)
+        preserved.parent.mkdir(parents=True, exist_ok=True)
         preserved.write_text("local configuration")
-        diagnostic = "ignored paths" if kind == "spaces" else r"ignored paths.*nested/\.env"
+        diagnostic = "ignored paths" if kind == "spaces" else rf"ignored paths.*{nested.name}/\.env"
     else:
         if kind == "clone":
             git(repo, "clone", str(repo), str(nested))
@@ -401,7 +403,7 @@ def test_cleanup_preserves_ignored_paths(repo: Path, tmp_path: Path, kind: str) 
         preserved = (nested.rename(tmp_path / "moved") if kind == "registered only" else nested) / ".git"
     assert not worktree.is_dirty(wt)
     with pytest.raises(worktree.WorktreeError, match=diagnostic):
-        worktree.cleanup(wt, worktree.head(wt))
+        worktree.cleanup(wt, worktree.head(wt), repo="feder-positronics/intelflo" if kind == "tools" else "")
     assert wt.exists() and preserved.exists()
     assert "lz/parent" in git(repo, "branch", "--list", "lz/parent")
 

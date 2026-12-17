@@ -3950,31 +3950,28 @@ def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, remov
     assert out.splitlines()[-1] == "d" * 40
     assert err.startswith(f"warning: merged but worktree cleanup failed: {error}")
     assert err.rstrip().endswith(hint)
+    assert removed or json.loads((wt / ".loopzero/cleanup.json").read_text())["head"] == head
 
 
 def test_cleanup_hints_name_branch_and_configured_repo_without_commands(repo, tmp_path, capsys, monkeypatch):
     cli._cleanup(repo, SimpleNamespace(head_sha="a" * 40))
     assert capsys.readouterr().err == "note: merged; this is the primary checkout, nothing to clean up\n" and repo.exists()
-    branch = "lz/fix$version"
+    branch, gone = "lz/fix$version", tmp_path / "gone"
     monkeypatch.setattr(cli, "_repo_root", lambda _wt: tmp_path)
     monkeypatch.setattr(cli.worktree, "branch", lambda _wt: branch)
     monkeypatch.setattr(cli.worktree, "require_started", lambda *_: None)
     monkeypatch.setattr(cli.worktree, "cleanup", Mock(side_effect=cli.worktree.WorktreeError("cannot lock ref")))
-    cli._cleanup(tmp_path / "gone", SimpleNamespace(head_sha="a" * 40))
-    assert capsys.readouterr().err.rstrip().endswith(
-        "delete local branch 'lz/fix$version' if it still points at the merged head")
+    cli._cleanup(gone, SimpleNamespace(head_sha="a" * 40))
+    assert capsys.readouterr().err.rstrip().endswith("delete local branch 'lz/fix$version' if it still points at the merged head")
 
     monkeypatch.setattr(cli.github, "delete_remote_branch", Mock(side_effect=cli.github.GhError(("gh", "api"), "HTTP 500")))
-    cli._cleanup_remote_refs(tmp_path / "gone", SimpleNamespace(repo="acme/widgets"), branch, "a" * 40)
-    assert capsys.readouterr().err.rstrip().endswith(
-        "delete 'lz/fix$version' in acme/widgets if it still points at the merged head")
+    cli._cleanup_remote_refs(gone, SimpleNamespace(repo="acme/widgets"), branch, "a" * 40)
+    assert capsys.readouterr().err.rstrip().endswith("delete 'lz/fix$version' in acme/widgets if it still points at the merged head")
 
 
 @pytest.mark.parametrize("remote", ["deleted", "absent", "moved", "failed"])
 @pytest.mark.parametrize("tracking_matches", [True, False])
-def test_merge_cleans_only_stale_task_tracking_ref(
-    wt, repo, gh, capsys, head, remote, tracking_matches
-):
+def test_merge_cleans_only_stale_task_tracking_ref(wt, repo, gh, capsys, head, remote, tracking_matches):
     branch = "lz/t1"
     tracking = f"refs/remotes/origin/{branch}"
     git(wt, "push", "-u", "origin", branch)
@@ -4229,7 +4226,8 @@ def test_merge_queued_prints_and_keeps_worktree(wt, gh, capsys, head, monkeypatc
         lose_native_merge_reply(monkeypatch)
     expect_cli(capsys, 0, "merge", stderr="", stdout_contains=("queued for merge into main",),
                stdout_endswith="next: loopzero merge --wait follows the queue, verifies and cleans up\n")
-    assert wt.exists()
+    request = json.loads((wt / ".loopzero/cleanup.json").read_text())
+    assert (request["head"], request["pr"], request["base"]) == (head, 7, "main")
     assert all(c["argv"][:2] != ["api", "-X"] for c in gh.calls)
 
 
@@ -5242,7 +5240,7 @@ def mergify_opener(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["timeout", "retry"])
 def test_mergify_wait_bounds_api_reads_and_retries(wt, gh, capsys, monkeypatch, mergify_opener, mode):
-    arm_mergify_pr(wt, gh)
+    head = arm_mergify_pr(wt, gh)
     clock, budgets, sleeps, admitted = poll_clock(monkeypatch, start=1000.0), [], [], []
 
     def open_request(request, *, timeout):
@@ -5256,18 +5254,18 @@ def test_mergify_wait_bounds_api_reads_and_retries(wt, gh, capsys, monkeypatch, 
     if mode == "timeout":
         monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
         monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
-        pr = SimpleNamespace(number=7, base_ref="main", state="OPEN", is_draft=False)
+        pr = SimpleNamespace(number=7, head_sha=head, base_ref="main", state="OPEN", is_draft=False)
         monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
     else:
         stub_mergify_admission(
-            monkeypatch, markers=(True, True),
-            membership=lambda *_: admitted.append(True) or mergify.Membership(),
+            monkeypatch, markers=(True, True), membership=lambda *_: admitted.append(True) or mergify.Membership(),
             configured=lambda repo, *_: not admitted or mergify.api_get(repo, "/merge-queue/status") is not None,
         )
         monkeypatch.setattr(mergify, "_retry_sleep", lambda s: (sleeps.append(s), setattr(clock, "now", clock.now + s)))
     out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
     assert (budgets, sleeps) == ([1.0], [] if mode == "timeout" else [1.0])
     assert "timed out waiting for Mergify to land PR #7" in out
+    assert json.loads((wt / ".loopzero/cleanup.json").read_text())["head"] == head
     assert mode == "timeout" or not any(call["argv"][:2] == PR_COMMENTS.split() for call in gh.calls)
 
 

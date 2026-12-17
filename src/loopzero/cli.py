@@ -1987,7 +1987,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
                 sha = _merge_with_mergify(wt, config, pr, readiness, deadline, admit_by)
         except github.ReadDeadline:
             print(f"timed out waiting for Mergify to land PR #{pr.number}")
-            return 3
+            sha = None
     else:
         if not readiness.ready:
             hint = _merge_check_hint(readiness)
@@ -1997,6 +1997,10 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         if sha is None:
             print(f"timed out waiting for the merge queue to land PR #{pr.number}" if deadline is not None
                   else f"PR #{pr.number} is queued for merge into {config.base_branch}; {_FOLLOW_QUEUE}")
+    with suppress(LoopZeroError, OSError):  # Best effort only. Never block merge or immediate cleanup.
+        worktree.require_started(wt, _repo_root(wt))
+        request = dict(version=1, repo=config.repo, branch=branch, head=pr.head_sha, base=pr.base_ref, pr=pr.number)
+        worktree.write_local_state(wt, "cleanup.json", json.dumps(request), expected_head=pr.head_sha)
     if sha is None:
         return 3 if deadline is not None else 0
     _cleanup_remote_refs(wt, config, branch, pr.head_sha)
