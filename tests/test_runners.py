@@ -226,11 +226,11 @@ def _fake_review(bin_dir, family, payload=APPROVE, *, exit_code=0, diagnostic=No
     return _fake_codex(bin_dir, json.dumps(payload), stderr=diagnostic or "", exit_code=exit_code)
 
 
-def _review(family: str, cwd: Path, diff: str = "--- a\n+++ b\n+x\n", **options):
+def _review(family: str, cwd: Path, **options):
     if not (cwd / ".git").exists():
         git(cwd, "init", "-q")
     return review_with(family, cwd=cwd, head="abc123", kind="primary",
-                       diff=diff, task_text="Do the thing", **options)
+                       diff="--- a\n+++ b\n+x\n", task_text="Do the thing", **options)
 
 
 @pytest.fixture
@@ -265,9 +265,9 @@ def test_review_instruction_channel_preserves_exact_material(fake_bin, tmp_path,
             argv = _argv(fake_bin, family)
             if family == "claude":
                 assert argv.count("--append-system-prompt") == 1
-                policy = argv[argv.index("--append-system-prompt") + 1]
+                policy = _flag(argv, "--append-system-prompt")
                 assert "--system-prompt" not in argv and "--bare" not in argv
-                assert json.loads(argv[argv.index("--json-schema") + 1]) == REVIEW_SCHEMA
+                assert json.loads(_flag(argv, "--json-schema")) == REVIEW_SCHEMA
             else:
                 override = next(arg for arg in argv if arg.startswith("developer_instructions="))
                 policy = tomllib.loads(override)["developer_instructions"]
@@ -320,7 +320,8 @@ def test_codex_uses_supplied_diff_without_requiring_git_reads(fake_bin, tmp_path
         policy = tomllib.loads(override)["developer_instructions"]
         assert "rev-parse HEAD" not in policy and "diff --no-color" not in policy
         header, raw_diff = (fake_bin / "codex.stdin").read_bytes().split(b"\n", 1)
-        assert json.loads(header)["head"] == head and json.loads(header)["task_text"] == task
+        metadata = json.loads(header)
+        assert metadata["head"] == head and metadata["task_text"] == task
         assert raw_diff == diff.encode()
 
     proof = codex_evidence(merge_reviews(results))
@@ -542,20 +543,18 @@ def test_review_derives_verdict_from_findings(fake_bin, tmp_path, family, payloa
         assert result.provenance["token_usage"]["input_tokens"] == 123
 
 
-@pytest.mark.parametrize("source", ["result-text", "bad-severity"])
-def test_claude_result_parsing(fake_bin, tmp_path, source):
+def test_claude_parses_fenced_result_without_structured_output(fake_bin, tmp_path):
     envelope = _claude_envelope(APPROVE)
-    if source == "result-text":
-        envelope["result"] = "```json\n" + json.dumps(envelope.pop("structured_output")) + "\n```"
-    else:
-        bad_finding = dict(CHANGES["findings"][1], severity="nit", title="t", body="b")
-        envelope["structured_output"] = APPROVE | {"findings": [bad_finding]}
+    envelope["result"] = "```json\n" + json.dumps(envelope.pop("structured_output")) + "\n```"
     _fake_claude(fake_bin, envelope)
-    if source == "bad-severity":
-        with pytest.raises(RunnerBadOutput, match="bad severity"):
-            _review("claude", tmp_path)
-    else:
-        assert _review("claude", tmp_path).verdict == "approve"
+    assert _review("claude", tmp_path).verdict == "approve"
+
+
+def test_claude_rejects_bad_structured_severity(fake_bin, tmp_path):
+    finding = dict(CHANGES["findings"][1], severity="nit", title="t", body="b")
+    _fake_claude(fake_bin, _claude_envelope(APPROVE, structured_output=APPROVE | {"findings": [finding]}))
+    with pytest.raises(RunnerBadOutput, match="bad severity"):
+        _review("claude", tmp_path)
 
 
 CLAUDE_EXPIRED_OAUTH = {
@@ -568,9 +567,7 @@ CLAUDE_EXPIRED_OAUTH = {
 def test_review_rejects_credentials_in_decoded_findings(monkeypatch, family, key):
     credential = "synthetic-forwarded-credential"
     monkeypatch.setenv(key, credential)
-    payload = {"verdict": "approve", "findings": [
-        {"severity": "suggestion", "path": None, "line": None, "title": credential, "body": "example"},
-    ]}
+    payload = APPROVE | {"findings": [dict(CHANGES["findings"][1], title=credential, body="example")]}
     raw = json.dumps(payload).replace(credential, "".join(f"\\u{ord(ch):04x}" for ch in credential))
     with pytest.raises(RunnerBadOutput, match="contains a forwarded credential") as exc:
         runners.parse_review(json.loads(raw), family=family, head="a" * 40, kind="primary", raw=raw)
@@ -1125,20 +1122,17 @@ def test_author_families_excludes_base_and_includes_all_lineage_trailers(git_rep
 @pytest.mark.parametrize("case", ["valid", "banner", "missing", "mismatch", "ambiguous", "malformed", "conflict", "no-thread", "no-effort", "no-version", "duplicate-meta", "symlink", "fifo", "oversize", "parentlink"])
 def test_codex_rollout_settings_are_exact_native_claims(fake_bin, tmp_path, repo, case):
     sid = "codex-session-123"
-    records = [
-        {"type": "session_meta", "payload": {"id": sid, "cli_version": "0.168.0"}},
-        {"type": "turn_context", "payload": {"model": "native-model", "effort": "high"}},
-    ]
-    metadata, settings = records
-    if case == "mismatch":
-        metadata["payload"]["id"] = "another-session"
-    if missing := {"no-effort": (settings, "effort"), "no-version": (metadata, "cli_version")}.get(case):
-        record, field = missing
-        del record["payload"][field]
-    extra = {"conflict": dict(type="turn_context", payload={"model": "other", "effort": "low"}),
-             "duplicate-meta": metadata}
-    if case in extra:
-        records.append(extra[case])
+    metadata = {"id": "another-session" if case == "mismatch" else sid}
+    settings = {"model": "native-model"}
+    if case != "no-version":
+        metadata["cli_version"] = "0.168.0"
+    if case != "no-effort":
+        settings["effort"] = "high"
+    records = [{"type": "session_meta", "payload": metadata}, {"type": "turn_context", "payload": settings}]
+    if case == "conflict":
+        records.append({"type": "turn_context", "payload": {"model": "other", "effort": "low"}})
+    elif case == "duplicate-meta":
+        records.append(records[0])
     records.append({"type": "response_item", "payload": "tool\u2028output"})
     rollout = "\n".join(json.dumps(record, ensure_ascii=False) for record in records) + ("\n{" if case == "malformed" else "")
     if case in ("ambiguous", "no-thread", "symlink", "fifo", "oversize", "parentlink"):
@@ -1149,7 +1143,7 @@ def test_codex_rollout_settings_are_exact_native_claims(fake_bin, tmp_path, repo
         path.write_text(rollout)
         if case == "ambiguous":
             (sessions / f"rollout-two-{sid}.jsonl").write_text(rollout)
-        if case == "symlink":
+        elif case == "symlink":
             target = path.rename(home / "native.jsonl")
             path.symlink_to(target)
         elif case == "fifo":

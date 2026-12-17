@@ -176,6 +176,9 @@ FATAL_EVENT = {
     pytest.param(lambda events: events.insert(-1, {"type": "turn.failed"}), id="terminal_failure"),
     pytest.param(lambda events: events[-2]["item"].update(text='{"verdict":"request_changes","findings":[]}'), id="wrong_final"),
     pytest.param(lambda events: events[2].update(session_id="another-session"), id="mixed_session"),
+    *(pytest.param(lambda events, identity=identity: events[2].update(
+        thread_id=events[0]["thread_id"], session_id=identity), id=case)
+      for case, identity in (("contradictory_session", "another-session"), ("null_session", None), ("object_session", {}))),
 ])
 def test_full_native_attribution_and_fatal_controls(recorded_native, edit):
     result = recorded_native()
@@ -516,14 +519,6 @@ def test_legacy_truncated_transcript_remains_unknown():
     legacy = row(SYNTHETIC_NATIVE, rendered) | {"id": 1}
     assert eligibility.review_projection(legacy, head, "acme/widgets", 7) == (False, None)
     assert eligible(legacy) is legacy
-
-
-@pytest.mark.parametrize("identity", ["another-session", None, {}])
-def test_contradictory_native_session_fields(recorded_native, identity):
-    result = recorded_native()
-    data = json.loads(result.raw)
-    data["events"][2].update(thread_id=data["session_id"], session_id=identity)
-    assert_invalid_native(dataclasses.replace(result, raw=json.dumps(data)))
 
 
 @pytest.mark.parametrize("separator,overflow,tightened", [
