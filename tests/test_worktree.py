@@ -383,17 +383,17 @@ def test_ref_lock_stall_fails_closed_or_reaps_child(tmp_path, monkeypatch, parti
     assert child.returncode == -signal.SIGKILL
 
 
-@pytest.mark.parametrize("kind", ["spaces", "env", "registered only", "other repo", "clone"])
+@pytest.mark.parametrize("kind", ["spaces", "env", "tools", "registered only", "other repo", "clone"])
 def test_cleanup_preserves_ignored_paths(repo: Path, tmp_path: Path, kind: str) -> None:
-    (repo / ".git/info/exclude").write_text("???\n" if kind == "spaces" else "nested/\n")
+    (repo / ".git/info/exclude").write_text("???\n" if kind == "spaces" else "nested/\n.local/\n")
     wt = worktree.start(repo, "parent", "main")
-    nested = wt / "nested"
+    nested = wt / (".local/check-tools" if kind == "tools" else "nested")
     diagnostic = r"nested (Git )?worktree"
-    if kind in {"spaces", "env"}:
+    if kind in {"spaces", "env", "tools"}:
         preserved = wt / "   " if kind == "spaces" else nested / ".env"
-        preserved.parent.mkdir(exist_ok=True)
+        preserved.parent.mkdir(parents=True, exist_ok=True)
         preserved.write_text("local configuration")
-        diagnostic = "ignored paths" if kind == "spaces" else r"ignored paths.*nested/\.env"
+        diagnostic = "ignored paths" if kind == "spaces" else rf"ignored paths.*{nested.name}/\.env"
     else:
         if kind == "clone":
             git(repo, "clone", str(repo), str(nested))
@@ -403,7 +403,7 @@ def test_cleanup_preserves_ignored_paths(repo: Path, tmp_path: Path, kind: str) 
         preserved = (nested.rename(tmp_path / "moved") if kind == "registered only" else nested) / ".git"
     assert not worktree.is_dirty(wt)
     with pytest.raises(worktree.WorktreeError, match=diagnostic):
-        worktree.cleanup(wt, worktree.head(wt))
+        worktree.cleanup(wt, worktree.head(wt), repo="feder-positronics/intelflo" if kind == "tools" else "")
     assert wt.exists() and preserved.exists()
     assert "lz/parent" in git(repo, "branch", "--list", "lz/parent")
 

@@ -1987,7 +1987,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
                 sha = _merge_with_mergify(wt, config, pr, readiness, deadline, admit_by)
         except github.ReadDeadline:
             print(f"timed out waiting for Mergify to land PR #{pr.number}")
-            return 3
+            sha = None
     else:
         if not readiness.ready:
             hint = _merge_check_hint(readiness)

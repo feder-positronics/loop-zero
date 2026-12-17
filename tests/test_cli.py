@@ -5240,7 +5240,7 @@ def mergify_opener(monkeypatch):
 
 @pytest.mark.parametrize("mode", ["timeout", "retry"])
 def test_mergify_wait_bounds_api_reads_and_retries(wt, gh, capsys, monkeypatch, mergify_opener, mode):
-    arm_mergify_pr(wt, gh)
+    head = arm_mergify_pr(wt, gh)
     clock, budgets, sleeps, admitted = poll_clock(monkeypatch, start=1000.0), [], [], []
 
     def open_request(request, *, timeout):
@@ -5254,18 +5254,18 @@ def test_mergify_wait_bounds_api_reads_and_retries(wt, gh, capsys, monkeypatch, 
     if mode == "timeout":
         monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
         monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
-        pr = SimpleNamespace(number=7, base_ref="main", state="OPEN", is_draft=False)
+        pr = SimpleNamespace(number=7, head_sha=head, base_ref="main", state="OPEN", is_draft=False)
         monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
     else:
         stub_mergify_admission(
-            monkeypatch, markers=(True, True),
-            membership=lambda *_: admitted.append(True) or mergify.Membership(),
+            monkeypatch, markers=(True, True), membership=lambda *_: admitted.append(True) or mergify.Membership(),
             configured=lambda repo, *_: not admitted or mergify.api_get(repo, "/merge-queue/status") is not None,
         )
         monkeypatch.setattr(mergify, "_retry_sleep", lambda s: (sleeps.append(s), setattr(clock, "now", clock.now + s)))
     out, _ = expect_cli(capsys, 3, "merge", "--wait=1", stderr="")
     assert (budgets, sleeps) == ([1.0], [] if mode == "timeout" else [1.0])
     assert "timed out waiting for Mergify to land PR #7" in out
+    assert json.loads((wt / ".loopzero/cleanup.json").read_text())["head"] == head
     assert mode == "timeout" or not any(call["argv"][:2] == PR_COMMENTS.split() for call in gh.calls)
 
 
