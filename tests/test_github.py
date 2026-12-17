@@ -21,6 +21,7 @@ from tests.fake_gh import replay
 
 REPO = "acme/widgets"
 HEAD = "a" * 40
+COMMIT_PULLS = f"api repos/{REPO}/commits/{HEAD}/pulls --method GET"
 
 
 def branch_head_key(branch: str = "lz/t1") -> str:
@@ -215,13 +216,6 @@ def review_payloads(gh: FakeGh) -> list[dict]:
     return [json.loads(c["--input"]) for c in calls_for(gh, REVIEWS_KEY)]
 
 
-def comments_posted(gh: FakeGh, index: int = -1) -> list[dict]:
-    return review_payloads(gh)[index]["comments"]
-
-
-# --- errors ------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("missing", [True, False], ids=["missing-cli", "unauthenticated"])
 def test_pr_lookup_reports_github_cli_remediation(request, fake_bin, monkeypatch, missing):
     if missing:
@@ -254,9 +248,6 @@ def test_mark_ready_preserves_failure_without_replay(gh, monkeypatch, node_id, e
         assert info.value.tail == "gh: HTTP 422" + ("\n\n" + stdout if stdout else "\n")
 
 
-# --- PR lookup / creation -----------------------------------------------------------
-
-
 @pytest.mark.parametrize("states, expected", [
     ([], None), (["CLOSED", "OPEN"], "OPEN"), (["MERGED", "CLOSED"], "MERGED"),
 ])
@@ -276,7 +267,7 @@ def test_pr_lookup_fallback_for_deleted_branch(gh: FakeGh, states: list[str], ex
 def test_commit_pr_lookup_rejects_a_repeated_full_page(gh: FakeGh) -> None:
     page = [rest_pr_json(pr_json(number=n), branch="lz/other") for n in range(1, github.PAGE + 1)]
     gh.respond(branch_head_key(), {"commit": {"sha": HEAD}})
-    gh.respond(f"api repos/{REPO}/commits/{HEAD}/pulls --method GET", page, page, [])
+    gh.respond(COMMIT_PULLS, page, page, [])
     with pytest.raises(github.GhError, match="GitHub repeated a full page"):
         github.pr_for_branch(REPO, "lz/t1")
     assert sum(c["argv"][1] == f"repos/{REPO}/commits/{HEAD}/pulls" for c in gh.calls) == 2
@@ -287,8 +278,7 @@ def test_commit_pr_lookup_rejects_a_repeated_full_page(gh: FakeGh) -> None:
     ("Validation failed", False),
 ])
 def test_pr_lookup_with_local_head_handles_only_unknown_sha_422(gh: FakeGh, message: str, fallback: bool) -> None:
-    assoc = f"api repos/{REPO}/commits/{HEAD}/pulls --method GET"
-    gh.fail(assoc, f"gh: {message} (HTTP 422)")
+    gh.fail(COMMIT_PULLS, f"gh: {message} (HTTP 422)")
     gh.respond_pr_list([pr_json()])
     if fallback:
         pr = github.pr_for_branch(REPO, "lz/t1", head_sha=HEAD)
@@ -376,7 +366,8 @@ def test_update_body(gh: FakeGh, error: str, stdout: str, status: str) -> None:
     assert gh.argv(0)[:4] == ["api", f"repos/{REPO}/pulls/7", "--method", "PATCH"]
     assert json.loads(gh.calls[0]["--input"]) == {"body": "new body"} and len(gh.calls) == 1
     assert "--include" in gh.argv(0)
-# --- reviews ---------------------------------------------------------------------------
+
+
 def review(verdict: str = "request_changes", findings: tuple[Finding, ...] = ()) -> ReviewResult:
     return ReviewResult(family="codex", head=HEAD, kind="primary", verdict=verdict,
                         findings=findings, raw="RAW MODEL OUTPUT", model="gpt-5.3-codex",
@@ -505,7 +496,7 @@ def test_post_review_preserves_blocking_findings_without_an_anchor(gh: FakeGh, m
             blocker = eligibility.body_blocker(evidence)
             assert blocker and github.readiness(REPO, pr, "main", (), head, publishers=("publisher",), review_blocker=blocker).reasons == (blocker,)
     else:
-        (comment,) = comments_posted(gh)
+        (comment,) = review_payloads(gh)[-1]["comments"]
         assert (comment["path"], comment["line"]) == anchor and "subject_type" not in comment
 
 
@@ -528,7 +519,7 @@ def test_post_review_reads_only_pages_needed_for_placement(gh, location):
 
     pages = ["page=1"] if location == "first-page" else ["page=1", "page=2"]
     assert [c["argv"][-2] for c in calls_for(gh, FILES_KEY)] == pages
-    (comment,) = comments_posted(gh)
+    (comment,) = review_payloads(gh)[-1]["comments"]
     anchor = {"missing": ("f0.py", 1), "fallback-page": ("src/a.py", 11)}
     assert (comment["path"], comment["line"]) == anchor.get(location, ("src/a.py", 10))
     if location != "fallback-page":
@@ -640,9 +631,6 @@ def test_post_review_fails_closed(gh, live, rejection, attempts, diagnostic):
     with pytest.raises(github.GhError, match=diagnostic):
         github.post_review(REPO, 7, HEAD, review(verdict="approve" if options else "request_changes"), **options)
     assert len(calls_for(gh, REVIEWS_KEY)) == attempts
-
-
-# --- blocking findings ------------------------------------------------------------
 
 
 def test_open_blocking_findings_filters_and_parses(gh: FakeGh) -> None:
@@ -813,9 +801,6 @@ def test_review_thread_reads_reject_invalid_cursor(gh: FakeGh, cursors):
         assert argv[argv.index("after=C1") - 1] == argv[argv.index("thread=T1") - 1] == "-f"
 
 
-# --- checks --------------------------------------------------------------------------------
-
-
 def check_run(conclusion, *, name="checks", status="completed", **fields):
     return {"name": name, "status": status, "conclusion": conclusion, **fields}
 
@@ -848,12 +833,10 @@ def test_check_runs_merges_paginated_runs_and_statuses(gh: FakeGh) -> None:
     ([(10, "checks", None, "skipped"), (11, "checks", None, "success")], {"checks": "success"}),
     ([(20, "checks", "01:00:00Z", None), (19, "checks", "02:00:00Z", "success")], {"checks": "pending"}),
     ([(30, "checks", None, "success"), (31, "lint", None, "failure")], {"checks": "success", "lint": "failure"}),
-], ids=[
-    "stale-skipped", "id-before-time", "distinct-names",
-])
+], ids=["stale-skipped", "id-before-time", "distinct-names"])
 def test_check_runs_ordering(gh: FakeGh, rows: list[tuple], expected: dict) -> None:
     runs = [check_run(conclusion, name=name, status="completed" if conclusion else "in_progress",
-                      started_at=stamp and f"2026-09-23T{stamp}", **({"id": number} if number is not None else {}))
+                      started_at=stamp and f"2026-09-23T{stamp}", id=number)
             for number, name, stamp, conclusion in rows]
     arm_check_pages(gh, {"check_runs": runs})
     assert github._check_signals(REPO, HEAD)[0] == expected
@@ -861,10 +844,8 @@ def test_check_runs_ordering(gh: FakeGh, rows: list[tuple], expected: dict) -> N
 
 @pytest.mark.parametrize("page", [{"total_count": 1}, {"check_runs": 1}])
 def test_check_runs_validates_check_page_shape(gh: FakeGh, page: dict) -> None:
-    endpoint = f"repos/{REPO}/commits/{HEAD}/check-runs"
     arm_check_pages(gh, page)
-
-    with pytest.raises(github.GhError, match=endpoint):
+    with pytest.raises(github.GhError, match=f"repos/{REPO}/commits/{HEAD}/check-runs"):
         github._check_signals(REPO, HEAD)
 
 
@@ -889,9 +870,6 @@ def test_list_pagination_at_limit(monkeypatch, last) -> None:
 @pytest.mark.parametrize("user", [{"login": 123}, "bot", {}])
 def test_malformed_review_login_is_untrusted(user) -> None:
     assert eligibility.review_login({"user": user}) == ""
-
-
-# --- readiness ----------------------------------------------------------------------------
 
 
 def arm_workflow_check(gh: FakeGh, *checks: dict, statuses=(), threads=(), head=HEAD) -> None:
@@ -1042,9 +1020,6 @@ def test_readiness_metadata_blocker(gh: FakeGh, metadata: dict, reason: str) -> 
     assert readiness(**metadata).reasons == (reason,)
 
 
-# --- ready / merge ---------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("remote_head", ["f" * 40, None])
 def test_delete_remote_branch_checks_encoded_ref(gh: FakeGh, remote_head: str | None) -> None:
     get = f"api repos/{REPO}/git/ref/heads/lz/fix%23516%3Fx%25"
@@ -1094,14 +1069,13 @@ def test_merge_requires_proof_of_admission_or_landing(gh, monkeypatch, case, str
     elif case == "auto":
         pr["autoMergeRequest"] = {"enabledAt": "t"}
     landed = merge_json(state="MERGED", sha="d" * 40) if case.startswith("landed") else merge_json()
-    if case in {"hold", "other head"}:
-        if case == "hold":
-            gh.respond(PR_DETAIL, merge_json() | {"labels": [{"name": "hold"}]})
+    if case != "invalid strategy":
         gh.respond("api graphql", queue)
-    elif case != "invalid strategy":
+    if case == "hold":
+        gh.respond(PR_DETAIL, merge_json() | {"labels": [{"name": "hold"}]})
+    elif case not in {"other head", "invalid strategy"}:
         gh.respond("pr merge", "")
         gh.respond(PR_DETAIL, merge_json(), merge_json(), landed)
-        gh.respond("api graphql", queue)
     if case == "command error":
         gh.fail("pr merge", "head commit mismatch")
     if case == "landed-during-outage":
@@ -1157,7 +1131,7 @@ def test_gh_retries_only_transient_reads(monkeypatch, args, attempts, error):
         failed = len(seen) == 1 or "connection reset" in error
         if failed and "pulls/1" in argv[2]:
             raise github.ProcTimeout("gh api timed out")
-        return type("Done", (), {"exit_code": int(failed), "stdout": "ok", "stderr": error * failed})
+        return Completed(int(failed), "ok", error * failed, 0)
     monkeypatch.setattr(github, "run", run)
     monkeypatch.setattr(github, "_retry_sleep", sleeps.append)
     if attempts == 2 and "connection reset" not in error:
@@ -1285,7 +1259,7 @@ def test_merged_sha_requires_verified_merge_evidence(gh, views, expected):
 @pytest.mark.parametrize("merged", [None, pr_json(number=101, state="MERGED")])
 def test_merged_branch_history_reads_terminal_page(gh: FakeGh, merged: dict | None) -> None:
     gh.respond(branch_head_key(), {"commit": {"sha": HEAD}})
-    gh.respond(f"api repos/{REPO}/commits/{HEAD}/pulls --method GET", [])
+    gh.respond(COMMIT_PULLS, [])
     closed_page = [closed_history_row(pr_json(number=n, state="CLOSED")) for n in range(1, 101)]
     gh.respond(branch_history_key(), closed_page)
     gh.respond(branch_history_key(2), [closed_history_row(merged)] if merged else [])
@@ -1338,9 +1312,8 @@ def test_branch_pr_lookup_uses_commit_and_ignores_foreign_heads(gh: FakeGh, stat
     row["created_at"] = "2026-10-06T00:00:00Z"
     fork = row | {"number": 9, "head": row["head"] | {"repo": {"full_name": "fork/widgets"}}}
     other_branch = row | {"number": 8, "head": row["head"] | {"ref": "lz/other"}}
-    commits = f"api repos/{REPO}/commits/{HEAD}/pulls --method GET"
     gh.respond(branch_head_key(), {"commit": {"sha": HEAD}})
-    gh.respond(commits, [fork, other_branch, row])
+    gh.respond(COMMIT_PULLS, [fork, other_branch, row])
     if state == "CLOSED":
         gh.respond_pr_list([pr_json()])
     else:
@@ -1405,8 +1378,8 @@ def test_review_file_limit(gh: FakeGh, changed_files: int, path: str, severity: 
     assert len(calls_for(gh, PR_DETAIL)) == int(severity == "important" and path != "file-3000")
 
 
-def etag_response(body, tag="v1"):
-    return f'HTTP/2.0 200 OK\r\nEtag: "{tag}"\r\n\r\n{body}'
+def etag_response(body):
+    return f'HTTP/2.0 200 OK\r\nEtag: "v1"\r\n\r\n{body}'
 
 
 def conditional_headers(gh):
