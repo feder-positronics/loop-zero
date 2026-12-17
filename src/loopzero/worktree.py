@@ -430,7 +430,8 @@ def cleanup(wt: Path, expected_head: str, *, keep_branch: bool = False, repo: st
         # Single-character globs keep Git from treating the file paths as directory prefixes.
         intelflo = ("nextjs-frontend/public/pdfjs/**", "nextjs-frontend/public/pdf.worker.min.mj[s]",
                     ".local/check-timings/**", ".local/check-tools.loc[k]")
-        generated = intelflo if repo.casefold() == "feder-positronics/intelflo" else ()
+        tools = (".local/check-tool[s]",) if (wt / ".local/check-tools").is_symlink() else ()
+        generated = intelflo + tools if repo.casefold() == "feder-positronics/intelflo" else ()
         paths = (*(f"**/{name}/**" for name in caches), *generated)
         excludes = () if keep_branch else (f":(exclude,glob,top){path}" for path in paths)
         if ignored := git(wt, "ls-files", "--others", "--ignored", "--exclude-standard",

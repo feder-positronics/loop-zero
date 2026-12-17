@@ -3950,31 +3950,28 @@ def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, remov
     assert out.splitlines()[-1] == "d" * 40
     assert err.startswith(f"warning: merged but worktree cleanup failed: {error}")
     assert err.rstrip().endswith(hint)
+    assert removed or json.loads((wt / ".loopzero/cleanup.json").read_text())["head"] == head
 
 
 def test_cleanup_hints_name_branch_and_configured_repo_without_commands(repo, tmp_path, capsys, monkeypatch):
     cli._cleanup(repo, SimpleNamespace(head_sha="a" * 40))
     assert capsys.readouterr().err == "note: merged; this is the primary checkout, nothing to clean up\n" and repo.exists()
-    branch = "lz/fix$version"
+    branch, gone = "lz/fix$version", tmp_path / "gone"
     monkeypatch.setattr(cli, "_repo_root", lambda _wt: tmp_path)
     monkeypatch.setattr(cli.worktree, "branch", lambda _wt: branch)
     monkeypatch.setattr(cli.worktree, "require_started", lambda *_: None)
     monkeypatch.setattr(cli.worktree, "cleanup", Mock(side_effect=cli.worktree.WorktreeError("cannot lock ref")))
-    cli._cleanup(tmp_path / "gone", SimpleNamespace(head_sha="a" * 40))
-    assert capsys.readouterr().err.rstrip().endswith(
-        "delete local branch 'lz/fix$version' if it still points at the merged head")
+    cli._cleanup(gone, SimpleNamespace(head_sha="a" * 40))
+    assert capsys.readouterr().err.rstrip().endswith("delete local branch 'lz/fix$version' if it still points at the merged head")
 
     monkeypatch.setattr(cli.github, "delete_remote_branch", Mock(side_effect=cli.github.GhError(("gh", "api"), "HTTP 500")))
-    cli._cleanup_remote_refs(tmp_path / "gone", SimpleNamespace(repo="acme/widgets"), branch, "a" * 40)
-    assert capsys.readouterr().err.rstrip().endswith(
-        "delete 'lz/fix$version' in acme/widgets if it still points at the merged head")
+    cli._cleanup_remote_refs(gone, SimpleNamespace(repo="acme/widgets"), branch, "a" * 40)
+    assert capsys.readouterr().err.rstrip().endswith("delete 'lz/fix$version' in acme/widgets if it still points at the merged head")
 
 
 @pytest.mark.parametrize("remote", ["deleted", "absent", "moved", "failed"])
 @pytest.mark.parametrize("tracking_matches", [True, False])
-def test_merge_cleans_only_stale_task_tracking_ref(
-    wt, repo, gh, capsys, head, remote, tracking_matches
-):
+def test_merge_cleans_only_stale_task_tracking_ref(wt, repo, gh, capsys, head, remote, tracking_matches):
     branch = "lz/t1"
     tracking = f"refs/remotes/origin/{branch}"
     git(wt, "push", "-u", "origin", branch)
@@ -4229,7 +4226,8 @@ def test_merge_queued_prints_and_keeps_worktree(wt, gh, capsys, head, monkeypatc
         lose_native_merge_reply(monkeypatch)
     expect_cli(capsys, 0, "merge", stderr="", stdout_contains=("queued for merge into main",),
                stdout_endswith="next: loopzero merge --wait follows the queue, verifies and cleans up\n")
-    assert wt.exists()
+    request = json.loads((wt / ".loopzero/cleanup.json").read_text())
+    assert (request["head"], request["pr"], request["base"]) == (head, 7, "main")
     assert all(c["argv"][:2] != ["api", "-X"] for c in gh.calls)
 
 
