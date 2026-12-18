@@ -2,13 +2,13 @@
 
 import copy
 import json
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
 from loopzero import _proc, cli, github
 from tests import test_cli as support
-from tests.conftest import git
+from tests.conftest import git, review_summary
 from tests.test_cli import APPROVE, CHANGES, LOGIN, REPO, arm_pr, expect_cli, head_of, rev, reviews_key, run
 
 gh, git_seed, repo, wt = support.gh, support.git_seed, support.repo, support.wt
@@ -88,12 +88,11 @@ def assert_single_publication(gh, fake_bin, *, allow_body_update=False):
 
 
 @pytest.mark.parametrize("override", [None, "pr", "head", "raw", "bytes", "effort"])
-def test_plain_review_surfaces_receipt_after_interruption_before_post(wt, gh, fake_bin, monkeypatch, capsys, override):
+def test_plain_review_surfaces_receipt_after_interruption_before_post(wt, gh, fake_bin, capsys, override):
     head = support.prepare_review(wt, gh, fake_bin)
     record_claude_runs(fake_bin)
-    with monkeypatch.context() as before_post:
-        before_post.setattr(github, "post_review", Mock(side_effect=KeyboardInterrupt))
-        assert run(capsys, "review")[0] == 130
+    with patch.object(github, "post_review", side_effect=KeyboardInterrupt):
+        expect_cli(capsys, 130, "review")
 
     path = cli._review_file(wt, head, "primary")
     saved = path.read_bytes()
@@ -104,7 +103,7 @@ def test_plain_review_surfaces_receipt_after_interruption_before_post(wt, gh, fa
         else:
             payload[override] = "invalid"
         path.write_text(json.dumps(payload))
-    if override == "bytes":
+    elif override == "bytes":
         path.write_bytes(b"\xff")
     args = ["--effort", "high"] if override == "effort" else []
     code, _out, err = run(capsys, "review", *args)
@@ -112,7 +111,7 @@ def test_plain_review_surfaces_receipt_after_interruption_before_post(wt, gh, fa
     if override is None:
         assert code == 1 and "loopzero review --repost" in err
         assert path.read_bytes() == saved
-        assert not any("--input" in c for c in gh.calls)
+        assert write_count(gh) == 0
         assert run(capsys, "review", "--repost")[0] == 0
         assert_single_publication(gh, fake_bin, allow_body_update=True)
     else:
@@ -120,7 +119,7 @@ def test_plain_review_surfaces_receipt_after_interruption_before_post(wt, gh, fa
         assert (fake_bin / "claude.runs").read_text().splitlines() == ["run", "run"]
 
 
-def recover(capsys, failure, verdict, *, stdin=None):
+def recover(capsys, failure, verdict, *, stdin=None, stderr_contains=()):
     if failure == "interrupt":
         expect_cli(capsys, 130, "review")
         if stdin:
@@ -128,7 +127,7 @@ def recover(capsys, failure, verdict, *, stdin=None):
         out, _ = expect_cli(capsys, verdict, "review", "--repost")
         assert stdin is None or not stdin.exists(), "recovery must not launch a reviewer"
     else:
-        out, _ = expect_cli(capsys, verdict, "review")
+        out, _ = expect_cli(capsys, verdict, "review", stderr_contains=stderr_contains)
         assert out.startswith("reviewer paths pinned to origin/main@")
     if verdict == 1:
         assert len(out.splitlines()) == int(failure != "interrupt")
@@ -172,8 +171,7 @@ def test_changed_delta_base_blocks_publication(wt, gh, fake_bin, monkeypatch, ca
         monkeypatch.setattr(cli, "_run_review", review)
         expect_cli(capsys, 1, "review", stderr_contains=("round changed",))
     else:
-        with monkeypatch.context() as interruption:
-            interruption.setattr(github, "post_review", Mock(side_effect=KeyboardInterrupt))
+        with patch.object(github, "post_review", side_effect=KeyboardInterrupt):
             expect_cli(capsys, 130, "review")
         gh.respond(reviews_key(), changed)
     saved = json.loads(cli._review_file(wt, head, "delta").read_text())
@@ -245,7 +243,7 @@ def test_interrupted_publication_uses_valid_saved_runner_and_request_identity(
         git(wt, "update-ref", "refs/remotes/origin/main", "HEAD")
     _, path, saved = interrupt_review(kind="delta", verdict=5)
     if change == "login":
-        gh.respond("api graphql viewer", {"data": {"viewer": {"login": "other-login"}}})
+        gh.viewer("other-login")
     elif change == "raw":
         saved["raw"] = "{}"
     else:
@@ -274,8 +272,7 @@ def test_recovery_cannot_outlive_deadline_or_live_review_evidence(
                 raise _proc.ProcTimeout("read timed out")
         return data
     monkeypatch.setattr(github, "paged", read)
-    out, _ = expect_cli(capsys, 1, "review", stderr_contains=("read-back blocked",))
-    assert out.startswith("reviewer paths pinned to origin/main@") and len(out.splitlines()) == 1
+    recover(capsys, "lost-reply", 1, stderr_contains=("read-back blocked",))
     assert write_count(gh) == 1
 
 
@@ -431,8 +428,7 @@ def test_repost_confirms_pre_configured_codex_publication(wt, gh, capsys, monkey
     body = (
         f'{cli.review_marker(head, "primary", "model")}\n'
         f"{cli.runners.encode_codex_evidence(evidence)}\n"
-        f"loopzero primary review by codex on `{head}`, unknown: "
-        "**approve** (0 critical, 0 important, 0 suggestion)\n\n"
+        f"{review_summary(head, family='codex')}\n\n"
         + legacy_settings("CLI claims", call["requested"], call["reported"])
         + codex_notice(evidence["raw_sha256"])
     )
@@ -440,10 +436,9 @@ def test_repost_confirms_pre_configured_codex_publication(wt, gh, capsys, monkey
     gh.respond(REVIEW_COMMENTS, [])
 
     monkeypatch.setattr(cli.runners, "review_with", lambda *a, **k: pytest.fail("repost launched a reviewer"))
-    _, err = expect_cli(capsys, int(altered), "review", "--repost")
-    if altered:
-        assert "conflicting or ambiguous review publication" in err
-    assert all("--input" not in call for call in gh.calls)
+    errors = ("conflicting or ambiguous review publication",) if altered else ()
+    expect_cli(capsys, int(altered), "review", "--repost", stderr_contains=errors)
+    assert write_count(gh) == 0
 
 
 def codex_notice(raw_sha256):
