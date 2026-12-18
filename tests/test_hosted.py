@@ -16,7 +16,11 @@ from loopzero.candidate import CandidateError, CandidateRaceError
 from tests import test_github as fixtures
 from tests.conftest import git, review_summary
 from tests import test_candidate as candidates
-from tests.test_github import HEAD, REPO, gh as gh, pr_json, threads_json
+from tests.test_github import HEAD, PR_DETAIL, REPO, REVIEWS_KEY, gh as gh, pr_json, threads_json
+
+REVIEWS_GET = f"{REVIEWS_KEY} --method GET"
+POST_STATUS = f"api repos/{REPO}/statuses/{HEAD}"
+STATUS_HISTORY = f"api repos/{REPO}/commits/{HEAD}/statuses"
 
 
 @pytest.mark.parametrize("module,args", [
@@ -39,9 +43,7 @@ def test_eligibility_entry_points_report_malformed_config(tmp_path, module, args
     ({"pull_request": {"number": 7}}, 7),
     ({"workflow_run": {"pull_requests": [{"number": 7}]}}, 7),
     ({"inputs": {"pr": "7"}}, 7),
-    ({"inputs": {"pr": "$(echo unsafe)"}}, None),
-    ({"inputs": {"pr": "007"}}, None),
-    ({"inputs": {"pr": True}}, None),
+    *(({"inputs": {"pr": value}}, None) for value in ("$(echo unsafe)", "007", True)),
     ({"workflow_run": {"pull_requests": []}}, None),
     ({"workflow_run": {"pull_requests": [{"number": 7}, {"number": 8}]}}, None),
 ])
@@ -63,9 +65,9 @@ def publisher(tmp_path, gh, monkeypatch):
     prepare_event(tmp_path, monkeypatch, REPO, {"pull_request": {"number": 7}})
     gh.respond_pr_view(pr_json(), branch="lz/task")
     gh.respond("api graphql", threads_json())
-    gh.respond(f"api repos/{REPO}/statuses/{HEAD}", {"id": 11})
-    gh.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", [])
-    gh.respond(f"api repos/{REPO}/commits/{HEAD}/statuses", [])
+    gh.respond(POST_STATUS, {"id": 11})
+    gh.respond(REVIEWS_GET, [])
+    gh.respond(STATUS_HISTORY, [])
     return gh
 
 
@@ -86,36 +88,38 @@ def test_source_landing_mid_refresh_keeps_settled_verdict(publisher, case, state
     old = ctx | {"id": 1, "state": "failure", "description": "Blocking finding"}
     marker = ctx | {"id": 11, "state": "pending", "description": "Refreshing live source review evidence"}
     if case.startswith("manual"):
-        publisher.respond(f"api repos/{REPO}/pulls/7", fixtures.rest_pr_json(pr_json(state="MERGED" if case.endswith("retry") else "OPEN")))
+        publisher.respond(PR_DETAIL, fixtures.rest_pr_json(pr_json(state="MERGED" if case.endswith("retry") else "OPEN")))
         marker["description"] = "Refreshing source review evidence"
         old.update(state="success", description="Previously eligible")
-    history = {"landed": [], "landed with refresh": [marker, old], "restore": [marker, old], "manual": [marker, old], "manual retry": [marker, old], "manual first retry": [marker],
-               "newer success": [old | {"id": 12, "state": "success"}, marker, old],
-               "newer pending": [marker | {"id": 12, "description": "Awaiting trusted review"}, marker, old],
-               "newer same marker": [marker | {"id": 12}, marker, old],
-               "write lost": [marker, old], "stale marker": [marker, marker | {"id": 10}, old],
-               "other publisher marker": [marker, marker | {"id": 9, "description": "Refreshing source review evidence"}, old],
-               "pending verdict like marker": [marker, marker | {"id": 9, "description": "Refreshing sources"}, old],
-               "case-insensitive newer": [old | {"id": 12, "state": "success", "context": "loop-zero eligibility"}, marker, old],
-               "many markers": [marker] + [marker | {"id": i + 2} for i in range(25)] + [old],
-               "verdict worded like marker": [marker, old | {"description": "Refreshing live source (verdict)"}]}[case]
-    publisher.respond(f"api repos/{REPO}/commits/{HEAD}/statuses", history)
-    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", [approval()])
+    history = {
+        **{name: [marker, old] for name in ("landed with refresh", "restore", "manual", "manual retry", "write lost")},
+        "landed": [], "manual first retry": [marker],
+        "newer success": [old | {"id": 12, "state": "success"}, marker, old],
+        "newer pending": [marker | {"id": 12, "description": "Awaiting trusted review"}, marker, old],
+        "newer same marker": [marker | {"id": 12}, marker, old],
+        "stale marker": [marker, marker | {"id": 10}, old],
+        "other publisher marker": [marker, marker | {"id": 9, "description": "Refreshing source review evidence"}, old],
+        "pending verdict like marker": [marker, marker | {"id": 9, "description": "Refreshing sources"}, old],
+        "case-insensitive newer": [old | {"id": 12, "state": "success", "context": "loop-zero eligibility"}, marker, old],
+        "many markers": [marker] + [marker | {"id": i + 2} for i in range(25)] + [old],
+        "verdict worded like marker": [marker, old | {"description": "Refreshing live source (verdict)"}]
+    }[case]
+    publisher.respond(STATUS_HISTORY, history)
+    publisher.respond(REVIEWS_GET, [approval()])
     publisher.respond_pr_view(*([pr_json()] if case == "manual" else []), pr_json(state="MERGED"))
     if case.startswith("landed"):
         body = json.dumps({"head": {"sha": HEAD, "ref": "lz/task"}, "user": {"login": "author"},
                            "merged": True, "title": "before\u2028after"}, ensure_ascii=False)
-        publisher.respond(f"api repos/{REPO}/pulls/7", f"HTTP/2.0 200 OK\r\nX-GitHub-Request-Id: GHREQ-456\r\n\r\n{body}")
+        publisher.respond(PR_DETAIL, f"HTTP/2.0 200 OK\r\nX-GitHub-Request-Id: GHREQ-456\r\n\r\n{body}")
         if states:
-            publisher.respond(f"api repos/{REPO}/statuses/{HEAD}", {"id": 12})
+            publisher.respond(POST_STATUS, {"id": 12})
         posted = check_source(publisher, states)
         assert publisher.argv(0)[-1] == "--include"
         if states:
             assert posted[0]["description"] == old["description"]
         return
     if case == "write lost":
-        publisher.respond(f"api repos/{REPO}/statuses/{HEAD}", {"id": 11},
-                          {"stdout": "", "exit": 1, "stderr": "HTTP 422"})
+        publisher.respond(POST_STATUS, {"id": 11}, {"stdout": "", "exit": 1, "stderr": "HTTP 422"})
         check_source(publisher, states, error=hosted.LoopZeroError)
     else:
         posted = check_source(publisher, states, manual=case.startswith("manual"))
@@ -147,13 +151,13 @@ def test_source_publication_is_bound_to_live_review(publisher, monkeypatch, case
         "untrusted": [review | {"user": {"login": "attacker"}}], "stale": [approval("b" * 40)],
         "malformed": [review | {"body": "<!-- loopzero:review invalid -->\n**approve**"}],
     }.get(case, [review])
-    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", reviews)
+    publisher.respond(REVIEWS_GET, reviews)
     delays = []
     monkeypatch.setattr(hosted.eligibility, "sleep", delays.append)
     if blocker in {"conflict", "unknown", "settles"}:
         initial = pr_json(mergeable="CONFLICTING" if blocker == "conflict" else "UNKNOWN")
         snapshots = [initial, pr_json()] if blocker == "settles" else [initial]
-        publisher.respond(f"api repos/{REPO}/pulls/7", *(fixtures.rest_pr_json(pr) for pr in snapshots))
+        publisher.respond(PR_DETAIL, *(fixtures.rest_pr_json(pr) for pr in snapshots))
     if blocker == "important":
         publisher.respond("api graphql", threads_json(fixtures.thread(fixtures.marker("important") + "\nFinding",
                                                                          author="trusted-publisher")))
@@ -174,9 +178,9 @@ def test_source_publication_is_bound_to_live_review(publisher, monkeypatch, case
     ({"mergeable": "UNKNOWN"}, github.MERGEABILITY_PENDING),
 ])
 def test_live_eligibility_rejects_changes_during_refresh(publisher, change, reason):
-    publisher.respond(f"api repos/{REPO}/pulls/7", fixtures.rest_pr_json(pr_json()),
+    publisher.respond(PR_DETAIL, fixtures.rest_pr_json(pr_json()),
                       fixtures.rest_pr_json(pr_json(**change)))
-    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", [approval()])
+    publisher.respond(REVIEWS_GET, [approval()])
     readiness = hosted.eligibility.evaluate(REPO, 7, HEAD, "main", ("trusted-publisher",))
     assert not readiness.ready
     assert readiness.reasons == (reason,)
@@ -227,8 +231,8 @@ def test_hosted_review_coverage_after_source_head_changes(publisher, git_repo, m
     head = git(git_repo, "rev-parse", "HEAD").strip()
     source = fixtures.rest_pr_json(pr_json(headRefOid=head))
     source["base"]["sha"] = base
-    publisher.respond(f"api repos/{REPO}/pulls/7", source)
-    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", [approval(reviewed, state="COMMENTED")])
+    publisher.respond(PR_DETAIL, source)
+    publisher.respond(REVIEWS_GET, [approval(reviewed, state="COMMENTED")])
     monkeypatch.setattr(hosted.candidate_mod, "fetched_git",
                         lambda *_: nullcontext(partial(git, git_repo)))
 
@@ -237,9 +241,7 @@ def test_hosted_review_coverage_after_source_head_changes(publisher, git_repo, m
         Path("event.json").write_text(json.dumps({
             "action": "opened", "pull_request": {"number": 9, "head": {"sha": target}},
         }))
-        publisher.respond(f"api repos/{REPO}/pulls/9", fixtures.rest_pr_json(
-            pr_json(number=9, headRefOid=target), branch="mergify/merge-queue/main",
-        ))
+        publisher.respond_pr_view(pr_json(number=9, headRefOid=target), branch="mergify/merge-queue/main")
         monkeypatch.setattr(hosted.candidate_mod, "attest_candidate",
                             lambda _event, *, source_policy, **_: source_policy(7, source))
     publisher.respond(f"api repos/{REPO}/statuses/{target}", {})
@@ -261,7 +263,6 @@ def test_final_status_lost_reply(publisher, monkeypatch, state, readback):
     monkeypatch.setattr(hosted.eligibility, "evaluate",
                         lambda *_, **__: github.Readiness(ready, () if ready else ("Blocking finding",)))
     post = github.commit_status
-    endpoint = f"api repos/{REPO}/commits/{HEAD}/statuses"
     monkeypatch.setattr(github, "_retry_sleep", lambda _: None)
 
     def lose_reply(repo, head, context, value, description):
@@ -278,7 +279,7 @@ def test_final_status_lost_reply(publisher, monkeypatch, state, readback):
             "state": [accepted | {"state": "pending"}, accepted],
             "unreadable": {"stdout": "", "exit": 1, "stderr": "unavailable"},
         }.get(readback, [accepted])
-        publisher.respond(endpoint, observed)
+        publisher.respond(STATUS_HISTORY, observed)
         raise github.ProcTimeout("lost status reply", "")
 
     monkeypatch.setattr(github, "commit_status", lose_reply)
@@ -297,16 +298,14 @@ def test_final_status_lost_reply(publisher, monkeypatch, state, readback):
 def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, capsys, error, states):
     sleeps = []
     monkeypatch.setattr(github, "_retry_sleep", sleeps.append)
-    pr = f"api repos/{REPO}/pulls/7"
-    reviews = f"{pr}/reviews"
     if error == "stale-manual":
-        publisher.respond(pr, fixtures.rest_pr_json(pr_json(headRefOid="b" * 40)))
+        publisher.respond(PR_DETAIL, fixtures.rest_pr_json(pr_json(headRefOid="b" * 40)))
         check_source(publisher, states, exit_code=1, manual=True)
         return
     if error in {"api", "recover", "before"}:
         fault = {"stdout": "HTTP/2.0 503 Service Unavailable\r\nX-GitHub-Request-Id: GHREQ-8774\r\n\r\n"
                            '{"message":"Service unavailable github_pat_1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ"}', "exit": 1}
-        endpoint = pr if error == "before" else f"{reviews} --method GET"
+        endpoint = PR_DETAIL if error == "before" else REVIEWS_GET
         publisher.respond(endpoint, fault, [approval()] if error == "recover" else fault)
         check_source(publisher, states, exit_code=int(error != "recover"))
         assert sleeps == [5]
@@ -318,17 +317,17 @@ def test_source_errors_cannot_become_successful_waits(publisher, monkeypatch, ca
         changes = {"head": {"headRefOid": "b" * 40}, "metadata": {"labels": [{"name": "hold"}]},
                    "merged": {"state": "MERGED"}}
         publisher.respond_pr_view(pr_json(**changes[error]))
-        publisher.respond(f"{reviews} --method GET", [approval()])
+        publisher.respond(REVIEWS_GET, [approval()])
     elif error == "quota":
-        publisher.respond(f"api repos/{REPO}/statuses/{HEAD}", {}, {"stdout": "HTTP/2.0 429 Too Many Requests\r\n\r\n{}", "exit": 1})
+        publisher.respond(POST_STATUS, {}, {"stdout": "HTTP/2.0 429 Too Many Requests\r\n\r\n{}", "exit": 1})
     elif error == "publication":
         message = "invalid description"
-        publisher.respond(f"api repos/{REPO}/statuses/{HEAD}", {}, {"stdout": "", "exit": 1, "stderr": f"{message} (HTTP 422)"})
-        publisher.respond(f"api repos/{REPO}/commits/{HEAD}/statuses", [{"context": "other"}])
+        publisher.respond(POST_STATUS, {}, {"stdout": "", "exit": 1, "stderr": f"{message} (HTTP 422)"})
+        publisher.respond(STATUS_HISTORY, [{"context": "other"}])
     elif error == "pages":
         page = [{"id": i, "state": "COMMENTED"} for i in range(github.PAGE)]
-        for number in (1, 2):
-            publisher.respond(f"{reviews} " + ("--method GET" if number == 1 else f"page={number}"), page)
+        publisher.respond(REVIEWS_GET, page)
+        publisher.respond(f"{REVIEWS_KEY} page=2", page)
         exception, message = github.GhError, "GitHub repeated a full page"
     elif error == "no-publishers":
         Path("workflow.toml").write_text(f'[repo]\nname="{REPO}"\n')
@@ -499,9 +498,8 @@ def test_privileged_workflow_runs_only_the_trusted_default_branch_package():
 
 
 @pytest.mark.parametrize("prior", [998, 999, 1000])
-def test_source_status_limit(publisher, capsys, monkeypatch, prior):
+def test_source_status_limit(publisher, capsys, prior):
     context = hosted.eligibility.CONTEXT
-    endpoint = f"api repos/{REPO}/statuses/{HEAD}"
     refused = {
         "stdout": 'HTTP/2.0 422 Unprocessable Entity\r\nX-GitHub-Request-Id: TEST-422\r\n\r\n'
                   '{"message":"Validation Failed"}',
@@ -509,15 +507,15 @@ def test_source_status_limit(publisher, capsys, monkeypatch, prior):
         "exit": 1,
     }
     successful = max(0, 1000 - prior)
-    publisher.respond(endpoint, *([{}] * successful), refused, refused)
+    publisher.respond(POST_STATUS, *([{}] * successful), refused, refused)
     if prior >= 999:
         statuses = [{"id": i, "context": context, "state": "success"} for i in range(prior)]
         if prior == 999:
             statuses.insert(0, {"id": prior, "context": context, "state": "pending"})
         pages = [statuses[i:i + 100] for i in range(0, 1001, 100)]
-        publisher.respond(f"api repos/{REPO}/commits/{HEAD}/statuses", *pages, *pages)
+        publisher.respond(STATUS_HISTORY, *pages, *pages)
 
-    publisher.respond(f"api repos/{REPO}/pulls/7/reviews --method GET", [approval()])
+    publisher.respond(REVIEWS_GET, [approval()])
     if prior == 998:
         check_source(publisher, ["pending", "success"])
         assert not any("/commits/" in " ".join(call["argv"]) for call in publisher.calls)
