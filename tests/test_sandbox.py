@@ -791,11 +791,9 @@ def test_passed_head_chains_and_reserves_environment(git_repo, bwrap_log, fetche
     monkeypatch.setenv(name, "host")
     commands = ('echo "${LOOPZERO_PASSED_HEAD-unset}"', 'echo "${LOOPZERO_PASSED_HEAD-unset}" # second')
     config = make_config(checks=commands, env_allowlist=("PATH", name), env=((name, "workflow"),) if workflow else ())
-    first = cache_check(config)
-    assert all(r.tail.strip() == "unset" for r in first.results)
-    assert "passed_head" not in json.loads(receipt_path.read_text())
-    assert cli._load_report(git_repo) == first  # legacy receipt without the optional field
-    previous = first
+    previous = cache_check(config)
+    assert all(r.tail.strip() == "unset" for r in previous.results)
+    assert "passed_head" not in json.loads(receipt_path.read_text()) and cli._load_report(git_repo) == previous
     for change in ("second", "third"):
         commit_file(git_repo, "other", change, change)
         report = cache_check(config)
@@ -816,9 +814,8 @@ def test_passed_head_preserves_keyed_reuse(git_repo, bwrap_log, fetched_base, ca
     assert sandbox.check_inputs_match(config, git_repo, third)
 
 
-@pytest.mark.parametrize("interrupted", [True, False])
-def test_passed_head_retry_keeps_anchor_and_stages(git_repo, bwrap_log, fetched_base, cache_check,
-                                                  receipt_path, interrupted):
+@pytest.mark.parametrize("interrupted", [True, False], ids=["interrupted_keeps_anchor", "failed_runs_full_selection"])
+def test_passed_head_retry(git_repo, bwrap_log, fetched_base, cache_check, receipt_path, interrupted):
     first = "cat README.md"
     later = 'echo "$LOOPZERO_PASSED_HEAD"; test ! -f .loopzero/fail'
     config = make_config(checks=(first, later), inputs={first: (":(scratch-independent)", "README.md")})
@@ -835,18 +832,19 @@ def test_passed_head_retry_keeps_anchor_and_stages(git_repo, bwrap_log, fetched_
         marker.unlink()
     saved = cli._load_report(git_repo)
     assert saved.passed_head == anchor.head and saved.base == fetched_base
-    changed = make_config(checks=(first, later, "true"), inputs=config.inputs)
-    assert sandbox._previous(changed, git_repo, sandbox.settings_fingerprint(changed), saved.head, saved.base)[2] is None
+    if interrupted:
+        changed = replace(config, checks=(*config.checks, "true"))
+        assert sandbox._previous(changed, git_repo, saved.settings_sha256, saved.head, saved.base)[2] is None
     retry = cache_check(config)
     assert retry.results[0].reused_from == retry.head
     kept = anchor.head if interrupted else None  # A failed run's truncated plan cannot prove the anchor still applies.
     assert retry.passed_head == kept and retry.results[1].tail.strip() == (kept or "")
 
 
-@pytest.mark.parametrize("case", ["failed", "incomplete", "dirty", "current dirty", "settings", "base",
+@pytest.mark.parametrize("case", ["failed", "incomplete", "dirty", "current dirty", "settings", "base", "malformed_preserves_keyed_reuse",
                                   "nonancestor", "corrupt", "truncated", "same", "unknown commit", "abbreviated", "boolean"])
 def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, receipt_path, case):
-    config = make_config(checks=('echo "${LOOPZERO_PASSED_HEAD-unset}"', "true"))
+    config = make_config(checks=('echo "${LOOPZERO_PASSED_HEAD-unset}"', "true"), inputs={"true": ("README.md",)})
     if case == "nonancestor":
         commit_file(git_repo, "old", "old", "old")
     first = cache_check(config)
@@ -855,12 +853,12 @@ def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, recei
     if case != "same":
         commit_file(git_repo, "other", "new", "new")
     data = json.loads(receipt_path.read_text())
-    if case in {"failed", "boolean"}:
+    if case == "malformed_preserves_keyed_reuse":
+        data["results"][0].pop("duration_s")
+    elif case in {"failed", "boolean"}:
         data["results"][-1]["exit_code"] = 1 if case == "failed" else False
     elif case == "incomplete":
         data["results"].append(vars(sandbox.INCOMPLETE_CHECK))
-    elif case == "dirty":
-        data["dirty"] = True
     elif case == "current dirty":
         (git_repo / "other").write_text("dirty")
     elif case == "settings":
@@ -869,13 +867,15 @@ def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, recei
         git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     elif case == "truncated":
         data["results"].pop()
-    elif case == "abbreviated":
-        data["head"] = first.head[:12]
-    elif case == "unknown commit":
-        data["head"] = "a" * len(first.head)
+    elif case in {"abbreviated", "unknown commit"}:
+        data["head"] = first.head[:12] if case == "abbreviated" else "a" * len(first.head)
+    elif case == "dirty":
+        data["dirty"] = True
     receipt_path.write_text("{" if case == "corrupt" else json.dumps(data))
     report = sandbox.run_checks(config, git_repo)
     assert report.ok and report.passed_head is None and report.results[0].tail.strip() == "unset"
+    if case == "malformed_preserves_keyed_reuse":
+        assert report.results[1].reused_from == first.head
 
 
 @pytest.mark.parametrize("middle", [{}, {"echo two": ("*.nomatch",)}])

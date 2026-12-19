@@ -240,23 +240,19 @@ def _passed_head(config: Config, worktree: Path, data: dict, head: str, base: st
     results = tuple(CheckResult(**item) for item in data["results"])
     if not results or any(not is_check_exit_code(r.exit_code) for r in results):
         return None
-    candidate = data["head"]
-    if candidate == head:
-        # Only an interrupted checkpoint stores the whole plan, so only it can prove the anchor's commands still apply.
-        if results[-1].command != INCOMPLETE_CHECK_COMMAND or tuple(r.command for r in results[:-1]) != config.checks:
-            return None
-        candidate = data.get("passed_head")
-    elif tuple(r.command for r in results) != config.checks or any(
-        r.command == INCOMPLETE_CHECK_COMMAND or r.exit_code for r in results
-    ):
+    retry = data["head"] == head
+    # Only an interrupted checkpoint records the whole plan on retry.
+    expected = (*config.checks, INCOMPLETE_CHECK_COMMAND) if retry else config.checks
+    if tuple(r.command for r in results) != expected:
         return None
+    if not retry and any(r.exit_code or r.command == INCOMPLETE_CHECK_COMMAND for r in results):
+        return None
+    candidate = data.get("passed_head") if retry else data["head"]
     if (not isinstance(candidate, str) or candidate == head or len(candidate) != len(head)
             or not re.fullmatch(r"[0-9a-f]+", candidate)):
         return None
-    with suppress(SandboxUnavailable, _proc.ProcTimeout, OSError):
-        _git(config, worktree, "merge-base", "--is-ancestor", candidate, head)
-        return candidate
-    return None
+    _git(config, worktree, "merge-base", "--is-ancestor", candidate, head)
+    return candidate
 
 
 def _previous(config: Config, worktree: Path, settings_sha256: str,
@@ -265,7 +261,9 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
         data = json.loads(read_local_state(worktree, "checks.json"))
         if data["dirty"] is not False or not isinstance(data["head"], str) or data.get("settings_sha256") != settings_sha256:
             return {}, False, None
-        passed_head = _passed_head(config, worktree, data, head, base)
+        passed_head = None
+        with suppress(TypeError, ValueError, SandboxUnavailable, _proc.ProcTimeout, OSError):
+            passed_head = _passed_head(config, worktree, data, head, base)
         if not config.inputs:
             return {}, False, passed_head
         previous, resuming = {}, False
