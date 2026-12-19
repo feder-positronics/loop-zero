@@ -445,6 +445,7 @@ def _save_report(
         for result in report.results
     ]
     payload = {"head": report.head, "dirty": report.dirty, "results": results, "base": report.base,
+               **({"passed_head": report.passed_head} if report.passed_head else {}),
                **({"settings_sha256": report.settings_sha256} if report.settings_sha256 is not None else {})}
     def preserve_checkpoint() -> bool:
         if report.results[-1] is not sandbox.INCOMPLETE_CHECK:
@@ -471,7 +472,8 @@ def _load_report(wt: Path) -> CheckReport | None:
         if not isinstance(dirty := data["dirty"], bool):
             raise TypeError("dirty must be a bool")
         return CheckReport(head=str(data["head"]), dirty=dirty, results=results,
-                           settings_sha256=data.get("settings_sha256"), base=data.get("base", ""))
+                           settings_sha256=data.get("settings_sha256"), base=data.get("base", ""),
+                           passed_head=data.get("passed_head"))
     except FileNotFoundError:
         return None
     except (TypeError, KeyError, ValueError) as exc:

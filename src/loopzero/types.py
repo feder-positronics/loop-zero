@@ -75,6 +75,7 @@ class CheckReport:
     results: tuple[CheckResult, ...]
     settings_sha256: str | None = None
     base: str = ""
+    passed_head: str | None = None
 
     @property
     def ok(self) -> bool:

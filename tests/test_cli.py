@@ -870,12 +870,15 @@ def test_check_reuses_checkpoint_after_interruption(wt, gh, capsys, monkeypatch,
     expect_cli(capsys, 130, "check")
     report = cli._load_report(wt)
     assert report is not None and not report.ok
+    if changed_inputs:
+        assert report.passed_head == prior_head
     assert changed_inputs or [r.command for r in report.results if r.input_key] == (calls[:1] if cut == "second stage" else calls)
     interrupt = False
     expect_cli(capsys, 0, "check")
     report = cli._load_report(wt)
     assert report.ok
     if changed_inputs:
+        assert report.passed_head == prior_head
         assert calls == [*previous_commands, "first", "second", "second"] and report.results[-1].reused_from == prior_head
     else:
         assert calls == ["echo ok", "test -f README.md", *(["test -f README.md"] if cut == "second stage" else [])]
