@@ -23,6 +23,10 @@ concurrent, failure, and retry cases. Check:
   decision logic, unnecessary shims/layers, or added code where simplifying or
   deleting would do (`important` when it creates ongoing defect or divergence risk;
   `suggestion` otherwise).
+- Worth: is the win meaningful for users or cost, and what is the risk of merging
+  this exact diff now? Judge that risk apart from how severe the fixed problem is;
+  green checks alone do not make it low. A small win carrying lasting complexity is
+  a maintainability finding.
 
 Audit sibling callers, readers, transitions, and retries when a defect reveals
 a class; report its instances together. Distinguish unavailable proof from
