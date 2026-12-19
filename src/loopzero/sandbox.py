@@ -33,6 +33,7 @@ CHECK_TAIL_BYTES = 16 * 1024
 FIRST_HEARTBEAT_DELAY = 30.0
 HEARTBEAT_INTERVAL = 300.0
 SANDBOX_HOME = "/tmp/home"
+PASSED_HEAD_ENV = "LOOPZERO_PASSED_HEAD"
 CPU_GRANT_ENV = "HEAVY_SLOT_GRANTED_CORES"
 SCRATCH_INDEPENDENT = ":(scratch-independent)"
 _VOLATILE_ENV = {"PATH", "LANG", "LC_ALL", "TERM", CPU_GRANT_ENV}
@@ -95,8 +96,8 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
     tracked_diff = _tracked_diff(config, worktree) if dirty else ()
     base = _check_base(config, worktree)
     settings_sha256 = settings_fingerprint(config)
-    previous, resuming = (_previous(config, worktree, settings_sha256, head)
-                          if config.inputs and base and not dirty else ({}, False))
+    previous, resuming, passed_head = (_previous(config, worktree, settings_sha256, head, base)
+                                       if base and not dirty else ({}, False, None))
     common_dir, git_dir = ((worktree / _git(config, worktree, "rev-parse", flag, paths=True)).resolve()
                            for flag in ("--git-common-dir", "--git-dir"))
     _validate_scratch(config.scratch, worktree, common_dir, git_dir)
@@ -113,6 +114,8 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
             # Mount points must exist before bwrap binds the source read-only.
             (worktree / entry).mkdir(parents=True, exist_ok=True)
         prefix = bwrap_argv(config, worktree, home, common_dir, git_dir, scratch)
+        if passed_head:
+            prefix[-1:-1] = ["--setenv", PASSED_HEAD_ENV, passed_head]
         probe(config, worktree, prefix)
         _preflight_alternates(config, worktree, prefix, common_dir)
         missing, preparations = check_preflight(config, worktree)
@@ -157,7 +160,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                         saved = tuple(replace(r, input_key=None) if i in scratch_writers else r
                                       for i, r in enumerate((*saved, *unvisited), 1))
                         saved += (INCOMPLETE_CHECK,)
-                    checkpoint(CheckReport(head, dirty, saved, settings_sha256))
+                    checkpoint(CheckReport(head, dirty, saved, settings_sha256, base, passed_head))
             if status:
                 status(f"stage {ordinal}/{len(commands)}: exit {result.exit_code} ({result.duration_s:.1f}s)")
             if result.exit_code != 0:
@@ -170,7 +173,7 @@ def run_checks(config: Config, worktree: Path, *, timeout: float = DEFAULT_TIMEO
                     f"dirty before: {dirty}; dirty after: {final_dirty}"
         )))
         dirty = True
-    return CheckReport(head, dirty, tuple(results), settings_sha256, base)
+    return CheckReport(head, dirty, tuple(results), settings_sha256, base, passed_head)
 
 
 def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str, ...], base: str,
@@ -231,12 +234,40 @@ def _scratch_snapshot(paths: Iterable[Path]) -> dict[Path, tuple[int, ...]] | No
     return snapshot
 
 
+def _passed_head(config: Config, worktree: Path, data: dict, head: str, base: str) -> str | None:
+    if data.get("base") != base:
+        return None
+    results = tuple(CheckResult(**item) for item in data["results"])
+    if not results or any(not is_check_exit_code(r.exit_code) for r in results):
+        return None
+    candidate = data["head"]
+    if candidate == head:
+        # A retry can continue from its original anchor, never from the failed head.
+        if not results[-1].exit_code:
+            return None
+        candidate = data.get("passed_head")
+    elif tuple(r.command for r in results) != config.checks or any(
+        r.command == INCOMPLETE_CHECK_COMMAND or r.exit_code for r in results
+    ):
+        return None
+    if (not isinstance(candidate, str) or candidate == head or len(candidate) != len(head)
+            or not re.fullmatch(r"[0-9a-f]+", candidate)):
+        return None
+    with suppress(SandboxUnavailable, _proc.ProcTimeout, OSError):
+        _git(config, worktree, "merge-base", "--is-ancestor", candidate, head)
+        return candidate
+    return None
+
+
 def _previous(config: Config, worktree: Path, settings_sha256: str,
-              head: str) -> tuple[dict[tuple[int, str], CheckResult], bool]:
+              head: str, base: str) -> tuple[dict[tuple[int, str], CheckResult], bool, str | None]:
     try:
         data = json.loads(read_local_state(worktree, "checks.json"))
         if data["dirty"] is not False or not isinstance(data["head"], str) or data.get("settings_sha256") != settings_sha256:
-            return {}, False
+            return {}, False, None
+        passed_head = _passed_head(config, worktree, data, head, base)
+        if not config.inputs:
+            return {}, False, passed_head
         previous, resuming = {}, False
         for ordinal, result in enumerate(data["results"], 1):
             command, key = result.get("command"), result.get("input_key")
@@ -248,9 +279,9 @@ def _previous(config: Config, worktree: Path, settings_sha256: str,
                 tail = _proc.redact(tail, _check_secrets(config), *_proc.SECRET_PATTERNS)
                 previous[ordinal, command] = CheckResult(
                     command, 0, 0.0, _check_tail(tail), key, source if isinstance(source, str) else data["head"])
-        return previous, resuming
-    except (OSError, WorktreeError, ValueError, KeyError, TypeError, AttributeError):
-        return {}, False
+        return previous, resuming, passed_head
+    except (OSError, WorktreeError, _proc.ProcTimeout, ValueError, KeyError, TypeError, AttributeError):
+        return {}, False, None
 
 
 def _check_base(config: Config, worktree: Path, *, pinned: bool = True) -> str:
@@ -593,6 +624,8 @@ def _run_bwrap(
     # Keep the environment option stream out of the launcher argv.
     with tempfile.TemporaryFile() as options:
         for name, value in check_environment(config).items():
+            if name == PASSED_HEAD_ENV:
+                continue  # Only the verified sandbox prefix can set this variable.
             if "\0" in value:
                 raise ValueError("embedded null byte in check environment")
             options.write(os.fsencode(f"--setenv\0{name}\0{value}\0"))
