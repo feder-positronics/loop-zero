@@ -70,6 +70,11 @@ own delivery state; `.loopzero/` holds task text and local receipts.
 - **Start or resume:** run `loopzero status` and resume any pending `--wait`
   before yielding (notifications never replace the waiter). If cleanup removed
   the worktree, verify the merge in GitHub.
+- **Still needed:** before more work on a resumed task, check live state: your
+  PR merged or closed, the problem gone on the default branch, or another owner
+  further along. If obsolete, close your own PR or issue with a one-line reason,
+  stop what you started by its recorded handle, and settle. Never close another
+  owner's PR or one in active delivery.
 - **Yielding (PR owners only):** record head, last exit code, awaited event and
   next command in **one PR comment per PR owner** (delivering session, or
   coordinator once adopted). Post on first yield; on later yields replace the
