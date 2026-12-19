@@ -555,8 +555,8 @@ leaving this guide evergreen.
 **Affected-test selection.** On a clean worktree, every check command gets
 `LOOPZERO_PASSED_HEAD` (recorded as `passed_head` in `checks.json`) only when
 the previous local receipt records a clean, complete pass of the same commands
-with matching settings and base at a strict ancestor of HEAD. A retry of a
-failed or interrupted run at the same head retains that verified ancestor.
+with matching settings and base at a strict ancestor of HEAD. A retry of an
+interrupted run at the same head with unchanged commands keeps that ancestor.
 This execution-time hint is excluded from stage reuse keys. Consumers may
 select tests for `$LOOPZERO_PASSED_HEAD..HEAD` and chain successive passes,
 falling back to full selection when unset. Keep secret- or trust-boundary

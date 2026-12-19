@@ -242,8 +242,8 @@ def _passed_head(config: Config, worktree: Path, data: dict, head: str, base: st
         return None
     candidate = data["head"]
     if candidate == head:
-        # A retry can continue from its original anchor, never from the failed head.
-        if not results[-1].exit_code:
+        # Only an interrupted checkpoint stores the whole plan, so only it can prove the anchor's commands still apply.
+        if results[-1].command != INCOMPLETE_CHECK_COMMAND or tuple(r.command for r in results[:-1]) != config.checks:
             return None
         candidate = data.get("passed_head")
     elif tuple(r.command for r in results) != config.checks or any(

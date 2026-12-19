@@ -835,9 +835,12 @@ def test_passed_head_retry_keeps_anchor_and_stages(git_repo, bwrap_log, fetched_
         marker.unlink()
     saved = cli._load_report(git_repo)
     assert saved.passed_head == anchor.head and saved.base == fetched_base
+    changed = make_config(checks=(first, later, "true"), inputs=config.inputs)
+    assert sandbox._previous(changed, git_repo, sandbox.settings_fingerprint(changed), saved.head, saved.base)[2] is None
     retry = cache_check(config)
     assert retry.results[0].reused_from == retry.head
-    assert retry.passed_head == anchor.head and retry.results[1].tail.strip() == anchor.head
+    kept = anchor.head if interrupted else None  # A failed run's truncated plan cannot prove the anchor still applies.
+    assert retry.passed_head == kept and retry.results[1].tail.strip() == (kept or "")
 
 
 @pytest.mark.parametrize("case", ["failed", "incomplete", "dirty", "current dirty", "settings", "base",
