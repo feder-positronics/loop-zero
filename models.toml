@@ -1,4 +1,4 @@
-# Owner-selected task routes (2026-09-19; provider rules 2026-09-30; gpt-6.3-astra 2026-12-12; fast/design/effort updates 2026-12-17);
+# Owner-selected task routes (2026-09-19; provider rules 2026-09-30; gpt-6.3-astra 2026-12-12; fast/design/effort updates 2026-12-17; claude-opus-5-6 2026-12-22);
 # provider preferences below are owner rules (2026-09-30). Profile names do not rank cost or speed.
 # Read before delegation; check runtime support and pass model/effort explicitly.
 # Effort: avoid max/ultra/persistent; xhigh only where it measurably helps.
@@ -72,14 +72,14 @@ effort = "high"
 # UI/UX design and frontend layout/interaction decisions: Anthropic only.
 [profiles.design]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 effort = "medium"
 
 # Human documentation and guide rewrites: Opus delegated, or Gemini 4 Neon (high)
 # via agy (see docs/DELEGATION.md).
 [profiles.docs]
 provider = "anthropic"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 effort = "medium"
 
 [[profiles.docs.alternatives]]
