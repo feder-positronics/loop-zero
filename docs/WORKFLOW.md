@@ -16,7 +16,7 @@ flowchart TD
     C -->|checks pass| F["Get a review of the exact version<br/><sub>loopzero review</sub>"]
     F -->|changes requested, review budget left| G["Fix the findings, commit and push"]
     G --> C
-    F -->|changes requested with review budget spent| R["Resolve or reject findings with reasons<br/>or cut the disputed part in a smaller replacement PR"]
+    F -->|changes requested with review budget spent| R["Resolve or reject findings with reasons<br/>or open a replacement PR that cuts the disputed part<br/>or names the repair its commissioner authorized"]
     R -->|current head still has eligible review coverage| H
     F -->|approved| H["Take the PR out of draft and check readiness<br/><sub>loopzero ready --wait</sub>"]
     H -->|review coverage lost and budget allows another review| F
@@ -48,7 +48,7 @@ flowchart TD
     M -->|findings require another change| E
     C -->|threads remain and this head has review coverage| D["PR owner resolves threads or rejects findings with reasons"]
     D -->|all blockers cleared| Z
-    C -->|another reviewed fix needed and ordinary budget spent| E["PR owner opens a replacement PR,<br/>smaller if findings are still open"]
+    C -->|another reviewed fix needed and ordinary budget spent| E["PR owner opens a replacement PR;<br/>with blocking findings open, it cuts the disputed part<br/>or names the repair its commissioner authorized"]
     G["Reviewer gives no verdict:<br/>tool or login failure"] --> H["Costs nothing: try the next<br/>eligible model family"]
     H -->|none can run| J["Same-family review in a fresh session,<br/>disclosed on the PR"]
     J -->|none can run| I["PR owner restores a configured reviewer and retries the review,<br/>or reports the blocker to whoever commissioned the PR"]

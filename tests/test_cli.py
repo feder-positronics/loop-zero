@@ -2316,7 +2316,7 @@ def test_review_refuses_third_ordinary_delta_after_rewrite(wt, gh, fake_bin, cap
     git(wt, "reset", "--soft", head + "^")
     git(wt, "commit", "-qm", "squashed work")
     prepare_review(wt, gh, fake_bin, history=history)
-    expect_cli(capsys, 1, "review", stdout="", stderr_contains=("review cap reached", "open a replacement PR (smaller if findings remain open)"))
+    expect_cli(capsys, 1, "review", stdout="", stderr_contains=("review cap reached", "open a replacement PR (if blocking findings remain: cut the disputed part, or name the repair its commissioner authorized)"))
     assert not (fake_bin / "claude.stdin").exists()
 
 
