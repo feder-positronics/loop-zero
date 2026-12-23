@@ -259,7 +259,7 @@ def _decide_kind(markers: list[Marker], head: str) -> tuple[str, str | None]:
         raise CliError("review for the current head was dismissed. Push fixes for a remaining delta "
                        "or open a replacement PR if the review budget is spent.")
     if _review_cap_spent(markers):
-        raise CliError("review cap reached: resolve findings and run `loopzero ready`, or open a replacement PR")
+        raise CliError("review cap reached: resolve findings and run `loopzero ready`, or open a smaller replacement PR")
     if current:
         raise CliError(f"head {head[:12]} already has a {current.kind} review; run `loopzero ready`")
     if not any(marker.kind == "primary" for marker in markers):
