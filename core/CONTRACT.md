@@ -253,7 +253,7 @@ Freeze new work on Codex evidence projections (the `codex-evidence` comment publ
   covering a suffix of verified base merges containing a conflict. Once the applicable budget is spent,
   merge with readiness passing or open a replacement PR. For unresolved blocking findings, cut the disputed part;
   ask whoever commissioned the PR before changing what the user gets. If no useful cut exists, the commissioner may
-  authorize a same-scope replacement that names the specific repair. Never resubmit an unchanged design.
+  authorize a same-scope replacement that names the specific repair, but never an unchanged design.
   Withdraw the exhausted PR if requested or queued, close it, then run `loopzero pr` on the same branch.
 - After publishing a review, update from the configured base by merging it.
   [Blockers](#blockers) defines inherited coverage. Source commits, modified
