@@ -403,13 +403,14 @@ request; a behind branch is treated as queued only after that API confirms it. A
 repository queue rule may admit the PR instead; Mergify's "already queued" reply
 to the command is then harmless.
 
-Set `merge_queue.mode: serial`. For draft-PR integration checks, set
+Keep the queue serial: omit `merge_queue.mode` (Mergify's default) or set it to
+`serial`. For draft-PR integration checks, set
 `merge_queue.max_parallel_checks` greater
 than one, or to one only when the matching queue rule sets an explicit integer
 `batch_size` greater than one. In-place updates (one parallel check and batch size
 one) rewrite the reviewed source head and are unsupported. Admission checks the
 live serial queue's identity and reads `.mergify.yml` from GitHub's default
-branch, requiring explicit `mode: serial`, integer parallelism (and batch size
+branch, requiring serial mode, integer parallelism (and batch size
 when parallelism is one) and the matching queue name. The configuration blob
 must stay unchanged across verification. Local/PR files, `extends`, scopes,
 duplicate YAML keys and ambiguous or missing values do not establish this proof.
@@ -429,7 +430,6 @@ below deployed first. Preserve that condition on candidates (omit
 
 ```yaml
 merge_queue:
-  mode: serial
   max_parallel_checks: 2
 queue_rules:
   - name: main

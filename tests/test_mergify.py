@@ -107,6 +107,7 @@ def stub_queue_config(monkeypatch, text, *, default="main", changed=False, file_
 
 
 SAFE_CONFIG = "merge_queue: {mode: serial, max_parallel_checks: 3}\nqueue_rules: [{name: main}]\n"
+DEFAULT_MODE = SAFE_CONFIG.replace("mode: serial, ", "")
 ONE_CHECK = SAFE_CONFIG.replace("checks: 3", "checks: 1")  # in place unless batches are explicit
 
 
@@ -114,26 +115,25 @@ UNSAFE_CONFIGS = [
     SAFE_CONFIG.replace("checks: 3", f"checks: {value}")
     for value in ["1", "0", "-1", "true", '"3"', "null"]
 ] + [
-    SAFE_CONFIG.replace("mode: serial", "mode: parallel"),
+    *(SAFE_CONFIG.replace("mode: serial", f"mode: {value}") for value in ("parallel", "null")),
     SAFE_CONFIG.replace("name: main", "name: other"),
-    SAFE_CONFIG + "extends: [other/repo]\n",
-    SAFE_CONFIG + "merge_queue: {max_parallel_checks: 1}\n",
+    *(DEFAULT_MODE + extra for extra in ("scopes: {source: {files: {}}}\n", "extends: [other/repo]\n",
+                                         "merge_queue: {max_parallel_checks: 1}\n")),
     "[]", "!!python/object:object {}", "merge_queue: [",
 ] + [ONE_CHECK.replace("main}", r) for r in ["main, batch_size: 1}", "main, batch_size: true}",
      'main, batch_size: "8"}', "main, batch_size: null}", "main}, {name: o, batch_size: 8}"]]
 
 
 @pytest.mark.parametrize("text,options,accepted", [
-    (SAFE_CONFIG, {}, True), (SAFE_CONFIG, {"mode": "parallel"}, False),
+    (SAFE_CONFIG, {}, True), (DEFAULT_MODE, {}, True), (DEFAULT_MODE, {"mode": "parallel"}, False),
     (ONE_CHECK.replace("main}", "main, batch_size: 8}"), {}, True),
     (ONE_CHECK.replace("{name: main}", "{<<: {name: other, batch_size: 1}, name: main, batch_size: 8}"), {}, True),
     (ONE_CHECK.replace("{name: main}", "{<<: [&defaults {<<: {name: base}, name: other, batch_size: 1}, *defaults], "
                        "name: main, batch_size: 8}"), {}, True),
     (ONE_CHECK.replace("{name: main}", "{<<: {name: other, name: main, batch_size: 8}}"), {}, False),
     *((text, {}, False) for text in UNSAFE_CONFIGS),
-    (SAFE_CONFIG, {"default": "other"}, False),
-    (SAFE_CONFIG, {"changed": True}, False),
-    (SAFE_CONFIG, {"queues": False}, False),
+    *((SAFE_CONFIG, options, False)
+      for options in ({"mode": "parallel"}, {"default": "other"}, {"changed": True}, {"queues": False})),
     (ONE_CHECK, {"inplace": False}, False),
     *((SAFE_CONFIG, {"file_overrides": {key: value}}, False)
       for key, value in (("encoding", "none"), ("type", "symlink"), ("sha", None),
