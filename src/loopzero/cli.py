@@ -920,7 +920,7 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
     _require_pushed(pr, head)
     if pr.base_ref != config.base_branch:
         raise CliError(f"PR targets {pr.base_ref}, configured base is {config.base_branch}. Retarget the PR on GitHub and retry.")
-    token = github.app_token()  # one identity for the publisher check and the post
+    token = github.app_token(config.repo, "pull_requests")  # one identity for the publisher check and the post
     publisher = github.login(token=token)
     if config.review_publishers and publisher.casefold() not in {login.casefold() for login in config.review_publishers}:
         helper = (
@@ -988,7 +988,7 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
     _save_review(wt, result, publication_context)
     with github.pr_lock(config.repo, pr.number):
         try:  # a refused token or a GitHub error here leaves the saved review to --repost
-            token = _refresh_publisher_token(token, publisher)
+            token = _refresh_publisher_token(config.repo, token, publisher)
             _require_open_review_round(config, pr, head, kind, result.base)
         except (github.GhError, _proc.ProcTimeout, CliError) as exc:
             raise CliError(f"{exc} | review saved at {path}; run `loopzero review --repost`") from exc
@@ -1037,9 +1037,9 @@ def _require_open_review_round(config: Config, pr: github.PR, head: str, kind: s
         raise CliError("review round changed during publication (kind or base); run loopzero review again")
 
 
-def _refresh_publisher_token(token: str, publisher: str) -> str:
+def _refresh_publisher_token(repo: str, token: str, publisher: str) -> str:
     """The review may outlive the app token: re-mint it, but only for the same publisher."""
-    if not token or (fresh := github.app_token()) == token:
+    if not token or (fresh := github.app_token(repo, "pull_requests")) == token:
         return token
     if not fresh or github.login(token=fresh).casefold() != publisher.casefold():
         raise CliError(f"could not refresh the app token for review publisher {publisher}; the review "

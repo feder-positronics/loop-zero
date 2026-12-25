@@ -463,11 +463,18 @@ supported Mergify API credential.
 
 For local GitHub reads, PR body updates, and review comments, an optional executable
 `~/.config/loopzero/app-token` may print a fresh GitHub App installation token.
-Loop-zero caches it for 50 minutes and uses the operator's `gh` login when the
-helper is unavailable. When `review_publishers` lists only an App login, the helper is
-required: `loopzero review` stops with a message naming the login it saw, the
-configured publishers and the helper path. Other GitHub writes and git push use the operator identity. Install the app on
-every repository loop-zero delivers: reads through the app do not fall back on 404.
+For reads, loop-zero passes `--repo OWNER/NAME`. PR body updates and review
+publication add `--write pull_requests`. A viewer lookup without a repository
+uses no arguments. The helper must reject unavailable scopes with nonzero
+status and empty stdout. Loop-zero caches tokens for 50 minutes per repository
+and permission. If the helper rejects a scope or returns no token, loop-zero
+uses the operator's `gh` login and waits one minute before asking for that scope
+again. Other GitHub writes and git push use the operator identity.
+
+When `review_publishers` lists only an App login, the helper is required.
+`loopzero review` stops if the login differs and reports the login it saw,
+the configured publishers and the helper path. Install the App on every
+repository loop-zero delivers. Reads through the App do not fall back on 404.
 
 The helper assumes a single-user delivery host. Among unprivileged local
 accounts, only the delivering user may have write access to the helper, its

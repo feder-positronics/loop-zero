@@ -4,7 +4,6 @@ merge_queue:
   max_parallel_checks: 3
   queue_controls_comment: false
   reset_on_external_merge: always
-  skip_intermediate_results: false
 
 queue_rules:
   - name: main

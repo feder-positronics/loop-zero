@@ -711,7 +711,8 @@ def test_api_get_and_login_helpers(gh: FakeGh, monkeypatch) -> None:
 
 def test_app_identity_selection_and_cache(gh: FakeGh, tmp_path: Path, monkeypatch, app_token_helper) -> None:
     counter = tmp_path / "helper-calls"
-    app_token_helper(f'test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}" || exit 1\necho called >> {counter}\necho synthetic-app-token\n')
+    app_token_helper(f'test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}" || exit 1\necho "$*" >> {counter}\n'
+                     '[ "$2" != out/side ] || exit 1\necho "app $2$4"\n')
     wall_time = boot_time = 10_000.0
     monkeypatch.setattr(github.time, "time", lambda: wall_time)
     monkeypatch.setattr(github.time, "CLOCK_BOOTTIME", 7, raising=False)
@@ -722,23 +723,30 @@ def test_app_identity_selection_and_cache(gh: FakeGh, tmp_path: Path, monkeypatc
         monkeypatch.setenv(key, value)
     for key, value in (
         ("api repos/acme/widgets", {}), ("api graphql viewer", {"data": {"viewer": {"login": "app[bot]"}}}),
-        ("api graphql", {}), (f"{PR_DETAIL} --method PATCH", {}),
+        ("api graphql", threads_json()), (f"{PR_DETAIL} --method PATCH", {}),
         ("api repos/acme/widgets/issues/7/comments", {}), ("auth token", "operator-token"),
+        ("api repos/b/c", {}), ("api repos/out/side", {}),
     ):
         gh.respond(key, value)
     github.api_get("repos/acme/widgets")
     assert github.login() == "app[bot]"
-    github.update_body(REPO, 7, "body")
+    for _ in range(2):  # the second round reuses each scope's own token or refusal
+        github.update_body(REPO, 7, "body")
+        github.review_threads(REPO, 7)
+        github.api_get("repos/b/c")
+        github.api_get("repos/out/side")
     github._gh("api", "repos/acme/widgets/issues/7/comments", "--method", "POST")
     github._gh("api", "graphql", "-f", "query=mutation { resolveReviewThread(input: {}) { clientMutationId } }")
     assert github.auth_token() == "operator-token"
-    assert [c["token"] for c in gh.calls] == ["synthetic-app-token"] * 3 + ["operator-token"] * 3
+    scoped = [f"app {REPO}pull_requests", f"app {REPO}", "app b/c", "operator-token"]
+    assert [c["token"] for c in gh.calls] == [f"app {REPO}", "app", *scoped * 2] + ["operator-token"] * 3
     assert all(call["config"] == ["/fixture/gh", "/fixture/xdg"] for call in gh.calls)
-    assert counter.read_text().splitlines() == ["called"]
+    expected = [f"--repo {REPO}", "", f"--repo {REPO} --write pull_requests", "--repo b/c", "--repo out/side"]
+    assert counter.read_text().splitlines() == expected
     boot_time += 3_620
     wall_time += 2_620  # The wall clock stepped back by a thousand seconds.
     github.api_get("repos/acme/widgets")
-    assert counter.read_text().splitlines() == ["called", "called"]
+    assert counter.read_text().splitlines() == [*expected, f"--repo {REPO}"]
 
 
 def test_app_token_age_counts_suspend_during_mint_and_retry(gh: FakeGh, tmp_path: Path, monkeypatch, app_token_helper) -> None:
