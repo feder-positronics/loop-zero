@@ -300,9 +300,9 @@ def app_token(repo: str | None, access: Literal["read", "pull_requests"] = "read
     args = [str(APP_TOKEN_HELPER), *(("--repo", repo) if repo else ()), *(("--write", access) if access != "read" else ())]
     try:
         result = run(args, cwd=Path("/"), env_allowlist=GH_BASE_ENV, timeout=read_timeout(10))
+        token = "" if result.exit_code else result.stdout.strip()
     except (ToolMissing, ProcTimeout, ReadDeadline, OSError):
-        return ""
-    token = "" if result.exit_code else result.stdout.strip()
+        token = ""
     if minted is None:
         return token  # no suspend-aware clock, so use this token only for this call
     _app_token_cache[repo, access] = (token, minted)

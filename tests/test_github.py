@@ -747,6 +747,9 @@ def test_app_identity_selection_and_cache(gh: FakeGh, tmp_path: Path, monkeypatc
     wall_time += 2_620  # The wall clock stepped back by a thousand seconds.
     github.api_get("repos/acme/widgets")
     assert counter.read_text().splitlines() == [*expected, f"--repo {REPO}"]
+    hung = Mock(side_effect=github.ProcTimeout("helper hung"))
+    monkeypatch.setattr(github, "run", hung)
+    assert [github.app_token("b/hung"), github.app_token("b/hung"), hung.call_count] == ["", "", 1]
 
 
 def test_app_token_age_counts_suspend_during_mint_and_retry(gh: FakeGh, tmp_path: Path, monkeypatch, app_token_helper) -> None:
