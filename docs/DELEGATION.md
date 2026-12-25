@@ -431,8 +431,7 @@ Launch and waiting: Children inherit this rule: never approval-required; follow 
 Output: <host output limits. Select GitHub REST fields with `--jq`.>
 Shell commands: Keep cleanup/removal and commit operations separate and simple; do not hide commands in scripts to evade approval review.
 Verification: <focused owning tests and coverage; available proof methods and their task-scoped authorization within runtime permissions>
-Integration executor: <named executor for returned heads and one owner of any readiness/merge waiter; parent retains acceptance responsibility>
-Parent verification: <broad suites and loopzero check; delegates do not repeat these or start reviewers>
+Executor: <parent, or the builder assigned here> runs broad checks, launches review and holds authorized readiness/merge waits for this task's heads. Others never repeat them. Parent accepts.
 Follow-ups: <ordered list of 1–2 already commissioned, bounded items, or none; assign only to delegates that can both write Git and post to GitHub themselves>
 Return: <authorized finish: evidence, readiness, or merge; deployment needs its own commission>. Continue until that boundary or a named blocker needs the parent; then follow only the preassigned list, otherwise return. Delegates that cannot do both: write Git and post to GitHub themselves (including sandboxed delegates, delegates without GitHub access, or delegates unable to write the shared Git directory) get no preassigned follow-ups and return after one item via their final Report. A progress summary is not completion.
 Report: Final message to the parent, which posts it on the owning PR or issue (post directly only when the delegate has GitHub access): changed files, evidence, check results, deviations, open questions and next action. Send no mid-task messages to the parent; report a blocker at once in this final message (see Worker).
@@ -577,11 +576,11 @@ and [review budget](../core/CONTRACT.md#review-budget).
 Nested background results may reach the top-level session instead of their
 owner: run nested reviewers in the foreground or forward results promptly.
 
-The parent owns integration and acceptance, and may name an integration executor
-in the brief: inspect returned diffs and evidence; worker success claims are not
-proof. Route returned heads to that executor. Run decisive tests unavailable to
-the delegate before review, and required broad verification and `loopzero check`
-under the [receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority). If declared checks do not isolate host tools, run a
+The parent owns acceptance and is the executor unless the brief assigns a
+builder. It inspects returned diffs and evidence; worker success claims are not
+proof. The executor runs decisive tests unavailable to the delegate before
+review, and required broad verification and `loopzero check` under the
+[receipt reuse rules](../core/CONTRACT.md#check-reuse-and-delivery-priority). If declared checks do not isolate host tools, run a
 focused restricted-PATH probe and report the limitation.
 
 ## Configuration and upgrades
