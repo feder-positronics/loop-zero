@@ -48,22 +48,17 @@ jobs:
           checksum: e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224
           enable-cache: true
       - run: uv sync --python 3.14 --locked --group dev
-      # Real-bwrap tests skip themselves without bwrap, so install it only when a
-      # pull request touches the sandbox, its runners or this workflow.
-      - name: Install bubblewrap for the sandbox test
+      - name: Enable Bubblewrap for sandbox tests
         run: |
-          # Checkout depth 2 holds the PR merge commit's base parent (HEAD^1).
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && git diff --quiet --no-renames HEAD^1 HEAD -- \
-            src/loopzero/sandbox.py src/loopzero/runners.py tests/test_sandbox.py tests/test_runners.py \
-            .github/workflows/checks.yml; then
-            exit 0
-          fi
           for i in 1 2 3; do
             command -v bwrap >/dev/null && break
             sudo apt-get update -q && sudo apt-get install -y -q bubblewrap || sleep 30
           done
           command -v bwrap >/dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Fail CI if the sandbox tests would skip because Bubblewrap cannot start.
+          timeout 30 bwrap --unshare-all --dev /dev --proc /proc --tmpfs /tmp \
+            --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 true
       - name: Tests
         run: uv run --no-sync pytest --junitxml="$RUNNER_TEMP/pytest.xml"
       - name: Upload pytest timings
