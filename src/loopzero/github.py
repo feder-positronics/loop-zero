@@ -33,7 +33,7 @@ GH_BASE_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "GH_HOST", *PROXY_ENV)
 GH_ENV = (*GH_BASE_ENV, "GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR", "XDG_CONFIG_HOME")
 APP_TOKEN_HELPER = Path.home() / ".config/loopzero/app-token"
 PR_LOCK_DIR = Path.home() / ".cache/loopzero/pr-locks"
-_app_token_cache = ("", 0.0)
+_app_token_cache: dict[tuple[str | None, str], tuple[str, float]] = {}
 MISSING_REVIEW_REASON = "no review recorded for this head. Run `loopzero review`."
 BODY_BLOCKERS = "<!-- loopzero:body-blockers -->\n"
 MERGEABILITY_PENDING = "GitHub is computing mergeability"
@@ -272,12 +272,6 @@ def _app_token_clock() -> float | None:
     return None
 
 
-def _cached_app_token() -> str:
-    token, minted = _app_token_cache
-    now = _app_token_clock() if token else None
-    return token if now is not None and 0 <= now - minted < 3000 else ""
-
-
 @contextmanager
 def pr_lock(repo: str, number: int) -> Iterator[None]:
     """Serialize a GitHub write across local checkouts for this PR."""
@@ -295,28 +289,34 @@ def pr_lock(repo: str, number: int) -> Iterator[None]:
         yield
 
 
-def app_token() -> str:
-    global _app_token_cache
-    if token := _cached_app_token():
+def app_token(repo: str | None, access: Literal["read", "pull_requests"] = "read") -> str:
+    """Mint for one repository and access level. Only a read that names no repository omits --repo."""
+    minted = _app_token_clock()  # before minting so a suspend mid-call ages the token
+    token, start = _app_token_cache.get((repo, access), ("", -math.inf))
+    if minted is not None and 0 <= minted - start < (3000 if token else 60):  # a refusal holds for a minute
         return token
     if not APP_TOKEN_HELPER.is_file() or not os.access(APP_TOKEN_HELPER, os.X_OK):
         return ""
-    minted = _app_token_clock()  # before minting so a suspend mid-call ages the token
+    args = [str(APP_TOKEN_HELPER), *(("--repo", repo) if repo else ()), *(("--write", access) if access != "read" else ())]
     try:
-        result = run([str(APP_TOKEN_HELPER)], cwd=Path("/"), env_allowlist=GH_BASE_ENV, timeout=read_timeout(10))
+        result = run(args, cwd=Path("/"), env_allowlist=GH_BASE_ENV, timeout=read_timeout(10))
+        token = "" if result.exit_code else result.stdout.strip()
     except (ToolMissing, ProcTimeout, ReadDeadline, OSError):
-        return ""
-    if result.exit_code or not (token := result.stdout.strip()):
-        return ""
+        token = ""
     if minted is None:
         return token  # no suspend-aware clock, so use this token only for this call
-    _app_token_cache = (token, minted)
-    return _cached_app_token()
+    _app_token_cache[repo, access] = (token, minted)
+    return token if (now := _app_token_clock()) is not None and 0 <= now - minted < 3000 else ""
 
 
-def _select_token(token: str | None, scope: tuple[float, str | None, bool] | None, read_only: bool) -> str:
+def _select_token(token: str | None, scope: tuple[float, str | None, bool] | None,
+                  read_only: bool, args: tuple[str, ...] = (), repo: str | None = None) -> str:
     selected = token if token is not None else (scope[1] if scope else None)
-    return selected if selected is not None else (app_token() if read_only else "")
+    if selected is not None or not read_only:
+        return selected or ""
+    # REST paths name the repository. GraphQL callers pass it alongside the query.
+    path = re.match(r"(?:https://api\.github\.com)?/?repos/([^/?]+/[^/?]+)", args[1] if len(args) > 1 else "")
+    return app_token(path[1] if path else repo)
 
 
 def _transient_error(tail: str, status: str | None = None) -> bool:
@@ -377,7 +377,7 @@ def _remember_response(dates, used, selected, key, headers, body):
             del _etag_cache[next(iter(_etag_cache))]
 
 
-def _gh(*args: str, timeout: float = 120,
+def _gh(*args: str, timeout: float = 120, repo: str | None = None,
         token: str | None = None, retry_idempotent: bool = False, dates: list[str] | None = None,
         conditional: bool = False, used: list[str] | None = None) -> str:
     """Run gh; `conditional` revalidates a repeated REST GET by ETag, since a 304 is free of the core quota."""
@@ -392,7 +392,7 @@ def _gh(*args: str, timeout: float = 120,
     scope = _read_scope.get() if read_only else None
     delays = (RETRY_DELAY, None) if retryable and (not scope or scope[2]) else (None,)
     for delay in delays:
-        selected = _select_token(token, scope, read_only)  # a retry backoff can outlive the app token
+        selected = _select_token(token, scope, read_only, args, repo)  # a retry backoff can outlive the app token
         credential = _cache_credential(selected)
         key = (args, hash(credential)) if credential and conditional and rest_api and read_only else None
         cached = _etag_cache.get(key)
@@ -796,7 +796,7 @@ def create_draft_pr(repo: str, branch: str, base: str, title: str, body: str) ->
 
 
 def update_body(repo: str, number: int, body: str) -> None:
-    _api(f"repos/{repo}/pulls/{number}", {"body": body}, method="PATCH", token=app_token())
+    _api(f"repos/{repo}/pulls/{number}", {"body": body}, method="PATCH", token=app_token(repo, "pull_requests"))
 
 
 def finding_id(head_sha: str, path: str | None, line: int | None, title: str) -> str:
@@ -976,7 +976,7 @@ def post_review(
     A supplied base makes every POST first reread the live PR, which must be open at `head_sha` on that base.
     """
     author = (pr or pr_view(repo, number)).author
-    token = app_token() if token is None else token  # "" means the operator identity
+    token = app_token(repo, "pull_requests") if token is None else token  # "" means the operator identity
     event = "APPROVE" if result.verdict == "approve" else "REQUEST_CHANGES"
     if token or (author and author == (publisher or login(token=token))):
         event = "COMMENT"
@@ -1187,7 +1187,7 @@ def review_threads(repo: str, number: int, *, include_resolved: bool = False) ->
     found: list[dict] = []
     cursor: tuple[str, ...] = ()
     while True:
-        data = _gh_json(*args, *cursor)
+        data = _gh_json(*args, *cursor, repo=repo)
         try:
             threads = data["data"]["repository"]["pullRequest"]["reviewThreads"]
             page = threads["pageInfo"]
@@ -1428,7 +1428,7 @@ def merged_sha(
 def merge_pending(repo: str, number: int, head_sha: str) -> bool:
     args = _pull_query(repo, number, _QUEUE_QUERY)
     try:
-        pr = _gh_json(*args)["data"]["repository"]["pullRequest"]
+        pr = _gh_json(*args, repo=repo)["data"]["repository"]["pullRequest"]
         queued = pr["isInMergeQueue"]
         auto = pr.get("autoMergeRequest")
         if type(queued) is not bool or (auto is not None and not isinstance(auto, dict)):

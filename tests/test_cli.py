@@ -1075,7 +1075,7 @@ def test_check_rejects_invalid_base_workflow(wt, capsys, command, workflow, erro
     ("app-token", 404, True, ()), ("app-token", 404, True, ("--repost",)),
 ])
 def test_review_pr_lookup_failure(gh, wt, fake_bin, monkeypatch, capsys, token, status, detail, options):
-    monkeypatch.setattr(github, "app_token", lambda: token)
+    monkeypatch.setattr(github, "app_token", lambda *args: token)
     endpoint = f"repos/{REPO}/pulls/7"
     if detail:
         gh.respond(pr_list_key(), [{"number": 7}])
@@ -2345,8 +2345,9 @@ def test_review_reminted_app_token_keeps_publisher(
     wt: Path, gh: FakeGh, fake_bin: Path, tmp_path: Path, monkeypatch, capsys, after_review: str, app_token_helper,
 ) -> None:
     counter = tmp_path / "helper-calls"
-    fail = f"[ $(wc -l < {counter}) -eq 1 ] || exit 1\n" if after_review == "helper fails" else ""
-    app_token_helper(f"echo called >> {counter}\n{fail}echo synthetic-token-$(wc -l < {counter})\n")
+    fail = f"[ $(wc -l < {counter}) -eq 1 ] || exit 1" if after_review == "helper fails" else ""
+    app_token_helper(f'if [ "$3" != --write ]; then echo synthetic-read; exit 0; fi; echo "$*" >> {counter}; {fail}\n'
+                     f'echo synthetic-token-$(wc -l < {counter})\n')
     boot, run_review = [1_000_000.0], cli._run_review
     monkeypatch.setattr(github, "_app_token_clock", lambda: boot[0])
     monkeypatch.setattr(cli, "_run_review", lambda *a, **k: (run_review(*a, **k), boot.append(boot.pop() + 3601))[0])
@@ -2356,6 +2357,7 @@ def test_review_reminted_app_token_keeps_publisher(
     refreshed = after_review == "app[bot]"
     expect_cli(capsys, int(not refreshed), "review",
                stderr_contains=() if refreshed else ("could not refresh the app token", "--repost"))
+    assert counter.read_text().splitlines() == [f"--repo {REPO} --write pull_requests"] * 2
     assert [c["token"] for c in gh.calls if posted(c)] == (["synthetic-token-2"] if refreshed else [])
     if not refreshed:
         assert cli._review_file(wt, head, "primary").is_file()
@@ -2363,7 +2365,7 @@ def test_review_reminted_app_token_keeps_publisher(
 
 def test_review_posts_as_checked_identity(wt, gh, fake_bin, monkeypatch, capsys):
     tokens = ["", "app"]
-    monkeypatch.setattr(github, "app_token", lambda: tokens[0])  # flips after the publisher check
+    monkeypatch.setattr(github, "app_token", lambda *args: tokens[0])  # flips after the publisher check
     monkeypatch.setattr(github, "login", lambda token=None, f=github.login: (
         f(token), len(tokens) > 1 and tokens.pop(0))[0])
     configure_review_publisher(wt, LOGIN)
@@ -4083,7 +4085,7 @@ def test_status_reaps_gh_after_signal(wt, fake_tool, signum, status):
     fake_tool("gh", "exec /bin/sleep 30")
     driver = """import subprocess, sys
 from loopzero import cli, github
-github.app_token = lambda: ""
+github.app_token = lambda *args: ""
 communicate = subprocess.Popen.communicate
 def announce(p, *a, **k):
     if p.args[0] == "gh": print(p.pid, flush=True)
