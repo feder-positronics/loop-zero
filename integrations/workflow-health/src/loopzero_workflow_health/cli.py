@@ -28,8 +28,7 @@ def repository(value: str) -> str:
 def read_config(github, path: Path | None) -> str:
     if path is not None:
         return path.read_text(encoding="utf-8")
-    branch = github.request()["default_branch"]
-    result = github.request("contents/health.toml", params={"ref": branch})
+    result = github.request("contents/health.toml")
     if result.get("encoding") != "base64" or result.get("type") != "file":
         raise ValueError("default-branch health.toml must be a base64-encoded file")
     return base64.b64decode("".join(result["content"].split()), validate=True).decode("utf-8")
