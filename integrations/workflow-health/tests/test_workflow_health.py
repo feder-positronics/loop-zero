@@ -46,20 +46,18 @@ class GitHubStub:
         self.issues = []
         self.writes = []
         self.config = CONFIG
+        self.config_reads = 0
         self.fail_scheduled = False
 
     def request(self, path="", *, method="GET", params=None, payload=None):
         if method != "GET":
             return self.write(method, path, payload)
-        if path == "":
-            return {"default_branch": "trunk"}
         if path == "contents/health.toml":
-            assert params == {"ref": "trunk"}
-            return {"encoding": "base64", "type": "file",
-                    "content": base64.b64encode(self.config.encode()).decode()}
+            assert params is None
+            self.config_reads += 1
+            return {"encoding": "base64", "type": "file", "content": base64.b64encode(self.config.encode()).decode()}
         if path == "actions/workflows/release-parity-check.yml/runs":
-            assert params == {"branch": "main", "event": "schedule", "status": "completed",
-                              "per_page": 2}
+            assert params == {"branch": "main", "event": "schedule", "status": "completed", "per_page": 2}
             if self.fail_scheduled:
                 raise GitHubError("scheduled query failed")
             return {"workflow_runs": self.runs}
@@ -153,6 +151,7 @@ def test_watch_status(invocation, runs, status, issue_count):
     client, output, call = invocation
     client.runs = runs
     assert cli.main(call) == 0
+    assert client.config_reads == 1
     row = json.loads(output.read_text())["scheduled"][0]
     assert row["status"] == status
     assert row["conclusion"] == (runs[0]["conclusion"] if runs else None)
@@ -166,6 +165,7 @@ def test_dry_run_uses_local_config_and_writes_readings(invocation):
     config = output.with_name("override.toml")
     config.write_text(CONFIG)
     assert cli.main([*call, "--config", str(config), "--dry-run"]) == 0
+    assert client.config_reads == 0
     assert json.loads(output.read_text())["scheduled"][0]["status"] == "stale"
     assert client.writes == []
 
