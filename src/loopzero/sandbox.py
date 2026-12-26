@@ -235,8 +235,6 @@ def _scratch_snapshot(paths: Iterable[Path]) -> dict[Path, tuple[int, ...]] | No
 
 
 def _passed_head(config: Config, worktree: Path, data: dict, head: str, base: str) -> str | None:
-    if data.get("base") != base:
-        return None
     results = tuple(CheckResult(**item) for item in data["results"])
     if not results or any(not is_check_exit_code(r.exit_code) for r in results):
         return None
@@ -252,6 +250,13 @@ def _passed_head(config: Config, worktree: Path, data: dict, head: str, base: st
             or not re.fullmatch(r"[0-9a-f]+", candidate)):
         return None
     _git(config, worktree, "merge-base", "--is-ancestor", candidate, head)
+    if (old_base := data.get("base")) != base:
+        if not isinstance(old_base, str) or len(old_base) != len(head) or not re.fullmatch(r"[0-9a-f]+", old_base):
+            return None
+        fork = _git(config, worktree, "merge-base", base, head).strip()
+        # A pass pinned at the fork itself may excuse failures inherited from that base.
+        if old_base == fork or _git(config, worktree, "merge-base", old_base, candidate).strip() != fork:
+            return None
     return candidate
 
 

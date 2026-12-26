@@ -841,7 +841,25 @@ def test_passed_head_retry(git_repo, bwrap_log, fetched_base, cache_check, recei
     assert retry.passed_head == kept and retry.results[1].tail.strip() == (kept or "")
 
 
-@pytest.mark.parametrize("case", ["failed", "incomplete", "dirty", "current dirty", "settings", "base", "malformed_preserves_keyed_reuse",
+@pytest.mark.parametrize("pinned_at_fork", [False, True])
+def test_passed_head_after_base_moves(git_repo, bwrap_log, fetched_base, cache_check, pinned_at_fork):
+    git(git_repo, "switch", "-c", "main-moves")
+    commit_file(git_repo, "main", "a", "main moves")
+    commit_file(git_repo, "main", "b", "main moves again")
+    git(git_repo, "switch", "-c", "branch", fetched_base)
+    commit_file(git_repo, "other", "first", "first")
+    if not pinned_at_fork:
+        git(git_repo, "update-ref", "refs/remotes/origin/main", "main-moves~1")
+    config = make_config(checks=('echo "$LOOPZERO_PASSED_HEAD"', "true"), inputs={"true": ("README.md",)})
+    first = cache_check(config)
+    git(git_repo, "update-ref", "refs/remotes/origin/main", "main-moves")
+    commit_file(git_repo, "other", "second", "second")
+    report = cache_check(config)
+    assert report.passed_head == (None if pinned_at_fork else first.head) and report.results[1].reused_from is None
+
+
+@pytest.mark.parametrize("case", ["failed", "incomplete", "dirty", "current dirty", "settings", "base", "unknown base", "malformed base",
+                                  "abbreviated base", "malformed_preserves_keyed_reuse",
                                   "nonancestor", "corrupt", "truncated", "same", "unknown commit", "abbreviated", "boolean"])
 def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, receipt_path, case):
     config = make_config(checks=('echo "${LOOPZERO_PASSED_HEAD-unset}"', "true"), inputs={"true": ("README.md",)})
@@ -865,6 +883,8 @@ def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, recei
         config = replace(config, network=True)
     elif case == "base":
         git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    elif case in (bases := {"unknown base": "a" * 40, "malformed base": "--all", "abbreviated base": fetched_base[:12]}):
+        data["base"] = bases[case]
     elif case == "truncated":
         data["results"].pop()
     elif case in {"abbreviated", "unknown commit"}:
