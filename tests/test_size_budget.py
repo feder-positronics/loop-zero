@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts/size_budget.sh"
 
 def test_executable_scripts_keep_lf_in_autocrlf_checkout(git_repo, tmp_path):
     root = SCRIPT.parents[1]
-    paths = ("scripts/size_budget.sh", "scripts/retro_metrics.py")
+    paths = ("scripts/size_budget.sh", "scripts/size_budget.py", "scripts/retro_metrics.py")
     for name in (*paths, ".gitattributes"):
         source = root / name
         if source.is_file():
@@ -32,7 +32,7 @@ def test_executable_scripts_keep_lf_in_autocrlf_checkout(git_repo, tmp_path):
     assert all(line.split()[1] == "w/lf" for line in eol)
 
 
-@pytest.mark.parametrize("failure", [None, "deleted", "show"])
+@pytest.mark.parametrize("failure", [None, "deleted", "batch"])
 def test_size_budget_counts_unicode_and_propagates_read_errors(git_repo, fake_tool, failure):
     source = git_repo / "src/loopzero" / ("a.py" if failure else os.fsdecode(b"\xc3\xa9 space\nname.py"))
     source.parent.mkdir(parents=True)
@@ -41,12 +41,12 @@ def test_size_budget_counts_unicode_and_propagates_read_errors(git_repo, fake_to
     base = stage_tree(git_repo)
     if failure == "deleted":  # unstaged deletion: skipped, not an error
         source.unlink()
-    elif failure == "show":
-        fake_tool("git", 'if [ "$1" = show ]; then case "$2" in */a.py) exit 1;; esac; fi\n'
+    elif failure == "batch":
+        fake_tool("git", '[ "$1" != cat-file ] || exit 1\n'
                   f'exec {shutil.which("git")} "$@"\n')
     done = run_budget(git_repo, base)
-    assert bool(done.returncode) is (failure == "show")
-    if failure != "show":
+    assert bool(done.returncode) is (failure == "batch")
+    if failure != "batch":
         assert done.stdout.startswith("src=1 (base 3," if failure else "src=3 (base 3, delta 0,")
 
 

@@ -24,6 +24,6 @@ the system boundaries; the [contract](../core/CONTRACT.md) owns delivery behavio
 
 [tach.toml](../tach.toml) holds the dependency layers between these modules,
 enforced by `tach check` in CI and `loopzero check`.
-[scripts/size_budget.sh](../scripts/size_budget.sh) holds the source, test and
+[scripts/size_budget.py](../scripts/size_budget.py) holds the source, test and
 Markdown line caps; Ruff's `C901` rule in [pyproject.toml](../pyproject.toml)
 checks per-function complexity.
