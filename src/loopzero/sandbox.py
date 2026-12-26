@@ -251,7 +251,7 @@ def _passed_head(config: Config, worktree: Path, data: dict, head: str, base: st
         return None
     _git(config, worktree, "merge-base", "--is-ancestor", candidate, head)
     if (old_base := data.get("base")) != base:
-        if not isinstance(old_base, str) or not re.fullmatch(r"[0-9a-f]+", old_base):
+        if not isinstance(old_base, str) or len(old_base) != len(head) or not re.fullmatch(r"[0-9a-f]+", old_base):
             return None
         fork = _git(config, worktree, "merge-base", base, head).strip()
         # A pass pinned at the fork itself may excuse failures inherited from that base.

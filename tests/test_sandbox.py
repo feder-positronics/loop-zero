@@ -859,7 +859,7 @@ def test_passed_head_after_base_moves(git_repo, bwrap_log, fetched_base, cache_c
 
 
 @pytest.mark.parametrize("case", ["failed", "incomplete", "dirty", "current dirty", "settings", "base", "unknown base", "malformed base",
-                                  "malformed_preserves_keyed_reuse",
+                                  "abbreviated base", "malformed_preserves_keyed_reuse",
                                   "nonancestor", "corrupt", "truncated", "same", "unknown commit", "abbreviated", "boolean"])
 def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, receipt_path, case):
     config = make_config(checks=('echo "${LOOPZERO_PASSED_HEAD-unset}"', "true"), inputs={"true": ("README.md",)})
@@ -883,8 +883,8 @@ def test_passed_head_unset(git_repo, bwrap_log, fetched_base, cache_check, recei
         config = replace(config, network=True)
     elif case == "base":
         git(git_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    elif case in {"unknown base", "malformed base"}:
-        data["base"] = "a" * len(first.head) if case == "unknown base" else "--all"
+    elif case in (bases := {"unknown base": "a" * 40, "malformed base": "--all", "abbreviated base": fetched_base[:12]}):
+        data["base"] = bases[case]
     elif case == "truncated":
         data["results"].pop()
     elif case in {"abbreviated", "unknown commit"}:
