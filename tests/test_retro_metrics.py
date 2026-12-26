@@ -6,7 +6,7 @@ import pytest
 from scripts import retro_metrics
 
 REPO = "example/sample"
-SINCE = "2026-05-28T00:00:00Z"
+CUTOFF, SINCE = "2026-05-22T00:00:00Z", "2026-05-28T00:00:00Z"
 END = "2026-05-29T00:00:00Z"
 RECENT = "2026-05-28T23:00:00Z"
 
@@ -16,14 +16,15 @@ def issue(number, created, closed=None, reason=None):
 
 
 def lifecycle(*dates):
-    return [dict(event=kind, created_at=when)
-            for kind, when in zip(("closed", "reopened", "closed"), dates, strict=False)]
+    return [dict(event=k, created_at=t) for k, t in zip(("closed", "reopened", "closed"), dates, strict=False)]
 
 
 @pytest.fixture
 def sources(tmp_path, monkeypatch, request, capsys):
     commit_rows, commit_total, commit_date, overrides = getattr(request, "param", (1, 1, RECENT, {}))
     reopened = issue(5, "2026-05-02T12:00:00Z")
+    linked = "2026-05-26T01:00:00Z"
+    pr = dict(url=f"https://api.github.com/repos/{REPO}/pulls/3", merged_at=overrides.get("merged_at"))
     rows = {
         "pulls": [dict(issue(n, created, closed), merged_at=closed)
                   for n, created, closed in [(1, "2026-05-19T06:00:00Z", SINCE), (2, SINCE, END)]],
@@ -32,24 +33,17 @@ def sources(tmp_path, monkeypatch, request, capsys):
         "outcomes": [issue(6, "2026-05-24T00:00:00Z", SINCE, "completed"),
                      issue(7, "2026-05-10T00:00:00Z", SINCE, "not_planned"), reopened],
         "issues/7/timeline": lifecycle("2026-05-14T00:00:00Z", "2026-05-20T00:00:00Z", SINCE),
-        "orders": [],
-        "orders_open": [issue(9, "2026-01-01T00:00:00Z"), issue(10, "2026-05-01T00:00:00Z"), reopened],
+        "orders": [], "orders_open": [issue(9, "2026-01-01T00:00:00Z"), issue(10, "2026-05-01T00:00:00Z"), reopened],
         "issues/9/timeline": lifecycle(SINCE, END),
         "issues/10/timeline": [dict(event="labeled", created_at="2026-05-30T00:00:00Z", label={"name": "orders"})],
         "p0": [issue(4, "2026-05-06T12:00:00Z"), reopened],
         "issues/4/timeline": [dict(event=event, created_at=time, label={"name": label}) for event, time, label in [
-            ("unlabeled", "2026-05-08T00:00:00Z", "other"),
-            ("labeled", "2026-05-09T00:00:00Z", "P0"),
-            ("unlabeled", "2026-05-15T00:00:00Z", "P0"),
-            ("commented", "2026-05-28T06:00:00Z", None),
+            ("unlabeled", "2026-05-08T00:00:00Z", "other"), ("labeled", "2026-05-09T00:00:00Z", "P0"),
+            ("unlabeled", "2026-05-15T00:00:00Z", "P0"), ("commented", "2026-05-28T06:00:00Z", None),
             ("labeled", "2026-05-28T23:45:00Z", "P0"), ("commented", END, None),
         ]],
-        "issues/5/timeline": [*lifecycle("2026-05-10T00:00:00Z", "2026-05-20T00:00:00Z"), {
-            "event": "cross-referenced", "created_at": "2026-05-26T01:00:00Z",
-            "source": {"issue": {"created_at": "2026-05-26T00:00:00Z",
-                                 "pull_request": {"url": f"https://api.github.com/repos/{REPO}/pulls/3",
-                                                  "merged_at": overrides.get("merged_at")}}},
-        }],
+        "issues/5/timeline": [*lifecycle("2026-05-10T00:00:00Z", "2026-05-20T00:00:00Z"),
+            dict(event="cross-referenced", created_at=linked, source={"issue": dict(created_at=linked, pull_request=pr)})],
         "pulls/3": {"commits": commit_total},
         "pulls/3/commits": [{"commit": {"committer": {"date": commit_date}}}] * commit_rows,
         **{path: [] for path in ("issues/3/comments", "pulls/3/reviews", "pulls/3/comments")},
@@ -61,12 +55,9 @@ def sources(tmp_path, monkeypatch, request, capsys):
         calls.append(argv)
         if argv[0] == "host-adapter":
             request = json.loads(input)
-            assert request["repo"] == REPO
-            assert len(request["windows"]) == 5
-            data = {
-                "custom_window": {"owner_messages": 0, "tokens_by_role": {"builder": 31}, "spend": 1.25},
-                "owners": {"coordinator": False},
-            }
+            assert request["repo"] == REPO and len(request["windows"]) == 5
+            window = dict(owner_messages=0, tokens_by_role={"builder": 31}, spend=1.25)
+            data = dict(custom_window=window, owners={"coordinator": False})
         else:
             path, _, query = argv[4].removeprefix(f"repos/{REPO}/").partition("?")
             assert argv[:4] == ["gh", "api", "--method", "GET"]
@@ -93,11 +84,10 @@ def sources(tmp_path, monkeypatch, request, capsys):
             "--frozen-inputs", str(tmp_path), "--check-receipts", str(ledger)]
 
     def record(*options, host=False):
-        command = [*args, *options]
         adapter = ["--host-command", "host-adapter"] if host else []
-        assert retro_metrics.main([*command, "--record", *adapter]) == 0
+        assert retro_metrics.main([*args, *options, "--record", *adapter]) == 0
         live, count = capsys.readouterr(), len(calls)
-        assert retro_metrics.main(command) == 0
+        assert retro_metrics.main([*args, *options]) == 0
         assert capsys.readouterr() == live and len(calls) == count
         return json.loads(live.out), live.err
 
@@ -113,13 +103,21 @@ def test_single_close_without_reason_is_uncertain(sources):
     assert report["custom_window"]["orders_accepted"] == retro_metrics.UNKNOWN
 
 
-def test_old_pulls_need_no_timeline(sources):
-    rows, calls, _, record = sources
-    old = "2025-01-01T00:00:00Z"
-    rows["pulls"].append(dict(issue(11, old), merged_at=None, updated_at=old))
+def test_skip_irrelevant_histories_and_replay_legacy_failures(sources, tmp_path, capsys):
+    rows, calls, args, record = sources
+    rows["pulls"].append(dict(issue(11, old := "2025-01-01T00:00:00Z"), merged_at=None, updated_at=old))
+    rows["p0"] += [issue(12, CUTOFF, SINCE), rows["outcomes"][0]]
+    rows["issues/6/timeline"] = None
     report, _ = record()
+    assert len(calls) == 12 and report["custom_window"]["open_p0"] == 2
     assert report["custom_window"]["prs_closed_unmerged"] == 0
-    assert not any("issues/11/timeline" in call[4] for call in calls)
+    assert not any(f"issues/{n}/timeline" in call[4] for call in calls for n in (11, 12))
+    legacy = json.loads((path := tmp_path / "inputs.json").read_text())
+    del legacy["p0_window_filter"]
+    path.write_text(json.dumps(legacy))
+    assert retro_metrics.main(args) == 0
+    replay = json.loads(capsys.readouterr().out)
+    assert replay["custom_window"]["open_p0"] == "UNKNOWN" and any(a.get("source") == "p0/#6/state" for a in replay["alerts"])
 
 
 def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
@@ -159,6 +157,8 @@ def test_outcome_closures_report_decided_count_and_undecidable_alert(sources):
 def test_report_and_replay_historical_closures(sources, first_close, reason_fields, closed, counts, latency, outcomes):
     rows, calls, _, record = sources
     created = "2026-05-27T00:00:00Z" if first_close == SINCE else "2026-03-09T00:00:00Z"
+    rows["p0"].append(issue(13, "2026-05-21T00:00:00Z", CUTOFF))
+    rows["issues/13/timeline"] = lifecycle(CUTOFF)
     rows["orders"] = [issue(8, created, closed, "completed")]
     rows["outcomes"].extend(rows["orders"])
     rows["outcomes"][0]["state_reason"] = None
@@ -175,11 +175,11 @@ def test_report_and_replay_historical_closures(sources, first_close, reason_fiel
     assert {key: report["custom_window"][key] for key in expected} == expected
     assert [week["prs_closed_unmerged"] for week in report["trend_4_weeks"]] == [0, 0, 1, 0]
     assert [week["outcomes_closed"] for week in report["trend_4_weeks"]] == outcomes
-    assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 1, 2]
+    assert [week["open_p0"] for week in report["trend_4_weeks"]] == [1, 1, 2, 2]
     assert [week["orders_accepted"] for week in report["trend_4_weeks"]] == counts
     assert report["trend_4_weeks"][0]["since"] == "2026-05-01T00:00:00Z"
     assert report["previous_7_days"]["until"] == report["last_7_days"]["since"]
-    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 19
+    assert sum(call == ["host-adapter"] for call in calls) == 1 and len(calls) == 20
     assert "Previous 7d" in stderr
     sample = report["weekly_sample"]
     assert sample["pool_sizes"]["slowest_accepted"] == counts[-1]
