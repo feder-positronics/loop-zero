@@ -199,21 +199,6 @@ def test_scheduled_api_failure_preserves_previous_reading(invocation):
     assert client.writes == []
 
 
-def test_merge_latency_uses_earliest_ready_across_pages_or_creation():
-    def request(path, *, params):
-        if path == "issues/2/events":
-            return [{"event": "labeled"}]
-        assert path == "issues/1/events"
-        if params["page"] == 1:
-            return [{"event": "ready_for_review", "created_at": timestamp(NOW - timedelta(hours=2))},
-                    *[{"event": "labeled"} for _ in range(99)]]
-        assert params["page"] == 2
-        return [{"event": "ready_for_review", "created_at": timestamp(NOW - timedelta(hours=4))}]
-
-    pull = {"created_at": timestamp(NOW - timedelta(hours=9)), "merged_at": timestamp(NOW)}
-    assert delivery.merged_latencies(request, {1: pull, 2: pull}) == [4, 9]
-
-
 class DeliveryStub:
     def request(self, path, *, params):
         if path == "actions/runs":
@@ -228,15 +213,15 @@ class DeliveryStub:
             return {"total_count": len(rows), "workflow_runs": rows}
         if path == "pulls":
             return [
-                {"number": number, "created_at": timestamp(NOW - timedelta(hours=20)),
+                {"number": number, "created_at": timestamp(NOW - timedelta(hours=7)),
                  "merged_at": timestamp(NOW - timedelta(hours=3)),
                  "updated_at": timestamp(NOW), "user": {"login": author}}
                 for number, author in [(1, "dev"), (2, "dev"), (3, "mergify[bot]")]
             ]
-        if path.endswith("/events"):
-            ready_ago = 5 if path == "issues/1/events" else 7
-            return [{"event": "ready_for_review",
-                     "created_at": timestamp(NOW - timedelta(hours=ready_ago))}]
+        if path in ("issues/1/events", "issues/2/events"):
+            ready_ages = [4, 5, 3.5] if path == "issues/1/events" else []
+            return [{"event": "ready_for_review", "created_at": timestamp(NOW - timedelta(hours=age))}
+                    for age in ready_ages]
         if path.endswith("/jobs"):
             assert params["filter"] == "all"
             label = {
