@@ -170,3 +170,30 @@ def test_shallow_history_does_not_count_boundary_files_as_added(repo, tmp_path):
     assert result["signals"]["size_churn"] == "unavailable (shallow history)"
     assert result["signals"]["new_module"] == "unavailable (shallow history)"
     assert result["signals"]["stale"] == "unavailable (shallow history)"
+
+
+@pytest.mark.parametrize("selection", ['targets = ["docs/**"]', 'skip = ["reference.txt"]'])
+def test_stale_check_keeps_excluded_reference(repo, selection):
+    result = report(repo, f'{selection}\nstale_paths = ["docs/**"]')
+    assert [row["path"] for row in result["targets"]] == ["docs/orphan.md"]
+
+
+def test_scan_only_opens_selected_regular_files(repo, monkeypatch):
+    monkeypatch.syspath_prepend(str(SRC))
+    from loopzero_code_health.signals import scan_files
+
+    (repo / "src/link.py").symlink_to(repo / "reference.txt")
+    (repo / "src/binary.py").write_bytes(b"x\0y")
+    (repo / "src/empty.py").touch()
+    (repo / "src/text.py").write_bytes(b"a\r\n\xff\xe2\x80\xa8b")
+    git(repo, "add", ".")
+    read_bytes = Path.read_bytes
+
+    def selected_only(path):
+        assert path.parent == repo / "src" and path.name != "old.py", path
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", selected_only)
+    files, sizes = scan_files(repo, ["src/**"], ["**/old.py"], keep_references=False)
+    assert files == {}
+    assert sizes == {"src/text.py": 3}
