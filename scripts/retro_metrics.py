@@ -462,7 +462,7 @@ def issue_closures(inputs, args, issues):
             if timestamp(issue["created_at"]) < args.end]
 
 
-def load_github(inputs, args, lower):
+def load_github(inputs, args, lower, stops):
     root = f"repos/{args.repo}"
 
     def pulls():
@@ -477,7 +477,7 @@ def load_github(inputs, args, lower):
             inputs, args, load_issues(inputs, args.repo, args.label_outcome, since=stamp(lower)))], list),
         inputs.read("order_issues", lambda: load_issues(
             inputs, args.repo, args.label_order, since=stamp(lower)), list),
-        inputs.read("p0_issues", lambda: list(load_p0(inputs, args)), list),
+        inputs.read("p0_issues", lambda: list(load_p0(inputs, args, stops)), list),
     )
 
 
@@ -502,9 +502,22 @@ def with_histories(inputs, repo, issues, end, source, *, label=None):
             yield dict(issue, state_changes=changes)
 
 
-def load_p0(inputs, args):
-    return with_histories(inputs, args.repo, load_issues(inputs, args.repo, args.label_p0),
-                          args.end, "p0", label=args.label_p0)
+def load_p0(inputs, args, stops):
+    def needs_history(issue):
+        # A final closure bounds all reopenings. Events at the cutoff are still future.
+        if issue["closed_at"] is None or issue.get("state", "closed") != "closed":
+            return True
+        created, closed = timestamp(issue["created_at"]), timestamp(issue["closed_at"])
+        return closed < created or any(created < stop <= closed for stop in stops)
+
+    issues = load_issues(inputs, args.repo, args.label_p0)
+    # Legacy recordings attempted every history, including failures. A timeline
+    # cached for another label cannot tell us whether P0 used it.
+    if not inputs.replay:
+        inputs.data["p0_window_filter"] = True
+    if inputs.data.get("p0_window_filter") is True:
+        issues = filter(needs_history, issues)
+    return with_histories(inputs, args.repo, issues, args.end, "p0", label=args.label_p0)
 
 
 def load_issues(inputs, repo, label, state="all", **params):
@@ -592,7 +605,8 @@ def main(argv=None):
     if args.since is not None:
         windows["custom_window"] = (args.since, end)
     lower = min(start for start, _ in windows.values())
-    pulls, outcomes, orders, p0 = load_github(inputs, args, lower)
+    stops = {stop for _, stop in windows.values()}
+    pulls, outcomes, orders, p0 = load_github(inputs, args, lower, stops)
     order_closures = None if orders is None else inputs.read(
         "order_closures", lambda: issue_closures(inputs, args, orders), list)
     acceptances = {name: accepted_orders(order_closures, start, stop)
