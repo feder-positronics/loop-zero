@@ -13,8 +13,8 @@ from loopzero_code_health.signals import (
     git,
     matches,
     merge_hits,
+    scan_files,
     tool_hits,
-    tracked_text,
 )
 
 
@@ -97,12 +97,8 @@ def markdown(report):
 
 
 def measure(root, config, audit, previous):
-    files = tracked_text(root)
     include, skip = config.get("targets", ["**"]), config.get("skip", [])
-    sizes = {
-        path: len(text.splitlines()) for path, text in files.items()
-        if text and matches(path, include) and not matches(path, skip)
-    }
+    files, sizes = scan_files(root, include, skip, bool(config.get("stale_paths")))
     hits, availability = builtin_signals(root, config, files, sizes, int(time.time()))
     for name in TOOL_SIGNALS:
         tool = config.get("tools", {}).get(name)
