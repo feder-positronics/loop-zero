@@ -14,7 +14,7 @@ loopzero-workflow-health run --repo OWNER/NAME --readings /path/to/health.json
 The CLI reads `health.toml` from the default branch through GitHub REST.
 Use `--config PATH` for a local file and `--dry-run` to collect readings
 without GitHub writes. Credentials need contents read for remote config,
-Actions read, pull requests read, and issues read for PR timelines. Publishing
+Actions read, pull requests read, and issues read for PR issue events. Publishing
 also needs issues write and a repository owner, member, collaborator, or bot
 identity. Lease observation needs read access to repository
 Actions variables or the configured environment's variables.
