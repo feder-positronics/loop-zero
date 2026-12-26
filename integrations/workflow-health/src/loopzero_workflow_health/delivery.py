@@ -108,7 +108,7 @@ def parallel(function, items):
 def merged_latencies(request, merged):
     def latency(item):
         number, pull = item
-        events = pages(request, f"issues/{int(number)}/timeline")
+        events = pages(request, f"issues/{int(number)}/events")
         ready = (
             instant(event["created_at"])
             for batch in events for event in batch if event.get("event") == "ready_for_review"

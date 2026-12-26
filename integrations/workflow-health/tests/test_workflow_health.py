@@ -213,15 +213,15 @@ class DeliveryStub:
             return {"total_count": len(rows), "workflow_runs": rows}
         if path == "pulls":
             return [
-                {"number": number, "created_at": timestamp(NOW - timedelta(hours=20)),
+                {"number": number, "created_at": timestamp(NOW - timedelta(hours=7)),
                  "merged_at": timestamp(NOW - timedelta(hours=3)),
                  "updated_at": timestamp(NOW), "user": {"login": author}}
                 for number, author in [(1, "dev"), (2, "dev"), (3, "mergify[bot]")]
             ]
-        if path.endswith("/timeline"):
-            ready_ago = 5 if path == "issues/1/timeline" else 7
-            return [{"event": "ready_for_review",
-                     "created_at": timestamp(NOW - timedelta(hours=ready_ago))}]
+        if path in ("issues/1/events", "issues/2/events"):
+            ready_ages = [4, 5, 3.5] if path == "issues/1/events" else []
+            return [{"event": "ready_for_review", "created_at": timestamp(NOW - timedelta(hours=age))}
+                    for age in ready_ages]
         if path.endswith("/jobs"):
             assert params["filter"] == "all"
             label = {
