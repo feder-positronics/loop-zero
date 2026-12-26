@@ -17,20 +17,31 @@ def git(root, *args):
 
 
 def matches(path, patterns):
-    return any(PurePosixPath(path).full_match(pattern) for pattern in patterns)
+    if not patterns:
+        return False
+    candidate = PurePosixPath(path)
+    return any(candidate.full_match(pattern) for pattern in patterns)
 
 
-def tracked_text(root):
-    files = {}
+def scan_files(root, include, skip, keep_references):
+    files, sizes = {}, {}
     for raw in set(git(root, "ls-files", "-z").split(b"\0")) - {b""}:
         name = os.fsdecode(raw)
+        selected = matches(name, include) and not matches(name, skip)
+        if not selected and not keep_references:
+            continue
         path = root / name
         if not path.is_file() or path.resolve() != path:
             continue
         data = path.read_bytes()
-        if b"\0" not in data:
-            files[name] = data.decode("utf-8", errors="replace")
-    return files
+        if b"\0" in data:
+            continue
+        text = data.decode("utf-8", errors="replace")
+        if keep_references:
+            files[name] = text
+        if selected and text:
+            sizes[name] = len(text.splitlines())
+    return files, sizes
 
 
 def history(root, cutoff, churn_since, stale_since):
