@@ -31,22 +31,17 @@ def no_retry_delay(monkeypatch):
 def event(head: str = "c" * 40) -> dict:
     repo = {"id": 7, "full_name": "owner/repo"}
     bot = dict(id=37929162, login="mergify[bot]", type="Bot", html_url="https://github.com/apps/mergify")
-    return {
-        "action": "synchronize", "repository": repo, "sender": deepcopy(bot),
-        "pull_request": {
-            "number": 900, "state": "open", "draft": True,
-            "user": bot,
-            "head": {"sha": head, "ref": "mergify/merge-queue/batch", "repo": deepcopy(repo)},
-            "base": {"sha": "b" * 40, "ref": "main", "repo": deepcopy(repo)},
-        },
+    pr = {
+        "number": 900, "state": "open", "draft": True, "user": bot,
+        "head": {"sha": head, "ref": "mergify/merge-queue/batch", "repo": deepcopy(repo)},
+        "base": {"sha": "b" * 40, "ref": "main", "repo": deepcopy(repo)},
     }
+    return {"action": "synchronize", "repository": repo, "sender": deepcopy(bot), "pull_request": pr}
 
 
 def batch(batch_id, *, parents, number, sources, children):
-    return {
-        "id": batch_id, "parent_ids": parents, "queue_pull_request_number": number,
-        "pull_requests": [{"number": source} for source in sources], "sub_batches": children,
-    }
+    return dict(id=batch_id, parent_ids=parents, queue_pull_request_number=number,
+                pull_requests=[{"number": source} for source in sources], sub_batches=children)
 
 
 def status(*, lineage="stacked", extra_source=None, candidate_id="candidate") -> dict:
@@ -265,9 +260,11 @@ def tree_candidate(candidate_seed, tmp_path, monkeypatch):
     return attest, git, commit, base, parent, source, candidate_sha
 
 
-@pytest.mark.parametrize("base_branch", ["main", "trunk"])
-def test_vanished_squash_parent_passes_real_tree_attestation(tree_candidate, base_branch, monkeypatch):
+@pytest.mark.parametrize("base_branch,native", [("main", candidate._PRLIMIT), ("trunk", False)])
+def test_vanished_squash_parent_passes_real_tree_attestation(tree_candidate, base_branch, native, monkeypatch, fake_tool):
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:8080")
+    monkeypatch.setattr(candidate, "_PRLIMIT", native)
+    fake_tool("prlimit", "exit 127")
     attest, _, _, _, _, source, _ = tree_candidate
     seen = []
     assert attest(base_branch=base_branch, policy=lambda n, _: seen.append(n)) == expected_sources((102, source))
@@ -535,6 +532,7 @@ def test_rebuild_wait(monkeypatch, no_retry_delay, second, stop):
 def test_fetched_git_waits_for_exit_or_resumes_size_checks(monkeypatch, outcome, message):
     waits, killed = [], []
     def spawn(argv, cwd, **kwargs):
+        assert argv[:3] == ["/usr/bin/prlimit", "--fsize=32:32", "--"]
         exit_code = 128 if outcome in {"fetch", "denied"} and "fetch" in argv else 0
         if exit_code:
             kwargs["stderr"].write(f"fatal: {message}".encode())
@@ -555,6 +553,8 @@ def test_fetched_git_waits_for_exit_or_resumes_size_checks(monkeypatch, outcome,
 
     monkeypatch.setenv("GH_TOKEN", "test-token")
     monkeypatch.setattr(candidate, "_TREE_BYTES", 64)
+    monkeypatch.setattr(candidate, "_PRLIMIT", True)
+    monkeypatch.setattr(candidate.resource, "getrlimit", lambda _: (32, 128))
     monkeypatch.setattr(subprocess, "Popen", spawn)
     monkeypatch.setattr(candidate.os, "killpg", lambda pid, sig: killed.append((pid, sig)))
     monkeypatch.setattr(candidate.time, "sleep", lambda _: pytest.fail("used a fixed delay"))
