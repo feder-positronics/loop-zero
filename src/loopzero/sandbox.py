@@ -187,8 +187,8 @@ def _scratch_reuse_boundary(config: Config, worktree: Path, commands: tuple[str,
                 # Retry the lookup in stage order so earlier failures win.
                 return ordinal
             old = previous.get((ordinal - preparation_count, command))
-            # A checkpoint can contain unvisited keyed stages with stale or missing results.
-            if not key or (not resuming and (old is None or old.input_key != key)):
+            # Checkpoints omit scratch writers but can retain stale keys for unvisited stages.
+            if not key or (old.input_key != key if old else not resuming):
                 return ordinal
     return 0
 

@@ -410,19 +410,21 @@ def _require_no_nested_worktree(wt: Path, git_dir: Path) -> bool:
     return bool(gitfiles)
 
 
-def cleanup(wt: Path, expected_head: str, *, keep_branch: bool = False, repo: str = "") -> None:
+def cleanup(wt: Path, expected_head: str, *, expected_branch: str | None = None,
+            keep_branch: bool = False, repo: str = "") -> None:
     """Remove a clean verified worktree and its branch, preserving nested worktrees."""
     wt = Path(wt).absolute()
     if not wt.exists():
         raise WorktreeError(f"no such worktree: {wt}")
     if head(wt) != expected_head:
         raise WorktreeError("local HEAD differs from final PR head")
-    name = branch(wt, native=True)
+    name = (branch(wt, native=True) if expected_branch is None
+            else os.fsdecode(expected_branch.encode("utf-8", "surrogateescape")))
     gd = Path(git(wt, *_ABSOLUTE_COMMON_DIR, paths=True))
     ref = f"refs/heads/{name}"
     with _lock_verified_ref(wt, ref, expected_head):
         if branch(wt, native=True) != name:
-            raise WorktreeError("local branch changed during merge cleanup")
+            raise WorktreeError("local branch changed during merge cleanup; kept worktree and local branch")
         if is_dirty(wt):
             raise WorktreeError(f"worktree is dirty, refusing to remove: {wt}")
         force = ("--force",) if _require_no_nested_worktree(wt, gd) else ()

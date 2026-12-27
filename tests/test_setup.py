@@ -12,22 +12,27 @@ def setup_commands(shell, prefix, *, text=None):
 
 
 def test_agent_skill_links_install_and_upgrade_without_gnu_mv(tmp_path, fake_tool):
-    home = tmp_path / "home"
-    home.mkdir()
     fake_tool("mv", '[ "$1" != "-T" ] || exit 64\nexec /bin/mv "$@"\n')
-    env = dict(os.environ, HOME=str(home))
     commands = setup_commands("sh", "CHECKOUT=").replace("/path/to/loop-zero-checkout", '"$CHECKOUT"')
-    source = home / ".local/share/loopzero/source"
-    first_checkout = tmp_path / "first checkout"
-    for checkout in (first_checkout, tmp_path / "new checkout"):
+    source = tmp_path / ".local/share/loopzero/source"
+    first, second = tmp_path / "first checkout", tmp_path / "new checkout"
+    for checkout in (first, second):
         skill = checkout / "core/skills/example"
         skill.mkdir(parents=True)
         (skill / "SKILL.md").touch()
-        subprocess.run(["sh", "-ec", commands], env=dict(env, CHECKOUT=str(checkout)), check=True)
+        env = dict(os.environ, HOME=str(tmp_path), CHECKOUT=str(checkout))
+        subprocess.run(["sh", "-ec", commands], env=env, check=True)
         assert source.readlink() == checkout
         for agent in (".agents", ".claude"):
-            assert (home / agent / "skills/example").resolve(strict=True) == skill
-        assert sorted(entry.name for entry in first_checkout.iterdir()) == ["core"]
+            assert (tmp_path / agent / "skills/example").resolve(strict=True) == skill
+        assert sorted(entry.name for entry in first.iterdir()) == ["core"]
+
+    late = tmp_path / ".claude/skills/example"
+    late.unlink()
+    late.touch()
+    result = subprocess.run(["sh", "-ec", commands], env=dict(env, CHECKOUT=str(first)), capture_output=True, text=True, check=False)
+    assert result.returncode and str(late) in result.stderr and source.readlink() == second
+    assert late.is_file() and not late.is_symlink()
 
 
 def test_api_key_permissions_without_gnu_stat(tmp_path, fake_tool):

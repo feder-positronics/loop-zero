@@ -79,14 +79,13 @@ retention notice. Keep the original local receipt and confirm the existing
 publication before resuming the rollback.
 
 If the checkout is already at `~/.local/share/loopzero/source`, move it to a
-separate path and use that path as `CHECKOUT`. If a skill destination is a real
-directory, move it aside before linking that skill.
+separate path and use that path as `CHECKOUT`. Move any reported collision aside before retrying.
+The source link may point to a previous checkout containing core skills.
 
 ```sh
 CHECKOUT=/path/to/loop-zero-checkout  # pinned to the CLI revision
 SRC=~/.local/share/loopzero/source    # stable path; rerun this block to upgrade or roll back
-mkdir -p ~/.local/share/loopzero ~/.agents/skills ~/.claude/skills
-python3 - "$CHECKOUT" "$SRC" <<'PYTHON' &&
+python3 - "$CHECKOUT" "$SRC" <<'PYTHON'
 import os
 import sys
 from pathlib import Path
@@ -94,26 +93,35 @@ from tempfile import TemporaryDirectory
 
 checkout, source = map(Path, sys.argv[1:])
 checkout = checkout.resolve(strict=True)
-if not any(skill.is_file() for skill in checkout.glob("core/skills/[!.]*/SKILL.md")):
+
+def skills(root):
+    return [p.parent.name for p in root.glob("core/skills/[!.]*/SKILL.md") if p.is_file()]
+
+names = skills(checkout)
+if not names:
     sys.exit(f"No skills found in {checkout}/core/skills")
+if os.path.lexists(source) and not (source.is_symlink() and skills(source)):
+    sys.exit(f"Collision: {source}")
+folders = [Path.home() / agent / "skills" for agent in (".agents", ".claude")]
+links = {folder / name: source / "core/skills" / name for folder in folders for name in names}
+for path, target in links.items():
+    if os.path.lexists(path) and not (path.is_symlink() and path.readlink() == target):
+        sys.exit(f"Collision: {path}")
+
+source.parent.mkdir(parents=True, exist_ok=True)
 with TemporaryDirectory(dir=source.parent) as staging:
     link = Path(staging) / source.name
     link.symlink_to(checkout, target_is_directory=True)
     os.replace(link, source)
+for folder in folders:
+    folder.mkdir(parents=True, exist_ok=True)
+    for path in folder.iterdir():
+        if path.is_symlink() and path.readlink() == source / "core/skills" / path.name and not path.is_dir():
+            path.unlink()
+for path, target in links.items():
+    if not path.is_symlink():
+        path.symlink_to(target, target_is_directory=True)
 PYTHON
-(
-  for d in "$SRC"/core/skills/*/; do
-    n=$(basename "$d")
-    ln -sfnT "$SRC/core/skills/$n" ~/.agents/skills/"$n" || exit
-    ln -sfnT "$SRC/core/skills/$n" ~/.claude/skills/"$n" || exit
-  done
-  for l in ~/.agents/skills/* ~/.claude/skills/*; do
-    if [ -L "$l" ] && [ "$(readlink "$l")" = "$SRC/core/skills/${l##*/}" ] &&
-      [ ! -d "$l" ]; then
-      rm "$l" || exit
-    fi
-  done
-)
 ```
 
 Repositories customise through documentation only: `AGENTS.md`, including
@@ -134,8 +142,18 @@ way as the core skills, then request it explicitly:
 
 ```sh
 SRC=~/.local/share/loopzero/source
-ln -sfnT "$SRC/integrations/typesafe-ai" ~/.agents/skills/typesafe-ai
-ln -sfnT "$SRC/integrations/typesafe-ai" ~/.claude/skills/typesafe-ai
+(
+  target=$SRC/integrations/typesafe-ai
+  set -- ~/.agents/skills/typesafe-ai ~/.claude/skills/typesafe-ai
+  for path do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      [ "$(readlink "$path")" = "$target" ] || { echo "Collision: $path" >&2; exit 1; }
+    fi
+  done
+  for path do
+    [ -L "$path" ] || ln -sT "$target" "$path" || exit
+  done
+)
 ```
 
 For model routing, copy [models.toml](models.toml) into the consuming repository,

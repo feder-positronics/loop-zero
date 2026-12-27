@@ -1391,21 +1391,19 @@ def _pr_readiness(
 CLEANUP_RETRY = "; fix the cause, then rerun `loopzero merge` in this worktree to finish cleanup"
 
 
-def _cleanup(wt: Path, pr: github.PR, *, closed: bool = False, repo: str = "") -> None:
+def _cleanup(wt: Path, pr: github.PR, name: str, *, closed: bool = False, repo: str = "") -> None:
     outcome = "closed" if closed else "merged"
-    name = None
     try:
         root = _repo_root(wt)
-        name = worktree.branch(wt)
         worktree.require_started(wt, root)
-        worktree.cleanup(wt, pr.head_sha, keep_branch=closed, repo=repo)
+        worktree.cleanup(wt, pr.head_sha, expected_branch=name, keep_branch=closed, repo=repo)
         if closed:
             print(f"removed worktree {wt}; kept both branch refs", file=sys.stderr)
     except PrimaryCheckout as exc:
         print(f"note: {outcome}; {exc}", file=sys.stderr)
     except (LoopZeroError, OSError) as exc:
         retry = CLEANUP_RETRY if wt.exists() else ""
-        if not retry and name is not None:
+        if not retry:
             retry = f"; worktree removed; delete local branch {name!r} if it still points at the merged head"
         print(f"warning: {outcome} but worktree cleanup failed: {exc}{retry}", file=sys.stderr)
 
@@ -1976,7 +1974,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
         pr, readiness, _ = waited
     if pr.state == "CLOSED":
         print(f"PR #{pr.number} closed without merging", file=sys.stderr)
-        _cleanup(wt, pr, closed=True)
+        _cleanup(wt, pr, branch, closed=True)
         return 1
     if readiness is None:
         sha = github.merged_sha(config.repo, pr.number, expected_head=pr.head_sha, expected_base=config.base_branch)
@@ -2006,7 +2004,7 @@ def cmd_merge(args: argparse.Namespace) -> int:  # noqa: C901 - cancel, wait and
     if sha is None:
         return 3 if deadline is not None else 0
     _cleanup_remote_refs(wt, config, branch, pr.head_sha)
-    _cleanup(wt, pr, repo=config.repo)
+    _cleanup(wt, pr, branch, repo=config.repo)
     print(sha)
     return 0
 
