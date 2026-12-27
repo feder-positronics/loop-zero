@@ -361,11 +361,11 @@ def test_cleanup_removes_worktree_and_branch(repo: Path, tmp_path, monkeypatch, 
         (directory / "dependency").write_text("generated")
     (wt / ".local").mkdir()
     (wt / ".local/check-tools").symlink_to(tmp_path)
-    worktree.cleanup(wt, worktree.head(wt), repo="feder-positronics/intelflo")
+    worktree.cleanup(wt, worktree.head(wt), "lz/done", repo="feder-positronics/intelflo")
     assert tmp_path.exists() and calls and all(Path(d).resolve() != repo.resolve() and "-C" not in a for d, a in calls)
     assert not wt.exists() and not git(repo, "branch", "--list", "lz/done") and "done" not in git(repo, "worktree", "list")
     with pytest.raises(worktree.WorktreeError, match="no such worktree"):
-        worktree.cleanup(wt, worktree.head(repo))
+        worktree.cleanup(wt, worktree.head(repo), "lz/done")
 
 
 @pytest.mark.parametrize("partial", [True, False])
@@ -403,7 +403,7 @@ def test_cleanup_preserves_ignored_paths(repo: Path, tmp_path: Path, kind: str) 
         preserved = (nested.rename(tmp_path / "moved") if kind == "registered only" else nested) / ".git"
     assert not worktree.is_dirty(wt)
     with pytest.raises(worktree.WorktreeError, match=diagnostic):
-        worktree.cleanup(wt, worktree.head(wt), repo="feder-positronics/intelflo" if kind == "tools" else "")
+        worktree.cleanup(wt, worktree.head(wt), "lz/parent", repo="feder-positronics/intelflo" if kind == "tools" else "")
     assert wt.exists() and preserved.exists()
     assert "lz/parent" in git(repo, "branch", "--list", "lz/parent")
 
@@ -414,7 +414,7 @@ def test_cleanup_preserves_branch_checked_out_elsewhere(repo, tmp_path):
     git(repo, "worktree", "add", "--force", str(other), "lz/shared")
     head = worktree.head(wt)
     with pytest.raises(worktree.WorktreeError, match="checked out in another worktree"):
-        worktree.cleanup(wt, head)
+        worktree.cleanup(wt, head, "lz/shared")
     assert not wt.exists()
     assert worktree.head(other) == head
 

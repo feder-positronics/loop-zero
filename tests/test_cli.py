@@ -1525,8 +1525,9 @@ cli._require_push_target = lambda *_: None
 assert cli.main(["pr"]) == 0
 wt = Path.cwd()
 head = worktree.head(wt)
-cli._delete_tracking_ref(wt, worktree.branch(wt), head)
-worktree.cleanup(wt, head)
+branch = worktree.branch(wt)
+cli._delete_tracking_ref(wt, branch, head)
+worktree.cleanup(wt, head, branch)
 """
     result = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-c", program], cwd=wt,

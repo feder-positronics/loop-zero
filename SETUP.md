@@ -108,13 +108,13 @@ for path, target in links.items():
     if os.path.lexists(path) and not (path.is_symlink() and path.readlink() == target):
         sys.exit(f"Collision: {path}")
 
-source.parent.mkdir(parents=True, exist_ok=True)
+for folder in (source.parent, *folders):
+    folder.mkdir(parents=True, exist_ok=True)
 with TemporaryDirectory(dir=source.parent) as staging:
     link = Path(staging) / source.name
     link.symlink_to(checkout, target_is_directory=True)
     os.replace(link, source)
 for folder in folders:
-    folder.mkdir(parents=True, exist_ok=True)
     for path in folder.iterdir():
         if path.is_symlink() and path.readlink() == source / "core/skills" / path.name and not path.is_dir():
             path.unlink()

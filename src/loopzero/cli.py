@@ -1396,7 +1396,7 @@ def _cleanup(wt: Path, pr: github.PR, name: str, *, closed: bool = False, repo: 
     try:
         root = _repo_root(wt)
         worktree.require_started(wt, root)
-        worktree.cleanup(wt, pr.head_sha, expected_branch=name, keep_branch=closed, repo=repo)
+        worktree.cleanup(wt, pr.head_sha, name, keep_branch=closed, repo=repo)
         if closed:
             print(f"removed worktree {wt}; kept both branch refs", file=sys.stderr)
     except PrimaryCheckout as exc:

@@ -28,11 +28,14 @@ def test_agent_skill_links_install_and_upgrade_without_gnu_mv(tmp_path, fake_too
         assert sorted(entry.name for entry in first.iterdir()) == ["core"]
 
     late = tmp_path / ".claude/skills/example"
-    late.unlink()
-    late.touch()
-    result = subprocess.run(["sh", "-ec", commands], env=dict(env, CHECKOUT=str(first)), capture_output=True, text=True, check=False)
-    assert result.returncode and str(late) in result.stderr and source.readlink() == second
-    assert late.is_file() and not late.is_symlink()
+    for blocked in (late, late.parent):
+        late.unlink()
+        if blocked != late:
+            blocked.rmdir()
+        blocked.touch()
+        result = subprocess.run(["sh", "-ec", commands], env=dict(env, CHECKOUT=str(first)), capture_output=True, text=True, check=False)
+        assert result.returncode and str(blocked) in result.stderr and source.readlink() == second
+        assert blocked.is_file() and not blocked.is_symlink()
 
 
 def test_api_key_permissions_without_gnu_stat(tmp_path, fake_tool):

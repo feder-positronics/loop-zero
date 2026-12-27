@@ -410,7 +410,7 @@ def _require_no_nested_worktree(wt: Path, git_dir: Path) -> bool:
     return bool(gitfiles)
 
 
-def cleanup(wt: Path, expected_head: str, *, expected_branch: str | None = None,
+def cleanup(wt: Path, expected_head: str, expected_branch: str, *,
             keep_branch: bool = False, repo: str = "") -> None:
     """Remove a clean verified worktree and its branch, preserving nested worktrees."""
     wt = Path(wt).absolute()
@@ -418,8 +418,7 @@ def cleanup(wt: Path, expected_head: str, *, expected_branch: str | None = None,
         raise WorktreeError(f"no such worktree: {wt}")
     if head(wt) != expected_head:
         raise WorktreeError("local HEAD differs from final PR head")
-    name = (branch(wt, native=True) if expected_branch is None
-            else os.fsdecode(expected_branch.encode("utf-8", "surrogateescape")))
+    name = os.fsdecode(expected_branch.encode("utf-8", "surrogateescape"))
     gd = Path(git(wt, *_ABSOLUTE_COMMON_DIR, paths=True))
     ref = f"refs/heads/{name}"
     with _lock_verified_ref(wt, ref, expected_head):
