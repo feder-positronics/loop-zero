@@ -21,7 +21,6 @@ from tests.test_github import (
     HEAD,
     REPO,
     FakeGh,
-    gh as gh,
     merge_json,
     pr_json,
     arm_review,

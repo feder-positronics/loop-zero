@@ -365,7 +365,6 @@ def is_ready_call(call):
 
 
 def on_ready_transition(gh, monkeypatch, callback):
-    gh.respond("api graphql ready", "")
     mark_ready = github.mark_ready
     observation = SimpleNamespace(marked=False)
 
@@ -1109,7 +1108,6 @@ def test_pr_list_404_explains_app_installation(
     monkeypatch.setattr(github, "APP_TOKEN_HELPER", helper)
     monkeypatch.setenv("GH_TOKEN", "personal-token")
     gh.respond(key, {"message": "Not Found"}, exit=1, stderr="gh: Not Found (HTTP 404)")
-    run(capsys, "check")
 
     _, err = expect_cli(capsys, 1, command)
     assert key.removeprefix("api ") in err and "gh: Not Found (HTTP 404)" in err
@@ -2368,9 +2366,7 @@ def test_review_posts_as_checked_identity(wt, gh, fake_bin, monkeypatch, capsys)
     monkeypatch.setattr(github, "app_token", lambda *args: tokens[0])  # flips after the publisher check
     monkeypatch.setattr(github, "login", lambda token=None, f=github.login: (
         f(token), len(tokens) > 1 and tokens.pop(0))[0])
-    configure_review_publisher(wt, LOGIN)
     prepare_review(wt, gh, fake_bin, post_id=3)
-    gh.viewer(LOGIN)
     assert run(capsys, "review")[0] == 0
     assert sum(c["argv"][:2] == ["api", "graphql"] for c in gh.calls) == 1
     assert not any("/files" in c["argv"][1] for c in gh.calls)
@@ -2843,8 +2839,6 @@ def test_check_state_drives_failure_hints_and_wait_keys(capsys):
 @pytest.mark.parametrize("command", ["ready", "merge"])
 def test_required_check_blocks_delivery_or_activates_draft(wt, gh, capsys, head, conclusion, draft, command):
     arm_approved_pr(gh, head, wt, conclusion, isDraft=draft)
-    if conclusion == "pending":
-        arm_check_progress(gh, head, conclusion)
     reason = f"required check 'checks' is {conclusion}"
     if command == "merge":
         wait = ("--wait=0",) if conclusion in ("skipped", None) else ()
@@ -2970,7 +2964,6 @@ def test_source_wait_reads_once_before_first_interval(wt, gh, capsys, monkeypatc
     head = arm_mergify_pr(wt, gh, "pending")
     repo, config_path, vendor_calls = source_queue_api
     observations = []
-    gh.respond("api -X", "")
 
     def after_sleep():
         observations.append(([call["argv"][1] for call in gh.calls], len(vendor_calls)))
@@ -3717,7 +3710,6 @@ def test_merge_prints_sha_and_cleans_up(
 ) -> None:
     git(wt, "branch", "-m", branch)
     arm_squash_merge(gh, head, wt, merge_json(state='MERGED', head='f' * 40 if changed else head_of(wt), sha='c' * 40), branch=branch)
-    gh.respond("api -X", "")
     if lost_reply:
         lose_native_merge_reply(monkeypatch)
     out, err = expect_cli(capsys, int(changed), "merge")
@@ -3743,7 +3735,6 @@ def test_merged_bare_primary_cleans_only_clean_linked_worktree(
     git(primary, "update-ref", "refs/remotes/origin/main", head)
     git(primary, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
     arm_landed_pr(gh, head, "c" * 40, branch="lz/bare")
-    gh.respond("api -X", "")
     if state == "dirty":
         (linked / "README.md").write_text("uncommitted work\n")
     original, cwds = cli._git, []  # #439: no cleanup git in a primary checkout
@@ -3786,7 +3777,6 @@ def test_merge_waits_for_pending_checks(
     opened, landed = open_pr_snapshot(head), landed_snapshot(head, "c" * 40)
     snapshots = ({**opened, **landed, "head": opened["head"]}, landed) if already_landed else (opened, opened, opened, landed)
     gh.append(PR_DETAIL, *snapshots)
-    gh.respond("api -X", "")
     monkeypatch.setattr(cli, "_sleep", lambda _: None)
 
     if not wait:
@@ -3896,7 +3886,6 @@ def test_mergify_admission_rechecks_only_the_selected_pr(wt, gh, capsys, monkeyp
                            membership=lambda *_: (gh.append(PR_DETAIL, snapshots[outcome]), mergify.Membership())[1])
     monkeypatch.setattr(mergify, "mark_confirmed", lambda *_: pytest.fail("unexpected confirmation"))
     monkeypatch.setattr(mergify, "request", lambda *_: pytest.fail("unexpected request"))
-    gh.respond("api -X", "")
 
     code, out, err = run(capsys, "merge", *(["--wait=60"] if wait else []))
 
@@ -3942,7 +3931,6 @@ def test_mergify_uses_one_deadline_for_checks_admission_and_landing(
 ], ids=["worktree-remains", "branch-remains"])
 def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, removed, error, hint):
     arm_squash_merge(gh, head, wt, landed_snapshot(head, "d" * 40))
-    gh.respond("api -X", "")
 
     def fail_cleanup(path, _expected_head, **_kwargs):
         if removed:
@@ -4308,7 +4296,6 @@ def test_merge_wait_preserves_reviewed_head_and_cleans_only_landed_work(wt, gh, 
     arm_squash_merge(gh, head, wt, *(snapshots[state] for state in evidence.split()))
     ejected = outcome in {"ejected", "landed-on-ejection"}
     gh.respond("api graphql", threads_json(), native_queue(True, head), native_queue(not ejected, head))
-    gh.respond("api -X", "")
     clock = poll_clock(monkeypatch, jitter=1.0)
     wait = 0 if ejected else 60
     code, out, err = run(capsys, "merge", f"--wait={wait}")
@@ -4335,8 +4322,7 @@ def test_merge_wait_preserves_reviewed_head_and_cleans_only_landed_work(wt, gh, 
 def _finding_thread(marker_id: str, head: str) -> dict:
     body = (f"<!-- loopzero:finding v=1 severity=important head={head} id={marker_id} -->\n"
             "**important: Off by one**\n\nThe loop skips the last row.")
-    return {"id": "THREAD_1", "isResolved": False, "isOutdated": False, "path": "src/a.py",
-            "line": 3, "comments": {"nodes": [{"author": {"login": LOGIN}, "body": body}]}}
+    return review_thread(body, author=LOGIN) | {"id": "THREAD_1"}
 
 
 @pytest.fixture
@@ -4742,7 +4728,6 @@ def test_mergify_wait_outcomes_preserve_unmerged_work(wt, repo, gh, capsys, monk
     if outcome.startswith("incompatible_"):
         receipt = wt / ".loopzero/checks.json"
         receipt.write_text(json.dumps({**json.loads(receipt.read_text()), "settings_sha256": "0" * 64}))
-    gh.respond("api -X", "")
     landed = outcome in {"merged", "incompatible_landed", "worktree_removed", "merged_head_changed",
                          "already_merged", "already_merged_changed"}
     initial_head = "f" * 40 if outcome == "head_changed" else head
@@ -4872,7 +4857,6 @@ def test_mergify_reports_current_queue_attempt(wt, gh, capsys, monkeypatch, conf
     monkeypatch.setattr(mergify, "request", lambda *_: pytest.fail("already requested"))
     if kind == "landed":
         gh.append(PR_DETAIL, open_pr_snapshot(head), landed_snapshot(head))
-        gh.respond("api -X", "")
     if mode == "status" or foreign:
         label = {"rule_stale": "not admitted"}.get(kind, "waiting for admission" if mode.startswith("write") else "ejected")
         summary, _ = expect_cli(capsys, 0, "status", stdout_contains=(f"mergify:  {label} (main)",), stderr="")
@@ -5026,7 +5010,6 @@ def test_receipt_print_failure_preserves_verdict(wt, gh, capsys, head, monkeypat
 @pytest.mark.parametrize("exit_code,ok", [(False, None), (True, None), (0, True), (1, False)])
 def test_load_report_requires_integer_exit_code(wt, head, capsys, exit_code, ok):
     path = wt / ".loopzero/checks.json"
-    path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({
         "head": head, "dirty": False,
         "results": [{"command": "true", "exit_code": exit_code, "duration_s": 0.1, "tail": ""}],
@@ -5106,7 +5089,6 @@ def test_checks_report_survives_failed_publication(git_repo, tmp_path, monkeypat
 def test_already_merged_finishes_partial_cleanup(wt, repo, gh, capsys, monkeypatch, head, moved):
     cli._review_file(wt, head, "primary").write_text("{broken")
     arm_landed_pr(gh, head, "c" * 40)
-    gh.fail(f"api repos/{REPO}/git/ref/heads/lz/t1", "gh: Not Found (HTTP 404)")
     original = cli.worktree.git
     advanced = git(wt, "commit-tree", f"{head}^{{tree}}", "-p", head, "-m", "newer").strip()
 
@@ -5256,7 +5238,6 @@ def test_mergify_wait_bounds_api_reads_and_retries(wt, gh, capsys, monkeypatch, 
 
     mergify_opener(open_request)
     if mode == "timeout":
-        monkeypatch.setattr(cli, "_merge_check_hint", lambda *_: "")
         monkeypatch.setattr(cli, "_wait_for_mergify", Mock(side_effect=AssertionError("polled after deadline")))
         pr = SimpleNamespace(number=7, head_sha=head, base_ref="main", state="OPEN", is_draft=False)
         monkeypatch.setattr(cli, "_pr_readiness", lambda *_, **_options: (pr, github.Readiness(False, ())))
@@ -5284,7 +5265,6 @@ def test_final_review_round_rechecks_live_pr_and_review(wt, gh, head, live, revi
     pr = make_pr(head)
     gh.respond_pr_view(pr_json(**({"headRefOid": head} | live)))
     if reviewed:
-        gh.viewer(LOGIN)
         gh.respond(reviews_key(), [rev(head if reviewed == "current" else reviewed, "primary")])
     with pytest.raises(cli.CliError, match=expected):
         cli._require_open_review_round(config.load(wt / "workflow.toml"), pr, head, "primary")
@@ -5292,7 +5272,6 @@ def test_final_review_round_rechecks_live_pr_and_review(wt, gh, head, live, revi
 
 def test_plain_readiness_measures_review_age_with_github_date(wt, gh, head, monkeypatch):
     review = rev(head, "primary") | {"submitted_at": "2026-09-23T12:00:00Z"}
-    gh.viewer(LOGIN)
     gh.respond(reviews_key(), f"HTTP/2 200 OK\nDate: Wed, 23 Sep 2026 12:00:10 GMT\n\n{json.dumps([review])}")
     monkeypatch.setattr(cli.time, "time", lambda: 1790164800 + 1200)  # host clock 20 minutes ahead
     seen = {}

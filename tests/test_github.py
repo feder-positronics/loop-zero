@@ -93,22 +93,16 @@ sys.exit(code)
     def viewer(self, *logins):
         self.respond("api graphql viewer", *({"data": {"viewer": {"login": login}}} for login in logins))
 
-    def respond_pr_list(self, *snapshots: list[dict], branch: str = "lz/t1") -> None:
-        """Arm explicit REST list and selected detail responses for successive lookups."""
-        open_pages, closed_pages, selected = [], [], []
-        for snapshot in snapshots:
-            opened = next((pr for pr in snapshot if pr.get("state", "OPEN") == "OPEN"), None)
-            chosen = opened or (snapshot[0] if snapshot else None)
-            page = [{"number": chosen["number"]}] if chosen else []
-            open_pages.append(page if opened else [])
-            if not opened:
-                closed_pages.append(page)
-            if chosen:
-                selected.append(chosen)
-        self.append(pr_list_key(branch), *open_pages)
-        if closed_pages:
-            self.append(pr_list_key(branch, "closed"), *closed_pages)
-        self.respond_pr_view(*selected, branch=branch)
+    def respond_pr_list(self, snapshot: list[dict], *, branch: str = "lz/t1") -> None:
+        """Append one REST lookup, preferring an open PR over a closed one."""
+        opened = next((pr for pr in snapshot if pr.get("state", "OPEN") == "OPEN"), None)
+        chosen = opened or (snapshot[0] if snapshot else None)
+        page = [{"number": chosen["number"]}] if chosen else []
+        self.append(pr_list_key(branch), page if opened else [])
+        if not opened:
+            self.append(pr_list_key(branch, "closed"), page)
+        if chosen:
+            self.respond_pr_view(chosen, branch=branch)
 
     def respond_pr_view(self, *responses: dict, branch: str = "lz/t1") -> None:
         for response in responses:
@@ -146,8 +140,6 @@ def pr_json(**over: object) -> dict:
 
 def rest_pr_json(data: dict, *, branch: str = "lz/t1") -> dict:
     """REST pull detail fixture corresponding to an existing GraphQL-shaped test PR."""
-    if "headRefOid" not in data:
-        return dict(data)  # preserve intentionally malformed fixtures
     mergeable = data.get("mergeable")
     return {
         "number": data.get("number", 7), "html_url": data.get("url"), "node_id": "PR_7",
@@ -704,7 +696,6 @@ def test_api_get_and_login_helpers(gh: FakeGh, monkeypatch) -> None:
     gh.respond("api repos/acme/widgets", '{"default_branch":"Łódź"}')
     assert (github.api_get("repos/acme/widgets"), gh.argv(0)) == ({"default_branch": "Łódź"}, ["api", "repos/acme/widgets", "--include"])
     assert github.login() == "Łódź"
-    github._logins.clear()
     with pytest.raises(github.GhError, match="no login"):
         github.login()
 

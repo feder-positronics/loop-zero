@@ -1,6 +1,5 @@
 """Validated consumer health settings."""
 
-import math
 import re
 import tomllib
 from dataclasses import dataclass
@@ -57,7 +56,7 @@ def string(value, path, pattern=r"[^\s\x00-\x1f\x7f]+"):
 
 def number(value, path, low, high, *, integer=False):
     types = (int,) if integer else (int, float)
-    if type(value) not in types or not low <= value <= high or not math.isfinite(value):
+    if type(value) not in types or not low <= value <= high:
         kind = "integer" if integer else "number"
         raise ValueError(f"{path} must be a {kind} between {low} and {high}")
     return value

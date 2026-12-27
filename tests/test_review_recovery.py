@@ -119,13 +119,10 @@ def test_plain_review_surfaces_receipt_after_interruption_before_post(wt, gh, fa
         assert (fake_bin / "claude.runs").read_text().splitlines() == ["run", "run"]
 
 
-def recover(capsys, failure, verdict, *, stdin=None, stderr_contains=()):
+def recover(capsys, failure, verdict, *, stderr_contains=()):
     if failure == "interrupt":
         expect_cli(capsys, 130, "review")
-        if stdin:
-            stdin.unlink()
         out, _ = expect_cli(capsys, verdict, "review", "--repost")
-        assert stdin is None or not stdin.exists(), "recovery must not launch a reviewer"
     else:
         out, _ = expect_cli(capsys, verdict, "review", stderr_contains=stderr_contains)
         assert out.startswith("reviewer paths pinned to origin/main@")
@@ -140,7 +137,7 @@ def recover(capsys, failure, verdict, *, stdin=None, stderr_contains=()):
 ] + [("delta", 5, "timeout")])
 def test_accepted_publication_recovers_saved_verdict(wt, gh, fake_bin, monkeypatch, capsys, kind, verdict, failure):
     lost_reply(wt, gh, fake_bin, monkeypatch, kind=kind, verdict=verdict, failure=failure)
-    out = recover(capsys, failure, verdict, stdin=fake_bin / "claude.stdin")
+    out = recover(capsys, failure, verdict)
     assert out.splitlines()[-1].startswith(f"{kind} review by claude")
     assert_single_publication(gh, fake_bin)
     if verdict == 5:

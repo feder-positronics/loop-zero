@@ -5,7 +5,6 @@
 # Function complexity is Ruff's C901 rule (pyproject.toml).
 # Usage: scripts/size_budget.sh [BASE]   (default: merge-base with origin/main)
 set -euo pipefail
-# Each run prints current totals and headroom against these caps.
 SRC_CAP=8281
 ROUTER_CAP=554
 ROUTER_TESTS_CAP=455
