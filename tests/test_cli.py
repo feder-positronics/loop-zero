@@ -1525,8 +1525,9 @@ cli._require_push_target = lambda *_: None
 assert cli.main(["pr"]) == 0
 wt = Path.cwd()
 head = worktree.head(wt)
-cli._delete_tracking_ref(wt, worktree.branch(wt), head)
-worktree.cleanup(wt, head)
+branch = worktree.branch(wt)
+cli._delete_tracking_ref(wt, branch, head)
+worktree.cleanup(wt, head, branch)
 """
     result = subprocess.run(
         [sys.executable, "-X", "utf8=0", "-c", program], cwd=wt,
@@ -3932,7 +3933,7 @@ def test_mergify_uses_one_deadline_for_checks_admission_and_landing(
 def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, removed, error, hint):
     arm_squash_merge(gh, head, wt, landed_snapshot(head, "d" * 40))
 
-    def fail_cleanup(path, _expected_head, **_kwargs):
+    def fail_cleanup(path, *_args, **_kwargs):
         if removed:
             shutil.rmtree(path)
         raise cli.worktree.WorktreeError(error)
@@ -3946,14 +3947,13 @@ def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, remov
 
 
 def test_cleanup_hints_name_branch_and_configured_repo_without_commands(repo, tmp_path, capsys, monkeypatch):
-    cli._cleanup(repo, SimpleNamespace(head_sha="a" * 40))
+    cli._cleanup(repo, SimpleNamespace(head_sha="a" * 40), "main")
     assert capsys.readouterr().err == "note: merged; this is the primary checkout, nothing to clean up\n" and repo.exists()
     branch, gone = "lz/fix$version", tmp_path / "gone"
     monkeypatch.setattr(cli, "_repo_root", lambda _wt: tmp_path)
-    monkeypatch.setattr(cli.worktree, "branch", lambda _wt: branch)
     monkeypatch.setattr(cli.worktree, "require_started", lambda *_: None)
     monkeypatch.setattr(cli.worktree, "cleanup", Mock(side_effect=cli.worktree.WorktreeError("cannot lock ref")))
-    cli._cleanup(gone, SimpleNamespace(head_sha="a" * 40))
+    cli._cleanup(gone, SimpleNamespace(head_sha="a" * 40), branch)
     assert capsys.readouterr().err.rstrip().endswith("delete local branch 'lz/fix$version' if it still points at the merged head")
 
     monkeypatch.setattr(cli.github, "delete_remote_branch", Mock(side_effect=cli.github.GhError(("gh", "api"), "HTTP 500")))
@@ -4281,7 +4281,7 @@ def test_overlapping_mergify_command_after_lost_reply(wt, gh, monkeypatch, accep
 
 
 @pytest.mark.parametrize("outcome,evidence", [
-    ("merged", "open open landed"), ("ejected", "open open open"), ("landed-on-ejection", "open open landed"),
+    ("switched", "open open landed"), ("merged", "open open landed"), ("ejected", "open open open"), ("landed-on-ejection", "open open landed"),
     ("head-changed-early", "moved-open moved-landed"), ("head-changed-late", "open moved-landed"),
     ("closed-then-merged", "open closed landed"), ("still-closed", "open closed closed"),
     ("retargeted-in-queue", "open retargeted"), ("retargeted-after-write", "wrong-base-landing"),
@@ -4296,9 +4296,9 @@ def test_merge_wait_preserves_reviewed_head_and_cleans_only_landed_work(wt, gh, 
     arm_squash_merge(gh, head, wt, *(snapshots[state] for state in evidence.split()))
     ejected = outcome in {"ejected", "landed-on-ejection"}
     gh.respond("api graphql", threads_json(), native_queue(True, head), native_queue(not ejected, head))
-    clock = poll_clock(monkeypatch, jitter=1.0)
-    wait = 0 if ejected else 60
-    code, out, err = run(capsys, "merge", f"--wait={wait}")
+    switch = (lambda: git(wt, "switch", "-c", "lz/other")) if outcome == "switched" else None
+    clock = poll_clock(monkeypatch, jitter=1.0, after_sleep=switch)
+    code, out, err = run(capsys, "merge", "--wait=0" if ejected else "--wait=60")
     if outcome in {"closed-then-merged", "still-closed"}:
         assert clock.sleeps == [30]
     if outcome.startswith("head-changed"):
@@ -4307,6 +4307,9 @@ def test_merge_wait_preserves_reviewed_head_and_cleans_only_landed_work(wt, gh, 
     elif outcome.startswith("retargeted"):
         assert code == 1 and "retargeted to release" in err and "rerun" in err and wt.exists()
         assert not any("/git/ref/heads/" in " ".join(call["argv"]) for call in gh.calls)
+    elif outcome == "switched":
+        assert wt.exists() and git(wt, "rev-parse", "refs/heads/lz/other").strip() == head
+        assert code == 0 and "local branch changed" in err
     elif outcome == "still-closed":
         assert code == 1 and "closed without a verified merge" in err and wt.exists()
     elif ejected:
@@ -5032,7 +5035,7 @@ def test_cleanup_preserves_local_work(wt, repo, case, capsys, monkeypatch):
         git(wt, "commit", "--allow-empty", "-m", "local after merge")
     if case == "after-head-read":
         monkeypatch.setattr(cli.worktree, "head", lambda _wt: pr.head_sha)
-    cli._cleanup(wt, pr)
+    cli._cleanup(wt, pr, "lz/t1")
     assert wt.exists() and git(wt, "branch", "--list", "lz/t1")
     if case in {"dirty", "ignored"}:
         assert all(path.read_text() == text for path, text in local_data.items())

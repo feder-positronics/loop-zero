@@ -411,23 +411,30 @@ class TestRealSandbox:
         _save_report(git_repo, sandbox.run_checks(cfg, git_repo))
         assert [r.exit_code for r in sandbox.run_checks(cfg, git_repo).results] == [0, 0, 0, 1]
 
-    @pytest.mark.parametrize("mode", ["shared", "checkpoint", "independent"])
+    @pytest.mark.parametrize("mode", ["shared", "checkpoint", "independent", "resume"])
     def test_changed_later_input_preserves_scratch_dependencies(self, git_repo, fetched_base, cache_check, mode):
         commit_file(git_repo, "consumer.txt", "old\n", "Add consumer input")
         independent = mode == "independent"
         first = "cat README.md" if independent else "echo generated > .venv/generated"
         later = "cat consumer.txt" if independent else "test -s .venv/generated && cat consumer.txt"
         paths = (":(scratch-independent)", "README.md") if independent else ("README.md",)
-        config = make_config(checks=(first, later), scratch=(".venv",), inputs={first: paths, later: ("consumer.txt",)})
+        lead = ("cat .gitignore",) if mode == "resume" else ()
+        inputs = {first: paths, later: ("consumer.txt", "extra"), "cat .gitignore": (".gitignore",)}
+        if lead:
+            commit_file(git_repo, ".gitignore", "extra\n", "Ignore local input")
+        config = make_config(checks=(*lead, first, later), scratch=(".venv",), inputs=inputs)
         initial = cache_check(config, verify_reuse=True)
-        commit_file(git_repo, "consumer.txt", "new\n", "Update consumer input")
-
-        if mode == "checkpoint":
+        if lead:
+            commit_file(git_repo, ".gitignore", "extra\nother\n", "Change lead")
             interrupt_after_checkpoint(git_repo, config)
-
-        report = cache_check(config)
-        assert report.results[0].reused_from == (initial.head if independent else None)
-        assert report.results[1].reused_from is None and report.results[1].tail.strip() == "new"
+            (git_repo / "extra").touch()
+        else:
+            commit_file(git_repo, "consumer.txt", "new\n", "Update consumer input")
+            if mode == "checkpoint":
+                interrupt_after_checkpoint(git_repo, config)
+        producer, consumer = cache_check(config).results[-2:]
+        assert producer.reused_from == (initial.head if independent else None)
+        assert consumer.reused_from is None and consumer.tail.strip() == ("old" if lead else "new")
         cli._require_receipt(git_repo, config, git(git_repo, "rev-parse", "HEAD").strip())
 
     @pytest.mark.parametrize("layout,visible", [
