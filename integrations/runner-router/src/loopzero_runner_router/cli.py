@@ -41,10 +41,7 @@ def _set(args: argparse.Namespace, lane: Lane, variables: Variables, issue: int 
 
 
 def _labels(plugins, lane: Lane, backend: str) -> list[str]:
-    if backend in BUILTIN_BACKENDS:
-        return config_labels(lane, backend)
-    found = list(plugins.select(name=backend))
-    if not found:
+    if backend in BUILTIN_BACKENDS or not (found := list(plugins.select(name=backend))):
         return config_labels(lane, backend)
     if len(found) > 1:
         raise ValueError(f"several installed plugins register backend {backend!r}")

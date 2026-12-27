@@ -73,8 +73,6 @@ def test_claude_missing_effort_retains_launch_flags_through_chunks(fake_bin, tmp
 
 @pytest.mark.parametrize("configured", [None, {}, "forged", {"model": "other", "effort": "medium"}])
 def test_malformed_or_inconsistent_launch_configuration_holds(configured):
-    from tests.test_runners import _native_codex_result
-
     native = _native_codex_result("a" * 40)
     raw = json.loads(native.raw)
     raw["configured_settings"] = configured

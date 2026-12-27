@@ -23,7 +23,7 @@ PUBLISHER = ("example-review[bot]",)
 
 
 def envelope(row):
-    return json.loads(row["_raw"] if "_raw" in row else row["body"].split("```")[1].strip())
+    return json.loads(row["body"].split("```")[1].strip())
 
 
 def result(row):
@@ -41,8 +41,6 @@ def result(row):
         "session_ids": [raw["session_id"]],
         "token_usage": raw["token_usage"],
     }
-    if "review_context" in raw:
-        provenance["requested_settings"] = [raw["review_context"]["requested"]]
     return dataclasses.replace(parsed, provenance=provenance)
 
 
@@ -97,7 +95,7 @@ def test_legacy_startup_never_publishes(wt, gh, fake_bin, capsys, row, repost):
     "mode", ["clean", "quoted", "path", "version", "after_tool", "unrelated_error", "quoted_error", "projected_quote"]
 )
 def test_only_structured_fatal_host_event_is_rejected(fake_bin, tmp_path, mode):
-    row = copy.deepcopy(RECEIPTS[0])
+    row = RECEIPTS[0]
     raw = envelope(row)
     fatal = raw["events"][1]
     if mode == "quoted":

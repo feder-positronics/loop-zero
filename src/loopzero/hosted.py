@@ -154,8 +154,6 @@ def _publication_snapshot(
 
 
 def _mark_refresh_failed(repo: str, head: str, exc: Exception | Terminated) -> None:
-    if isinstance(exc, github.StatusLimitReached):
-        return
     with suppress(Exception):
         if isinstance(exc, Terminated):
             timeout = 2.0
