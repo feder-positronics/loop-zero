@@ -69,19 +69,27 @@ confirm as a blocker.
 
 ### Long-running jobs
 
-Start a transient user service. Use a unique unit name and fresh absolute paths
+When waiting immediately, launch a transient user service with `--wait`. The client
+returns on service completion. Use a unique unit name and fresh absolute paths
 for `LOG` and `LOG.exit` each run. Jobs detached with `setsid` or `nohup` die at
 settle or retirement.
 
 ```sh
-systemd-run --user --unit=NAME --working-directory="$PWD" \
-  --property=RuntimeMaxSec=LIMIT --collect bash -c 'CMD >LOG 2>&1; echo $? >LOG.exit'
+systemd-run --user --wait --unit=NAME --working-directory="$PWD" \
+  --property=RuntimeMaxSec=LIMIT --collect bash -c '
+    ( CMD ) >LOG 2>&1
+    code=$?
+    echo "$code" >LOG.exit || exit 1
+    exit "$code"'
 ```
 
 The unit starts with the user manager's environment. Pass needed variables with
 `--setenv=NAME=VALUE` or use absolute tool paths.
 
-Wait for the exit file or for the unit to stop:
+Give the blocking call enough time for the service deadline. For concurrent work,
+omit `--wait` and continue after launch. After a detached launch or client
+disconnect, reconnect to the original job by waiting for its exit file or for
+the unit to stop. Never start a second copy to recover the result.
 
 ```sh
 until test -f LOG.exit || ! systemctl --user is-active --quiet NAME; do sleep 30; done
