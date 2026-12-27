@@ -24,12 +24,30 @@ CORE_DOCS_CAP=1500
 DELEGATION_DOC_CAP=660
 base=${1:-$(git merge-base HEAD origin/main)}
 count_base() {
-  local path=$1 ext=$2 exclude=$3 file
+  local path=$1 ext=$2 exclude=$3 row metadata
+  # Only send object IDs, so tabs and newlines in filenames never enter the batch.
   git -c core.quotepath=off ls-tree -rz "$base" -- "$path" \
-    | { grep -z '^100' | grep -z "$ext" | grep -zv "$exclude" || true; } \
-    | while IFS= read -r -d '' file; do printf '%s\0' "$base:${file#*$'\t'}"; done \
-    | xargs -0 -r bash -e -o pipefail -c 'for blob; do git show "$blob" | awk "END {print NR}"; done' _ \
-    | awk '{total += $1} END {print total + 0}'
+    | while IFS= read -r -d '' row; do
+        if [[ $row == 100* && $row =~ $ext && ! $row =~ $exclude ]]; then
+          metadata=${row%%$'\t'*}
+          printf '%s\n' "${metadata##* }"
+        fi
+      done \
+    | git cat-file --batch='%(objectsize)' \
+    | LC_ALL=C awk '
+        # A decimal byte count, then exactly that many bytes and one extra LF.
+        !left {
+          if ($0 !~ /^[0-9]+$/) exit 1
+          left = $0 + 1
+          next
+        }
+        {
+          left -= length($0) + 1
+          if (left < 0) exit 1
+          if (left || length($0)) total++
+        }
+        END { if (left) exit 1; print total + 0 }
+      '
 }
 # The candidate is the working tree, so uncommitted and new files count too.
 count_tree() {
