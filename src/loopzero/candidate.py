@@ -11,6 +11,7 @@ import base64
 import contextlib
 import os
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -42,16 +43,10 @@ _TREE_BYTES = 256 * 1024 * 1024
 _TREE_OUTPUT = 8 * 1024 * 1024
 _TREE_OBJECTS = 100_000
 _TREE_DEPTH = 200
-# Apply the limit in a child interpreter before replacing it with Git.
+_PRLIMIT = sys.platform == "linux" and os.access("/usr/bin/prlimit", os.X_OK)
 _LIMITED_GIT = """\
-import os
-import resource
-import sys
-
+import os, resource, sys
 limit = int(sys.argv[1])
-soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
-if soft != resource.RLIM_INFINITY:
-    limit = min(limit, soft)
 resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
 os.execvp("git", sys.argv[2:])
 """
@@ -327,9 +322,13 @@ def fetched_git(repo: str, heads: list[str]) -> Iterator[Callable[..., str]]:
         def run(*args: str, command_env: dict[str, str] = env, preserve_newlines: bool = False,
                 merge_conflict_status: bool = False) -> str:
             with (root / "output").open("w+b") as output:
+                soft, _ = resource.getrlimit(resource.RLIMIT_FSIZE)
+                limit = _TREE_BYTES if soft == resource.RLIM_INFINITY else min(soft, _TREE_BYTES)
+                # prlimit itself can exit 1, which merge-tree uses to report a conflict.
+                launcher = (["/usr/bin/prlimit", f"--fsize={limit}:{limit}", "--"] if _PRLIMIT and not merge_conflict_status
+                            else [sys.executable, "-I", "-S", "-c", _LIMITED_GIT, str(limit)])
                 process = subprocess.Popen(
-                    [sys.executable, "-I", "-S", "-c", _LIMITED_GIT, str(_TREE_BYTES),
-                     "git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0",
+                    [*launcher, "git", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0",
                      "-c", "maintenance.auto=false", *args],
                     cwd=root, env=command_env, stdin=subprocess.DEVNULL, stdout=output,
                     stderr=output if args[0] == "fetch" else subprocess.DEVNULL, start_new_session=True,
