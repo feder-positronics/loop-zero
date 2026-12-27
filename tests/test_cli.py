@@ -3933,7 +3933,7 @@ def test_mergify_uses_one_deadline_for_checks_admission_and_landing(
 def test_merge_warns_when_cleanup_fails(wt, gh, capsys, monkeypatch, head, removed, error, hint):
     arm_squash_merge(gh, head, wt, landed_snapshot(head, "d" * 40))
 
-    def fail_cleanup(path, _expected_head, **_kwargs):
+    def fail_cleanup(path, *_args, **_kwargs):
         if removed:
             shutil.rmtree(path)
         raise cli.worktree.WorktreeError(error)
