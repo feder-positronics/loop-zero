@@ -26,13 +26,12 @@ own delivery state; `.loopzero/` holds task text and local receipts.
    content fingerprints, overlapping live text stays and current task text
    becomes the comparison baseline. Sync preserves live Validation and Review,
    and `check` refreshes only its checks block. Drafts need no approving review.
-4. `loopzero review` requires an exact-head check receipt before launching a
-   native review and posting its inline findings to GitHub. A failed receipt
-   matching the trusted plan requires green required hosted checks on that head,
-   excluding the review eligibility status; at least one such check must be configured. On a draft, review also accepts
-   skipped checks and checks missing from an uncapped listing. The
-   [owner queue route](#blockers)
-   still governs queue admission.
+4. `loopzero review` runs a native review of the exact pushed head and posts its
+   inline findings to GitHub. Start it once focused tests pass, without waiting
+   for that head's `loopzero check` to start or finish. Fix a known check
+   failure first, since each verdict uses review budget. If the review requests
+   changes, cancel that head's unfinished check before committing the fix.
+   `ready` and `merge` still require the passing receipt on the final head.
    Blocking findings without commentable lines go in the review body and need
    a reviewed fix. Approval exits 0. Follow the [review budget](#review-budget).
 5. `loopzero ready --wait` takes the PR out of draft and exits 0 once readiness

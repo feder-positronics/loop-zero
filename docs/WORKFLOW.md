@@ -11,11 +11,14 @@ flowchart TD
     A["Start a task<br/><sub>loopzero start my-task</sub>"] --> B["Make the change and commit it"]
     B --> E["Open a draft pull request<br/><sub>loopzero pr</sub>"]
     E --> C["Run checks in a sandbox<br/><sub>loopzero check</sub>"]
+    E --> F["Get a review of the exact version<br/><sub>loopzero review</sub>"]
     C -->|checks fail| D["Fix, commit and push<br/><sub>loopzero pr</sub>"]
     D --> C
-    C -->|checks pass| F["Get a review of the exact version<br/><sub>loopzero review</sub>"]
-    F -->|changes requested, review budget left| G["Fix the findings, commit and push"]
+    D --> F
+    C -->|checks pass| H
+    F -->|changes requested, review budget left| G["Cancel the unfinished check, fix the findings, commit and push"]
     G --> C
+    G --> F
     F -->|changes requested with review budget spent| R["Resolve or reject findings with reasons<br/>or open a replacement PR<br/>under the contract's Review budget"]
     R -->|current head still has eligible review coverage| H
     F -->|approved| H["Take the PR out of draft and check readiness<br/><sub>loopzero ready --wait</sub>"]
