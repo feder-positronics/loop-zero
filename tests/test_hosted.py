@@ -142,6 +142,7 @@ def check_source(publisher, states, *, exit_code=0, error=None, match=None, manu
     ("revoked", "", "pending"), ("absent", "important", "failure"),
     ("absent", "conflict", "failure"), ("COMMENTED", "important", "failure"),
     ("APPROVED", "unknown", "pending"), ("APPROVED", "settles", "success"),
+    ("APPROVED", "base moves", "success"), ("APPROVED", "base moves, unknown", "pending"),
 ])
 def test_source_publication_is_bound_to_live_review(publisher, monkeypatch, case, blocker, status):
     monkeypatch.setenv("GITHUB_REPOSITORY", REPO.upper())
@@ -158,18 +159,23 @@ def test_source_publication_is_bound_to_live_review(publisher, monkeypatch, case
         initial = pr_json(mergeable="CONFLICTING" if blocker == "conflict" else "UNKNOWN")
         snapshots = [initial, pr_json()] if blocker == "settles" else [initial]
         publisher.respond(PR_DETAIL, *(fixtures.rest_pr_json(pr) for pr in snapshots))
+    if blocker.startswith("base moves"):  # Known at first, unknown again at the read before publication.
+        unknown = [pr_json(mergeable="UNKNOWN")]
+        publisher.respond(PR_DETAIL, *(fixtures.rest_pr_json(pr) for pr in (
+            [pr_json(), *unknown] if blocker.endswith("unknown") else [pr_json(), *unknown * 2, pr_json()])))
     if blocker == "important":
         publisher.respond("api graphql", threads_json(fixtures.thread(fixtures.marker("important") + "\nFinding",
                                                                          author="trusted-publisher")))
     statuses = check_source(publisher, ["pending", status])
     assert all(s["context"] == "Loop-zero Eligibility" for s in statuses)
-    assert delays == {"unknown": [2, 4, 8], "settles": [2]}.get(blocker, [])
+    assert delays == {"unknown": [2, 4, 8], "settles": [2], "base moves": [2, 4],
+                      "base moves, unknown": [2, 4, 8]}.get(blocker, [])
     if status == "success":
-        assert sum(c["argv"][1] != "graphql" for c in publisher.calls) <= 5 + int(blocker == "settles")
+        assert sum(c["argv"][1] != "graphql" for c in publisher.calls) <= 5 + len(delays)
     if blocker == "conflict":
         assert github.MISSING_REVIEW_REASON in statuses[-1]["description"]
     elif status == "pending":
-        assert statuses[-1]["description"] == (github.MERGEABILITY_PENDING if blocker == "unknown"
+        assert statuses[-1]["description"] == (github.MERGEABILITY_PENDING if blocker.endswith("unknown")
                                                else "Awaiting trusted review of current source head")
 
 
@@ -177,7 +183,8 @@ def test_source_publication_is_bound_to_live_review(publisher, monkeypatch, case
     ({"headRefOid": "b" * 40}, "source changed during eligibility refresh"),
     ({"mergeable": "UNKNOWN"}, github.MERGEABILITY_PENDING),
 ])
-def test_live_eligibility_rejects_changes_during_refresh(publisher, change, reason):
+def test_live_eligibility_rejects_changes_during_refresh(publisher, monkeypatch, change, reason):
+    monkeypatch.setattr(hosted.eligibility, "sleep", lambda _delay: None)
     publisher.respond(PR_DETAIL, fixtures.rest_pr_json(pr_json()),
                       fixtures.rest_pr_json(pr_json(**change)))
     publisher.respond(REVIEWS_GET, [approval()])
