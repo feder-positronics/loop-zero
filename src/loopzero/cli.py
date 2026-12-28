@@ -959,16 +959,6 @@ def _review_locked(args: argparse.Namespace, wt: Path, config: Config) -> int:  
     else:
         if args.model is None and args.effort is None and _has_recoverable_review(wt, config, head, kind, reviewed, publication_context):
             raise CliError(f"saved {kind} review for {head[:12]}; run `loopzero review --repost`")
-        if problem := _check_report_problem(wt, report := _load_report(wt), config, head, require_pass=False):
-            raise CliError(problem)
-        if not report.ok:
-            required = tuple(name for name in config.required_ci if name != eligibility.CONTEXT)
-            checks, _, _, capped = github._check_signals(config.repo, head, required_ci=required) if required else ({}, (), (), False)
-            allowed = {"success", "skipped", "missing"} if pr.is_draft else {"success"}
-            blocked = [f"{name} ({state})" for name in sorted(required)
-                       if (state := checks.get(name, "capped" if capped else "missing")) not in allowed]
-            if blocked or not required:
-                raise CliError(f"hosted checks must pass on this head or rerun `loopzero check`: {', '.join(blocked) or 'no required hosted checks before review'}")
         result = _run_review(wt, config, head, kind, reviewed, args.model, args.effort,
                              number=pr.number, publisher=publisher, runtime_source=runtime_source)
         final_head, final_dirty = worktree.head(wt), worktree.is_dirty(wt)

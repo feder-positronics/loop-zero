@@ -139,13 +139,9 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    automatic tag following. A new draft starts with task prose.
    The body patch, including saved evidence on a new draft, requires an open PR at the
    captured commit and configured target.
-4. `review` requires a matching check receipt before launching a native review
-   of the exact authored SHA. A failed receipt requires green required hosted
-   checks on that SHA, excluding the review eligibility status that depends on
-   the review itself; at least one such hosted check must be configured. On drafts, review also accepts skipped checks and checks
-   missing from an uncapped listing. The failed receipt must match a check
-   prefix, preparation or preflight failure from the trusted plan.
-   The owner queue route still governs queue admission.
+4. `review` launches a native review of the exact authored SHA. It does not read
+   the check receipt, so it can run while that SHA's check is queued or running;
+   readiness and merge require the passing receipt.
    Reposting saved output can recover publication
    without launching a new review. The contract's
    [review budget](../core/CONTRACT.md#review-budget) owns contributor exclusion

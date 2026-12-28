@@ -1615,45 +1615,13 @@ def test_review_context_mismatch_names_the_recovery(wt, gh, capsys, head, monkey
     assert not any(posted(call) for call in gh.calls)
 
 
-@pytest.mark.parametrize(("local_exit", "hosted", "draft", "expected"), [
-    (None, "success", True, 1), (1, "failure", True, 1), (1, None, False, 1),
-    (1, "pending", True, 1), (1, None, True, 0), (1, "skipped", True, 0),
-])
-def test_review_check_gate(wt, gh, fake_bin, capsys, local_exit, hosted, draft, expected):
-    head = prepare_review(wt, gh, fake_bin, receipt=False, draft=draft)
-    arm_readiness(gh, head, wt, conclusion=hosted, local_exit=local_exit)
-    expect_cli(capsys, expected, "review", stderr_contains=("loopzero check",) if expected else ())
-    assert (fake_bin / "claude.stdin").exists() == (expected == 0)
-    assert [json.loads(call["--input"])["commit_id"] for call in gh.calls if posted(call)] == ([] if expected else [head])
-
-
-@pytest.mark.parametrize("failure", ["check", "preflight", "preparation", "other plan"])
-def test_review_uses_hosted_checks_with_valid_failed_receipt(wt, gh, fake_bin, fake_tool, capsys, failure):
-    stages = {"preflight": "scripts/gate.py", "preparation": "uv run --group dev pytest -q"}
-    workflow = WORKFLOW.replace('["checks"]', '["checks", "Loop-zero Eligibility"]')
-    publish_workflow(wt, workflow.replace("test -f README.md", stages.get(failure, "test -f README.md")))
-    if failure == "preparation":
-        commit_file(wt, "pyproject.toml", '[project]\nname = "fixture"\nversion = "0"\n', "add project")
-        fake_tool("uv", "exit 1")
-    elif failure == "check":
-        (wt / "README.md").unlink()
-        git(wt, "commit", "-qam", "remove check input")
+@pytest.mark.parametrize("local_exit", [None, 1])
+def test_review_posts_while_the_check_is_unfinished_or_failed(wt, gh, fake_bin, capsys, local_exit):
     head = prepare_review(wt, gh, fake_bin, receipt=False)
-    arm_readiness(gh, head, wt, local_exit=None)
-    if failure == "check":
-        arm_check_runs(gh, head, [check_run(conclusion, id=suite, check_suite={"id": suite})
-                                  for suite, conclusion in [(1, "failure"), (2, "success")]])
-        arm_workflow_runs(gh, head, *({"head_sha": head, "check_suite_id": suite, "workflow_id": 7} for suite in (1, 2)))
-    if failure == "other plan":
-        config = cli.config_mod.load_trusted(wt)
-        stage = CheckResult("echo obsolete", 1, 0.1, "")
-        cli._save_report(wt, CheckReport(head, False, (stage,), cli.sandbox.settings_fingerprint(config)))
-        expect_cli(capsys, 1, "review", stderr_contains=("plan differs",))
-        assert not any(posted(call) for call in gh.calls)
-    else:
-        expect_cli(capsys, 1, "check")
+    arm_readiness(gh, head, wt, conclusion="failure", local_exit=local_exit)
+    with cli.worktree.lock_local_state(wt):  # held by `loopzero check` for its whole run
         expect_cli(capsys, 0, "review")
-        assert posted_review(gh)["commit_id"] == head
+    assert posted_review(gh)["commit_id"] == head
 
 
 def prepare_review(wt: Path, gh: FakeGh, fake_bin: Path, *, payload=APPROVE, post_id=1, **options) -> str:
