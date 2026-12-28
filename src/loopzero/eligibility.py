@@ -216,6 +216,15 @@ def source_snapshot(repo: str, number: int, head: str, pr: github.PR | None = No
     return pr
 
 
+def final_snapshot(repo: str, snapshot: github.PR) -> github.PR:
+    """Reread before publishing. A base push can make known mergeability unknown again, and nothing
+    refreshes a pending verdict afterwards, so poll unless the first read already ran out of retries."""
+    current = github.pr_view(repo, snapshot.number)
+    if snapshot.mergeable == "UNKNOWN":
+        return current
+    return source_snapshot(repo, snapshot.number, snapshot.head_sha, current)
+
+
 def evaluate(repo: str, number: int, head: str, base: str,
              publishers: tuple[str, ...], *, snapshot: github.PR | None = None) -> github.Readiness:
     """Evaluate live review evidence. Callers supplying a snapshot own the final source check."""
@@ -231,7 +240,7 @@ def evaluate(repo: str, number: int, head: str, base: str,
     result = github.readiness(repo, pr, base, (), head if review else None, allow_behind=True,
                               ancestor_review=review is not None and review["commit_id"] != head,
                               review_blocker=body_blocker(review), publishers=publishers)
-    return _confirm_source(pr, github.pr_view(repo, number), result) if snapshot is None else result
+    return _confirm_source(pr, final_snapshot(repo, pr), result) if snapshot is None else result
 
 
 def _confirm_source(pr: github.PR, current: github.PR, result: github.Readiness) -> github.Readiness:
@@ -306,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         snapshot = source_snapshot(cfg.repo, args.pr, args.head) if pending is not None else None
         result = evaluate(cfg.repo, args.pr, args.head, cfg.base_branch, cfg.review_publishers, snapshot=snapshot)
         if snapshot is not None and pending is not None:
-            current = github.pr_view(cfg.repo, args.pr)
+            current = final_snapshot(cfg.repo, snapshot)
             if current.state == "MERGED" and current.head_sha == snapshot.head_sha == args.head:
                 code = restore_landed(cfg.repo, args.head, pending.get("id") or 0)
                 print("source landed during eligibility refresh")

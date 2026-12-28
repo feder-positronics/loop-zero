@@ -142,7 +142,7 @@ def _run(cfg: Config) -> int:
 def _publication_snapshot(
     repo: str, number: int, head: str, snapshot: github.PR | None,
 ) -> github.PR | None:
-    current = github.pr_view(repo, number)
+    current = eligibility.final_snapshot(repo, snapshot) if snapshot else github.pr_view(repo, number)
     if current.head_sha != head:
         raise LoopZeroError("head changed before publication; refresh eligibility")
     if snapshot is not None:
