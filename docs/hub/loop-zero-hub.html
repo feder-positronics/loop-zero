@@ -1157,7 +1157,7 @@
           what: 'Without waiting for the local check, runs one native Claude or Codex review from another model family by default, and posts inline findings.',
           command: 'loopzero review',
           evidence: 'Published GitHub review, inline finding threads, and Review summary section.',
-          failure: 'Exit 5 (changes requested) → cancel the unfinished check, batch all fixes, commit, re-check, run delta review. Exit 4 (no reviewer) → restore a configured reviewer.'
+          failure: 'Exit 5 (changes requested) → cancel the unfinished check, batch all fixes, commit, push, then run the full check and the delta review in parallel. Exit 4 (no reviewer) → restore a configured reviewer.'
         },
         {
           id: 5, cmd: 'ready', short: 'Readiness',
