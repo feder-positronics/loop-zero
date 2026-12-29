@@ -15,13 +15,14 @@ flowchart TD
     C -->|checks fail| D["Fix, commit and push<br/><sub>loopzero pr</sub>"]
     D --> C
     D --> F
-    C -->|checks pass| H
+    C -->|checks pass| J["Passing check AND eligible review for the same head"]
     F -->|changes requested, review budget left| G["Cancel the unfinished check, fix the findings, commit and push"]
     G --> C
     G --> F
     F -->|changes requested with review budget spent| R["Resolve or reject findings with reasons<br/>or open a replacement PR<br/>under the contract's Review budget"]
-    R -->|current head still has eligible review coverage| H
-    F -->|approved| H["Take the PR out of draft and check readiness<br/><sub>loopzero ready --wait</sub>"]
+    R -->|current head still has eligible review coverage| J
+    F -->|approved| J
+    J --> H["Take the PR out of draft and check readiness<br/><sub>loopzero ready --wait</sub>"]
     H -->|review coverage lost and budget allows another review| F
     H -->|ready| I["Merge or wait for the queue<br/><sub>loopzero merge --wait</sub>"]
     I -->|landed| K["Verify landing and clean up branch and worktree"]

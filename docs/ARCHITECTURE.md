@@ -139,9 +139,10 @@ loading the delivery [commands](../src/loopzero/cli.py), which implement the con
    automatic tag following. A new draft starts with task prose.
    The body patch, including saved evidence on a new draft, requires an open PR at the
    captured commit and configured target.
-4. `review` launches a native review of the exact authored SHA. It does not read
-   the check receipt, so it can run while that SHA's check is queued or running;
-   readiness and merge require the passing receipt.
+4. `review` launches a native review of the exact authored SHA. Launching and
+   posting the review need no check receipt. After posting, the optional
+   Validation refresh reads the receipt. Readiness and merge require a passing
+   receipt for that SHA.
    Reposting saved output can recover publication
    without launching a new review. The contract's
    [review budget](../core/CONTRACT.md#review-budget) owns contributor exclusion

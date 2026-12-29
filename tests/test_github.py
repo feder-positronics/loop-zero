@@ -123,13 +123,6 @@ sys.exit(code)
         return self.calls[index]["argv"]
 
 
-@pytest.fixture
-def gh(fake_bin: Path, tmp_path: Path, monkeypatch) -> FakeGh:
-    fake = FakeGh(fake_bin, tmp_path)
-    fake.replay_in_process(monkeypatch)
-    return fake
-
-
 def pr_json(**over: object) -> dict:
     return {
         "number": 7, "url": f"https://github.com/{REPO}/pull/7", "headRefOid": HEAD,
