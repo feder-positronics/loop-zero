@@ -37,9 +37,8 @@ Keep receipts, evidence, review artifacts and handoffs on the PR, issue or named
 reserve `/tmp` for running-command logs, builds and browser runs. Use `loopzero start`
 from an existing clone for new task worktrees and keep its task-file ownership marker.
 After verified merge or PR closure, run the contract's merge command to finish cleanup.
-At task finish, leave leftover
-worktrees and generated files to the [retention job](../../../docs/DELEGATION.md#leftover-cleanup) named in host
-or repository instructions; with no named job or unverified conditions, preserve them and report cleanup to the owner.
+At task finish, leave leftover worktrees and generated files to the [retention job](../../../docs/DELEGATION.md#leftover-cleanup)
+named in host or repository instructions; with no named job or unverified conditions, preserve them and report cleanup to the owner.
 For confirmed-abandoned tasks outside its scope, give the owner the [manual procedure](../../../SETUP.md#removing-an-abandoned-task-worktree).
 
 Finish planned tests, docs and generated files before primary review.
@@ -47,15 +46,12 @@ Before marking ready, run the [`refine-code`](../refine-code/SKILL.md) skill on 
 Apply the contract's [delivery steps](../../CONTRACT.md#the-six-steps) and
 [review budget](../../CONTRACT.md#review-budget) to every pushed head.
 Push with `loopzero pr`, then run `loopzero check` and, once focused tests pass,
-`loopzero review` as two parallel jobs. Never chain the review after the check in
-one script. If the review requests changes, cancel that head's unfinished check.
-Mark the PR ready after both pass.
-Keep review suggestions within scope.
+`loopzero review` as parallel jobs, never chained. If the review requests changes,
+cancel that head's unfinished check. Keep review suggestions within scope.
 Rebase onto `origin/<base>` only for new, unreviewed work before the first
 draft push and check (`[repo].base`, default `main`). After review, merge
 `origin/<base>` into the reviewed tip if a base update is needed. Keep unrelated
-base updates out of a pending delta.
-For a stack, follow [stacked delivery](../../../docs/DELEGATION.md#stacked-delivery).
+base updates out of a pending delta. For a stack, follow [stacked delivery](../../../docs/DELEGATION.md#stacked-delivery).
 
 Never bypass the sandbox, change the check list or enable `[checks].network` to pass checks.
 Report base failures without working around them.
