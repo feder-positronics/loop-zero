@@ -30,6 +30,8 @@ and send evidence and any follow-up privately to the requester.
 
 Before requesting a delta, compare the full repair with the last reviewed head. Identify affected callers and guarantees for each repaired behavior. Follow
 [write-tests](../write-tests/SKILL.md) for regression proof. Apply [security-review](../security-review/SKILL.md)
-to changed trust boundaries. Record the evidence with the repair, run the
-existing checks and follow the contract's [review budget](../../CONTRACT.md#review-budget)
-through delivery or handoff of remaining acceptance.
+to changed trust boundaries. Record the evidence with the repair. Once focused
+tests pass, push the repair and start the delta review in parallel with the full
+check, as the contract's [step 4](../../CONTRACT.md#the-six-steps) describes. Follow the
+[review budget](../../CONTRACT.md#review-budget) through delivery or handoff of
+remaining acceptance.

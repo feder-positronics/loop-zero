@@ -46,6 +46,10 @@ Finish planned tests, docs and generated files before primary review.
 Before marking ready, run the [`refine-code`](../refine-code/SKILL.md) skill on your own diff.
 Apply the contract's [delivery steps](../../CONTRACT.md#the-six-steps) and
 [review budget](../../CONTRACT.md#review-budget) to every pushed head.
+Push with `loopzero pr`, then run `loopzero check` and, once focused tests pass,
+`loopzero review` as two parallel jobs. Never chain the review after the check in
+one script. If the review requests changes, cancel that head's unfinished check.
+Mark the PR ready after both pass.
 Keep review suggestions within scope.
 Rebase onto `origin/<base>` only for new, unreviewed work before the first
 draft push and check (`[repo].base`, default `main`). After review, merge
