@@ -16,7 +16,7 @@ from loopzero.candidate import CandidateError, CandidateRaceError
 from tests import test_github as fixtures
 from tests.conftest import git, review_summary
 from tests import test_candidate as candidates
-from tests.test_github import HEAD, PR_DETAIL, REPO, REVIEWS_KEY, gh as gh, pr_json, threads_json
+from tests.test_github import HEAD, PR_DETAIL, REPO, REVIEWS_KEY, pr_json, threads_json
 
 REVIEWS_GET = f"{REVIEWS_KEY} --method GET"
 POST_STATUS = f"api repos/{REPO}/statuses/{HEAD}"

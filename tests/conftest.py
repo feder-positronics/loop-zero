@@ -87,6 +87,15 @@ def git_repo(tmp_path: Path, git_repo_seed: Path) -> Path:
 
 
 @pytest.fixture
+def gh(fake_bin: Path, tmp_path: Path, monkeypatch):
+    from tests.test_github import FakeGh
+
+    fake = FakeGh(fake_bin, tmp_path)
+    fake.replay_in_process(monkeypatch)
+    return fake
+
+
+@pytest.fixture
 def fake_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A directory prepended to PATH; drop executable scripts here to shadow tools."""
     directory = tmp_path / "bin"

@@ -140,13 +140,11 @@ def repo(git_seed: Path, tmp_path: Path, fake_tool, monkeypatch, request: pytest
 
 
 @pytest.fixture
-def gh(fake_bin: Path, tmp_path: Path, monkeypatch) -> FakeGh:
-    fake = FakeGh(fake_bin, tmp_path)
-    fake.replay_in_process(monkeypatch)
-    fake.respond(branch_history_key(), [])
-    fake.viewer(LOGIN)
-    fake.respond(FILES_KEY, [{"filename": "feature.py", "patch": "@@ -0,0 +1 @@\n+print('hi')"}])
-    return fake
+def gh(gh: FakeGh) -> FakeGh:
+    gh.respond(branch_history_key(), [])
+    gh.viewer(LOGIN)
+    gh.respond(FILES_KEY, [{"filename": "feature.py", "patch": "@@ -0,0 +1 @@\n+print('hi')"}])
+    return gh
 
 
 @pytest.mark.parametrize("link_error", [errno.EOPNOTSUPP, errno.EPERM, errno.EEXIST])

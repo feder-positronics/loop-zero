@@ -24,3 +24,12 @@ max_ratio = 4
 source = "integrations/wait-register/src/loopzero_wait_register"
 test = "integrations/wait-register/tests/test_{name}"
 max_ratio = 4
+
+[tools.duplicates]
+# Count one copy per strict Python match. Shorter matches mostly repeat signatures and imports.
+command = [
+    "npx", "--offline", "--yes", "jscpd@5.4.4", "--mode", "strict", "--format", "python",
+    "--min-lines", "5", "--min-tokens", "45", "--ignore", "**/.venv/**",
+    "src", "tests", "integrations", "scripts",
+]
+pattern = '(?m)^ - (?P<path>.+?\.py) \[\d+:\d+ - \d+:\d+\] \((?P<lines>\d+) lines,'

@@ -19,7 +19,6 @@ import urllib.request
 import pytest
 
 from loopzero import github, mergify
-from tests.test_github import gh as gh
 
 
 @pytest.mark.parametrize(("operation", "args"), [
