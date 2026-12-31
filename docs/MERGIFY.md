@@ -74,6 +74,12 @@ back, verify that a default-branch publisher run can read queue status and that 
 non-main run is rejected, and only then delete the repository-scoped copy. A token
 that cannot inventory organization secrets gives no basis to delete them.
 
+## Waiting for a queued PR
+
+Wait for a queued PR with one background `loopzero merge --wait`, not T3's
+`watch_pull_request`: T3 0.1.18 wakes the agent at every edit of Mergify's status
+comment, three times in one queue run on 31 December 2026.
+
 ## Failed candidate checks
 
 After a failed-check dequeue, `loopzero merge --wait` reports the available
