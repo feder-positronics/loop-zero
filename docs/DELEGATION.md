@@ -507,16 +507,16 @@ prove progress:
   save full text, run `t3_queue cancel`, combine still-needed messages into one
   fresh resend and confirm arrival. For a terminal delegated task, launch a new
   task with the prior brief and result.
-- **Wakeups and reconciliation:** before yielding on any delegate or long
-  command, arrange a wakeup covering the awaited event (completion notice plus
-  fallback timer, or bounded blocking wait). Rely on T3 completion delivery;
-  when this turn needs a thread's result, call `t3_thread_wait`
-  (`untilDelegatedWorkSettled:true` when nested work matters), follow its `next`
-  and read the final result once. Use a one-time schedule (`schedule_task` with
-  `schedule:{type:once,runAt:<ISO time>}`), never an interval, for finite
-  retries. Before arming or rearming a wait, reconcile the awaited task's
-  existing terminal result and current remote state; after a superseding message
-  or restart, check again before concluding "still waiting".
+- **Wakeups and reconciliation:** for a T3 delegate, its completion notice is
+  enough. Before yielding on a long command or anything T3 does not track,
+  arrange a fallback timer or a bounded blocking wait. When this turn needs a
+  thread's result, call `t3_thread_wait` (`untilDelegatedWorkSettled:true` when
+  nested work matters), follow its `next` and read the final result once. Use a
+  one-time schedule (`schedule_task` with `schedule:{type:once,runAt:<ISO
+  time>}`), never an interval, for finite retries. Before arming or rearming a
+  wait, reconcile the awaited task's existing terminal result and current remote
+  state; after a superseding message or restart, check again before concluding
+  "still waiting".
 
 Split oversized scope in the plan rather than imposing brief line limits. Resume
 unfinished delegate sessions instead of restarting; reassess repeated repairs as
